@@ -1,0 +1,10 @@
+[package]
+name = "domain"
+version.workspace = true
+edition.workspace = true
+publish = false
+
+[dependencies]
+jiff.workspace = true
+rand.workspace = true
+serde.workspace = true
