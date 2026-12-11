@@ -1,0 +1,15 @@
+[package]
+name = "cli"
+version.workspace = true
+edition.workspace = true
+publish = false
+
+[[bin]]
+name = "workit"
+path = "src/main.rs"
+
+[dependencies]
+domain.workspace = true
+store.workspace = true
+clap.workspace = true
+jiff = { workspace = true, features = ["tz-system"] }

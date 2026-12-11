@@ -8,3 +8,4 @@ publish = false
 jiff.workspace = true
 rand.workspace = true
 serde.workspace = true
+serde_plain.workspace = true

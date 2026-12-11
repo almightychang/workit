@@ -59,7 +59,6 @@ pub struct Task {
     pub title: String,
     pub status: Status,
     pub created: Date,
-    pub updated: Date,
     pub body: String,
 }
 
@@ -70,15 +69,7 @@ impl Task {
             title,
             status: Status::default(),
             created: today,
-            updated: today,
             body: String::new(),
-        }
-    }
-
-    pub fn move_to(&mut self, status: Status, today: Date) {
-        if self.status != status {
-            self.status = status;
-            self.updated = today;
         }
     }
 }
@@ -86,10 +77,6 @@ impl Task {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn day(d: i8) -> Date {
-        jiff::civil::date(2026, 12, d)
-    }
 
     #[test]
     fn new_id_reads_back_from_its_text() {
@@ -102,19 +89,5 @@ mod tests {
         for text in ["k3x9p", "k3x9p2a", "k3x9po", "K3X9P2"] {
             assert!(text.parse::<TaskId>().is_err(), "{text}");
         }
-    }
-
-    #[test]
-    fn moving_to_the_same_status_keeps_updated() {
-        let mut task = Task::new(TaskId::new(), "t".into(), day(1));
-        task.move_to(Status::Backlog, day(2));
-        assert_eq!(task.updated, day(1));
-    }
-
-    #[test]
-    fn moving_to_another_status_updates() {
-        let mut task = Task::new(TaskId::new(), "t".into(), day(1));
-        task.move_to(Status::InProgress, day(2));
-        assert_eq!((task.status, task.updated), (Status::InProgress, day(2)));
     }
 }

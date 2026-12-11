@@ -15,6 +15,7 @@ multiple-versions = "warn"
 wildcards = "deny"
 allow-wildcard-paths = true
 deny = [
+    { crate = "store", wrappers = ["cli"], reason = "only the outer layers read and write .backlog/" },
     { crate = "serde-saphyr", wrappers = ["store"], reason = "the task file format belongs to store" },
 ]
 
