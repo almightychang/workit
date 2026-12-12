@@ -3,7 +3,7 @@ use std::error::Error;
 use std::process::ExitCode;
 
 use clap::Parser;
-use domain::{Status, Task, TaskId};
+use domain::{Project, Status, Task, TaskId};
 use jiff::ZonedDateTime;
 use store::Store;
 
@@ -14,9 +14,16 @@ const TUTORIAL: &str = include_str!("tutorial.md");
 #[command(name = BIN, after_help = rules())]
 enum Command {
     /// Create a task and print the path of its task.md
-    New { title: String },
-    /// Print one task per line: id, status, title
-    List,
+    New {
+        title: String,
+        #[arg(long)]
+        project: Option<Project>,
+    },
+    /// Print one task per line: id, project, status, title
+    List {
+        #[arg(long)]
+        project: Option<Project>,
+    },
     /// Print the full guide for humans and agents
     Tutorial,
 }
@@ -27,7 +34,8 @@ fn statuses() -> String {
 
 fn rules() -> String {
     format!(
-        "Tasks live in .backlog/<id>/task.md. Edit them directly.\n\
+        "Tasks live in .backlog/<project>/<id>/task.md, or .backlog/_/<id>/task.md\n\
+         without a project. Edit them directly.\n\
          status is one of: {}\n\
          Run `{BIN} tutorial` for the full guide.",
         statuses(),
@@ -47,15 +55,19 @@ fn main() -> ExitCode {
 fn run(command: Command) -> Result<(), Box<dyn Error>> {
     let store = Store::locate(&env::current_dir()?);
     match command {
-        Command::New { title } => {
-            let task = Task::new(TaskId::new(), title, ZonedDateTime::now().date());
+        Command::New { title, project } => {
+            let task = Task::new(TaskId::new(), project, title, ZonedDateTime::now().date());
             println!("{}", store.create(&task)?.display());
         }
-        Command::List => {
+        Command::List { project } => {
             let mut tasks = store.list()?;
-            tasks.sort_by_key(|task| (task.status, task.created));
+            tasks.retain(|task| project.is_none() || task.project == project);
+            tasks.sort_by(|a, b| {
+                (&a.project, a.status, a.created).cmp(&(&b.project, b.status, b.created))
+            });
             for task in tasks {
-                println!("{}\t{}\t{}", task.id, task.status, task.title);
+                let project = task.project.map_or("-".to_owned(), |p| p.to_string());
+                println!("{}\t{project}\t{}\t{}", task.id, task.status, task.title);
             }
         }
         Command::Tutorial => print!("{TUTORIAL}"),

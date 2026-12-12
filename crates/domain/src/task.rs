@@ -4,7 +4,7 @@ use std::str::FromStr;
 use jiff::civil::Date;
 use rand::RngExt;
 
-use crate::Status;
+use crate::{Project, Status};
 
 const ALPHABET: &[u8; 32] = b"0123456789abcdefghjkmnpqrstvwxyz";
 const LEN: usize = 6;
@@ -56,6 +56,7 @@ impl FromStr for TaskId {
 #[derive(Debug, Clone)]
 pub struct Task {
     pub id: TaskId,
+    pub project: Option<Project>,
     pub title: String,
     pub status: Status,
     pub created: Date,
@@ -63,9 +64,10 @@ pub struct Task {
 }
 
 impl Task {
-    pub fn new(id: TaskId, title: String, today: Date) -> Task {
+    pub fn new(id: TaskId, project: Option<Project>, title: String, today: Date) -> Task {
         Task {
             id,
+            project,
             title,
             status: Status::default(),
             created: today,
