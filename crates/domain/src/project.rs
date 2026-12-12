@@ -39,6 +39,9 @@ impl FromStr for Project {
     }
 }
 
+serde_plain::derive_serialize_from_display!(Project);
+serde_plain::derive_deserialize_from_fromstr!(Project, "a project name");
+
 #[cfg(test)]
 mod tests {
     use super::*;

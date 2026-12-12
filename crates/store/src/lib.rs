@@ -1,7 +1,6 @@
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::str::FromStr;
 
 use jiff::civil::Date;
 use serde::{Deserialize, Serialize};
@@ -9,7 +8,6 @@ use serde::{Deserialize, Serialize};
 use domain::{Project, Relation, Status, Task, TaskId};
 
 const ROOT: &str = ".backlog";
-const NO_PROJECT: &str = "_";
 const TASK_FILE: &str = "task.md";
 const FENCE: &str = "---\n";
 const TITLE: &str = "# ";
@@ -43,11 +41,10 @@ impl Store {
     }
 
     pub fn create(&self, task: &Task) -> Result<PathBuf, Error> {
-        let project_dir = self.project_dir(task.project.as_ref());
-        let dir = project_dir.join(task.id.to_string());
+        let dir = self.root.join(task.id.to_string());
         let path = dir.join(TASK_FILE);
         let text = render(task).map_err(|reason| Error::Invalid { path: path.clone(), reason })?;
-        fs::create_dir_all(project_dir)?;
+        fs::create_dir_all(&self.root)?;
         fs::create_dir(dir)?;
         fs::write(&path, text)?;
         Ok(path)
@@ -55,58 +52,40 @@ impl Store {
 
     pub fn list(&self) -> Result<Listing, Error> {
         let mut listing = Listing::default();
-        for (ProjectFolder(project), project_dir) in subdirs(&self.root)? {
-            for (id, dir) in subdirs::<TaskId>(&project_dir)? {
-                let path = dir.join(TASK_FILE);
-                match read(id, project.clone(), &path) {
-                    Ok(task) => listing.tasks.push(task),
-                    Err(reason) => listing.broken.push(Error::Invalid { path, reason }),
-                }
+        for (id, dir) in self.task_dirs()? {
+            let path = dir.join(TASK_FILE);
+            match read(id, &path) {
+                Ok(task) => listing.tasks.push(task),
+                Err(reason) => listing.broken.push(Error::Invalid { path, reason }),
             }
         }
         Ok(listing)
     }
 
-    fn project_dir(&self, project: Option<&Project>) -> PathBuf {
-        self.root.join(project.map_or(NO_PROJECT.to_owned(), Project::to_string))
-    }
-}
-
-struct ProjectFolder(Option<Project>);
-
-impl FromStr for ProjectFolder {
-    type Err = domain::InvalidProject;
-
-    fn from_str(name: &str) -> Result<ProjectFolder, Self::Err> {
-        if name == NO_PROJECT {
-            Ok(ProjectFolder(None))
-        } else {
-            name.parse().map(|project| ProjectFolder(Some(project)))
+    fn task_dirs(&self) -> Result<Vec<(TaskId, PathBuf)>, Error> {
+        let entries = match fs::read_dir(&self.root) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+            entries => entries?,
+        };
+        let mut found = Vec::new();
+        for entry in entries {
+            let entry = entry?;
+            let id = entry.file_name().to_str().and_then(|name| name.parse().ok());
+            if let Some(id) = id
+                && entry.file_type()?.is_dir()
+            {
+                found.push((id, entry.path()));
+            }
         }
+        Ok(found)
     }
-}
-
-fn subdirs<Name: FromStr>(dir: &Path) -> Result<Vec<(Name, PathBuf)>, Error> {
-    let entries = match fs::read_dir(dir) {
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
-        entries => entries?,
-    };
-    let mut found = Vec::new();
-    for entry in entries {
-        let entry = entry?;
-        let name = entry.file_name().to_str().and_then(|name| name.parse().ok());
-        if let Some(name) = name
-            && entry.file_type()?.is_dir()
-        {
-            found.push((name, entry.path()));
-        }
-    }
-    Ok(found)
 }
 
 #[derive(Serialize, Deserialize)]
 struct Frontmatter {
     status: Status,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    project: Option<Project>,
     created: Date,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     relations: Vec<Relation>,
@@ -118,6 +97,7 @@ fn render(task: &Task) -> Result<String, String> {
     }
     let frontmatter = Frontmatter {
         status: task.status,
+        project: task.project.clone(),
         created: task.created,
         relations: task.relations.clone(),
     };
@@ -127,12 +107,12 @@ fn render(task: &Task) -> Result<String, String> {
     Ok(format!("{FENCE}{yaml}{FENCE}\n{TITLE}{}\n\n{}", task.title, task.body))
 }
 
-fn read(id: TaskId, project: Option<Project>, path: &Path) -> Result<Task, String> {
+fn read(id: TaskId, path: &Path) -> Result<Task, String> {
     let text = fs::read_to_string(path).map_err(|e| e.to_string())?;
-    parse(id, project, &text)
+    parse(id, &text)
 }
 
-fn parse(id: TaskId, project: Option<Project>, text: &str) -> Result<Task, String> {
+fn parse(id: TaskId, text: &str) -> Result<Task, String> {
     let (yaml, rest) = text
         .strip_prefix(FENCE)
         .and_then(|after| after.split_once(&format!("\n{FENCE}")))
@@ -145,7 +125,7 @@ fn parse(id: TaskId, project: Option<Project>, text: &str) -> Result<Task, Strin
         .ok_or("body must start with a `# title` line")?;
     Ok(Task {
         id,
-        project,
+        project: frontmatter.project,
         title: title.to_owned(),
         status: frontmatter.status,
         created: frontmatter.created,
@@ -199,7 +179,7 @@ mod tests {
         let path = store.create(&sample()).unwrap();
         assert_eq!(
             fs::read_to_string(path).unwrap(),
-            "---\nstatus: in-progress\ncreated: 2026-12-01\n---\n\n\
+            "---\nstatus: in-progress\nproject: flashinfer\ncreated: 2026-12-01\n---\n\n\
              # fix: \"quoted\" title\n\n# Notes\n\nfirst line\n",
         );
     }
@@ -214,7 +194,7 @@ mod tests {
         let path = store.create(&task).unwrap();
         assert_eq!(
             fs::read_to_string(path).unwrap(),
-            "---\nstatus: in-progress\ncreated: 2026-12-01\nrelations:\n\
+            "---\nstatus: in-progress\nproject: flashinfer\ncreated: 2026-12-01\nrelations:\n\
              - blocked-by: m0jk70\n- derived-from: k3x9p2\n---\n\n\
              # fix: \"quoted\" title\n\n# Notes\n\nfirst line\n",
         );
@@ -247,40 +227,27 @@ mod tests {
         store.create(&sample()).unwrap();
         fs::write(store.root.join(".DS_Store"), "").unwrap();
         fs::create_dir(store.root.join(".git")).unwrap();
-        fs::write(store.root.join("flashinfer/overview.md"), "").unwrap();
-        fs::create_dir(store.root.join("flashinfer/notes")).unwrap();
+        fs::write(store.root.join("README.md"), "").unwrap();
+        fs::create_dir(store.root.join("projects")).unwrap();
         only(&store);
     }
 
     #[test]
-    fn task_lives_in_its_project_folder() {
+    fn every_task_folder_sits_directly_under_the_root() {
         let (dir, store) = store();
         let task = sample();
         let path = store.create(&task).unwrap();
-        assert_eq!(path, dir.path().join(format!(".backlog/flashinfer/{}/task.md", task.id)));
+        assert_eq!(path, dir.path().join(format!(".backlog/{}/task.md", task.id)));
     }
 
     #[test]
-    fn task_without_a_project_sits_at_the_same_depth() {
-        let (dir, store) = store();
+    fn task_without_a_project_omits_the_field() {
+        let (_dir, store) = store();
         let mut task = sample();
         task.project = None;
         let path = store.create(&task).unwrap();
-        assert_eq!(path, dir.path().join(format!(".backlog/_/{}/task.md", task.id)));
-        assert_eq!(only(&store).project, None);
-    }
-
-    #[test]
-    fn list_gathers_every_project() {
-        let (_dir, store) = store();
-        let mut other = sample();
-        other.id = TaskId::new();
-        other.project = project("zed-gstreamer");
-        store.create(&sample()).unwrap();
-        store.create(&other).unwrap();
-        let mut projects: Vec<_> = store.list().unwrap().tasks.into_iter().map(|t| t.project).collect();
-        projects.sort();
-        assert_eq!(projects, [project("flashinfer"), project("zed-gstreamer")]);
+        assert!(!fs::read_to_string(path).unwrap().contains("project:"));
+        assert_eq!(only(&store), task);
     }
 
     #[test]

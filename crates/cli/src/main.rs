@@ -38,8 +38,7 @@ fn statuses() -> String {
 
 fn rules() -> String {
     format!(
-        "Tasks live in .backlog/<project>/<id>/task.md, or .backlog/_/<id>/task.md\n\
-         without a project. Edit them directly.\n\
+        "Tasks live in .backlog/<id>/task.md. Edit them directly.\n\
          status is one of: {}\n\
          Run `{BIN} tutorial` for the full guide.",
         statuses(),
