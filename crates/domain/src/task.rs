@@ -4,7 +4,7 @@ use std::str::FromStr;
 use jiff::civil::Date;
 use rand::RngExt;
 
-use crate::{Project, Status};
+use crate::{Project, Relation, Status};
 
 const ALPHABET: &[u8; 32] = b"0123456789abcdefghjkmnpqrstvwxyz";
 const LEN: usize = 6;
@@ -53,13 +53,17 @@ impl FromStr for TaskId {
     }
 }
 
-#[derive(Debug, Clone)]
+serde_plain::derive_serialize_from_display!(TaskId);
+serde_plain::derive_deserialize_from_fromstr!(TaskId, "a six-character task id");
+
+#[derive(Debug, Clone, PartialEq)]
 pub struct Task {
     pub id: TaskId,
     pub project: Option<Project>,
     pub title: String,
     pub status: Status,
     pub created: Date,
+    pub relations: Vec<Relation>,
     pub body: String,
 }
 
@@ -71,6 +75,7 @@ impl Task {
             title,
             status: Status::default(),
             created: today,
+            relations: Vec::new(),
             body: String::new(),
         }
     }

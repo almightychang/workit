@@ -6,7 +6,7 @@ use std::str::FromStr;
 use jiff::civil::Date;
 use serde::{Deserialize, Serialize};
 
-use domain::{Project, Status, Task, TaskId};
+use domain::{Project, Relation, Status, Task, TaskId};
 
 const ROOT: &str = ".backlog";
 const NO_PROJECT: &str = "_";
@@ -102,6 +102,8 @@ fn subdirs<Name: FromStr>(dir: &Path) -> Result<Vec<(Name, PathBuf)>, Error> {
 struct Frontmatter {
     status: Status,
     created: Date,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    relations: Vec<Relation>,
 }
 
 fn render(task: &Task) -> Result<String, String> {
@@ -111,6 +113,7 @@ fn render(task: &Task) -> Result<String, String> {
     let frontmatter = Frontmatter {
         status: task.status,
         created: task.created,
+        relations: task.relations.clone(),
     };
     let options = serde_saphyr::ser_options! { yaml_12: true, no_lang_directive: true };
     let yaml =
@@ -135,6 +138,7 @@ fn parse(id: TaskId, project: Option<Project>, text: &str) -> Result<Task, Strin
         title: title.to_owned(),
         status: frontmatter.status,
         created: frontmatter.created,
+        relations: frontmatter.relations,
         body: body.strip_prefix('\n').unwrap_or(body).to_owned(),
     })
 }
@@ -175,11 +179,7 @@ mod tests {
         let (_dir, store) = store();
         let task = sample();
         store.create(&task).unwrap();
-        let listed = only(&store);
-        assert_eq!(
-            (listed.id, listed.project, listed.title, listed.status, listed.created, listed.body),
-            (task.id, task.project, task.title, task.status, task.created, task.body),
-        );
+        assert_eq!(only(&store), task);
     }
 
     #[test]
@@ -191,6 +191,23 @@ mod tests {
             "---\nstatus: in-progress\ncreated: 2026-12-01\n---\n\n\
              # fix: \"quoted\" title\n\n# Notes\n\nfirst line\n",
         );
+    }
+
+    #[test]
+    fn relations_are_written_as_a_list_of_kind_and_id() {
+        let (_dir, store) = store();
+        let mut task = sample();
+        let blocker: TaskId = "m0jk70".parse().unwrap();
+        let origin: TaskId = "k3x9p2".parse().unwrap();
+        task.relations = vec![Relation::BlockedBy(blocker), Relation::DerivedFrom(origin)];
+        let path = store.create(&task).unwrap();
+        assert_eq!(
+            fs::read_to_string(path).unwrap(),
+            "---\nstatus: in-progress\ncreated: 2026-12-01\nrelations:\n\
+             - blocked-by: m0jk70\n- derived-from: k3x9p2\n---\n\n\
+             # fix: \"quoted\" title\n\n# Notes\n\nfirst line\n",
+        );
+        assert_eq!(only(&store), task);
     }
 
     #[test]
