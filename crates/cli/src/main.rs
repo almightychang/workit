@@ -2,8 +2,11 @@ use std::env;
 use std::error::Error;
 use std::process::ExitCode;
 
+mod query;
+
 use clap::Parser;
 use domain::{Project, Status, Task, TaskId};
+use query::Term;
 use jiff::ZonedDateTime;
 use store::Store;
 
@@ -19,10 +22,11 @@ enum Command {
         #[arg(long)]
         project: Option<Project>,
     },
-    /// Print one task per line: id, project, status, title
+    /// Print matching tasks, one per line: id, project, status, title
     List {
-        #[arg(long)]
-        project: Option<Project>,
+        /// Every term must match; a term matches any of its comma-separated values.
+        /// e.g. `status:to-do,in-progress project:flashinfer`, `project:_` for none
+        query: Vec<Term>,
     },
     /// Print the full guide for humans and agents
     Tutorial,
@@ -59,9 +63,9 @@ fn run(command: Command) -> Result<(), Box<dyn Error>> {
             let task = Task::new(TaskId::new(), project, title, ZonedDateTime::now().date());
             println!("{}", store.create(&task)?.display());
         }
-        Command::List { project } => {
+        Command::List { query } => {
             let mut tasks = store.list()?;
-            tasks.retain(|task| project.is_none() || task.project == project);
+            tasks.retain(|task| query.iter().all(|term| term.matches(task)));
             tasks.sort_by(|a, b| {
                 (&a.project, a.status, a.created).cmp(&(&b.project, b.status, b.created))
             });

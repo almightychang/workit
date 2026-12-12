@@ -26,3 +26,4 @@ impl Status {
 }
 
 serde_plain::derive_display_from_serialize!(Status);
+serde_plain::derive_fromstr_from_deserialize!(Status);
