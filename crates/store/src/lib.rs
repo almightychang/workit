@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use jiff::civil::Date;
 use serde::{Deserialize, Serialize};
 
-use domain::{Project, Relation, Status, Task, TaskId};
+use domain::{Backlog, BrokenTask, Project, Relation, Status, Task, TaskId};
 
 const ROOT: &str = ".backlog";
 const TASK_FILE: &str = "task.md";
@@ -18,12 +18,6 @@ pub enum Error {
     Io(#[from] io::Error),
     #[error("{path}: {reason}")]
     Invalid { path: PathBuf, reason: String },
-}
-
-#[derive(Debug, Default)]
-pub struct Listing {
-    pub tasks: Vec<Task>,
-    pub broken: Vec<Error>,
 }
 
 pub struct Store {
@@ -40,29 +34,35 @@ impl Store {
         Store { root }
     }
 
+    pub fn task_file(&self, id: TaskId) -> PathBuf {
+        self.task_dir(id).join(TASK_FILE)
+    }
+
+    fn task_dir(&self, id: TaskId) -> PathBuf {
+        self.root.join(id.to_string())
+    }
+
     pub fn create(&self, task: &Task) -> Result<PathBuf, Error> {
-        let dir = self.root.join(task.id.to_string());
-        let path = dir.join(TASK_FILE);
+        let path = self.task_file(task.id);
         let text = render(task).map_err(|reason| Error::Invalid { path: path.clone(), reason })?;
         fs::create_dir_all(&self.root)?;
-        fs::create_dir(dir)?;
+        fs::create_dir(self.task_dir(task.id))?;
         fs::write(&path, text)?;
         Ok(path)
     }
 
-    pub fn list(&self) -> Result<Listing, Error> {
-        let mut listing = Listing::default();
-        for (id, dir) in self.task_dirs()? {
-            let path = dir.join(TASK_FILE);
-            match read(id, &path) {
-                Ok(task) => listing.tasks.push(task),
-                Err(reason) => listing.broken.push(Error::Invalid { path, reason }),
+    pub fn load(&self) -> io::Result<Backlog> {
+        let mut backlog = Backlog::default();
+        for id in self.task_ids()? {
+            match read(id, &self.task_file(id)) {
+                Ok(task) => backlog.tasks.push(task),
+                Err(reason) => backlog.broken.push(BrokenTask { id, reason }),
             }
         }
-        Ok(listing)
+        Ok(backlog)
     }
 
-    fn task_dirs(&self) -> Result<Vec<(TaskId, PathBuf)>, Error> {
+    fn task_ids(&self) -> io::Result<Vec<TaskId>> {
         let entries = match fs::read_dir(&self.root) {
             Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
             entries => entries?,
@@ -74,7 +74,7 @@ impl Store {
             if let Some(id) = id
                 && entry.file_type()?.is_dir()
             {
-                found.push((id, entry.path()));
+                found.push(id);
             }
         }
         Ok(found)
@@ -160,7 +160,7 @@ mod tests {
     }
 
     fn only(store: &Store) -> Task {
-        let mut tasks = store.list().unwrap().tasks;
+        let mut tasks = store.load().unwrap().tasks;
         assert_eq!(tasks.len(), 1);
         tasks.remove(0)
     }
@@ -207,7 +207,7 @@ mod tests {
         store.create(&sample()).unwrap();
         let nested = dir.path().join("src/deep");
         fs::create_dir_all(&nested).unwrap();
-        assert_eq!(Store::locate(&nested).list().unwrap().tasks.len(), 1);
+        assert_eq!(Store::locate(&nested).load().unwrap().tasks.len(), 1);
     }
 
     #[test]
@@ -253,7 +253,7 @@ mod tests {
     #[test]
     fn list_of_a_missing_root_is_empty() {
         let (_dir, store) = store();
-        assert!(store.list().unwrap().tasks.is_empty());
+        assert!(store.load().unwrap().tasks.is_empty());
     }
 
     #[test]
@@ -262,10 +262,10 @@ mod tests {
         let mut task = sample();
         task.title = "one\ntwo".into();
         assert!(matches!(store.create(&task), Err(Error::Invalid { .. })));
-        assert!(store.list().unwrap().tasks.is_empty());
+        assert!(store.load().unwrap().tasks.is_empty());
     }
 
-    fn listing_with_one_file_rewritten(edit: impl Fn(String) -> String) -> Listing {
+    fn backlog_with_one_file_rewritten(edit: impl Fn(String) -> String) -> (Backlog, TaskId) {
         let (_dir, store) = store();
         let healthy = sample();
         let mut broken = sample();
@@ -273,20 +273,20 @@ mod tests {
         store.create(&healthy).unwrap();
         let path = store.create(&broken).unwrap();
         fs::write(&path, edit(fs::read_to_string(&path).unwrap())).unwrap();
-        let listing = store.list().unwrap();
-        assert_eq!(listing.tasks, [healthy]);
-        listing
+        let backlog = store.load().unwrap();
+        assert_eq!(backlog.tasks, [healthy]);
+        (backlog, broken.id)
     }
 
     #[test]
     fn body_without_a_title_heading_is_reported_while_the_rest_list() {
-        let listing = listing_with_one_file_rewritten(|text| text.replace("# fix", "fix"));
-        assert!(matches!(listing.broken[..], [Error::Invalid { .. }]));
+        let (backlog, broken) = backlog_with_one_file_rewritten(|text| text.replace("# fix", "fix"));
+        assert!(matches!(backlog.broken[..], [BrokenTask { id, .. }] if id == broken));
     }
 
     #[test]
     fn file_without_frontmatter_is_reported_while_the_rest_list() {
-        let listing = listing_with_one_file_rewritten(|_| "just text".into());
-        assert!(matches!(listing.broken[..], [Error::Invalid { .. }]));
+        let (backlog, broken) = backlog_with_one_file_rewritten(|_| "just text".into());
+        assert!(matches!(backlog.broken[..], [BrokenTask { id, .. }] if id == broken));
     }
 }

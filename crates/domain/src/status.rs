@@ -23,6 +23,10 @@ impl Status {
         Status::Done,
         Status::Closed,
     ];
+
+    pub fn is_finished(self) -> bool {
+        matches!(self, Status::Done | Status::Closed)
+    }
 }
 
 serde_plain::derive_display_from_serialize!(Status);

@@ -5,10 +5,10 @@ use std::process::ExitCode;
 mod query;
 
 use clap::Parser;
-use domain::{Project, Status, Task, TaskId};
+use domain::{Backlog, Project, Status, Task, TaskGraph, TaskId};
 use query::Term;
 use jiff::ZonedDateTime;
-use store::{Listing, Store};
+use store::Store;
 
 const BIN: &str = env!("CARGO_BIN_NAME");
 const TUTORIAL: &str = include_str!("tutorial.md");
@@ -63,7 +63,8 @@ fn run(command: Command) -> Result<(), Box<dyn Error>> {
             println!("{}", store.create(&task)?.display());
         }
         Command::List { query } => {
-            let Listing { mut tasks, broken } = store.list()?;
+            let Backlog { mut tasks, broken } = store.load()?;
+            let (_, violations) = TaskGraph::parse(&tasks);
             tasks.retain(|task| query.iter().all(|term| term.matches(task)));
             tasks.sort_by(|a, b| {
                 (&a.project, a.status, a.created).cmp(&(&b.project, b.status, b.created))
@@ -72,11 +73,15 @@ fn run(command: Command) -> Result<(), Box<dyn Error>> {
                 let project = task.project.map_or("-".to_owned(), |p| p.to_string());
                 println!("{}\t{project}\t{}\t{}", task.id, task.status, task.title);
             }
-            for error in &broken {
-                eprintln!("{BIN}: {error}");
+            for task in &broken {
+                eprintln!("{BIN}: {}: {}", store.task_file(task.id).display(), task.reason);
             }
-            if !broken.is_empty() {
-                return Err(format!("{} task file(s) could not be read", broken.len()).into());
+            for violation in &violations {
+                eprintln!("{BIN}: {violation}");
+            }
+            let problems = broken.len() + violations.len();
+            if problems > 0 {
+                return Err(format!("{problems} problem(s) found").into());
             }
         }
         Command::Tutorial => print!("{TUTORIAL}"),
