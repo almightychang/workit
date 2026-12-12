@@ -19,7 +19,13 @@ pub enum Error {
     #[error(transparent)]
     Io(#[from] io::Error),
     #[error("{path}: {reason}")]
-    Format { path: PathBuf, reason: String },
+    Invalid { path: PathBuf, reason: String },
+}
+
+#[derive(Debug, Default)]
+pub struct Listing {
+    pub tasks: Vec<Task>,
+    pub broken: Vec<Error>,
 }
 
 pub struct Store {
@@ -40,25 +46,25 @@ impl Store {
         let project_dir = self.project_dir(task.project.as_ref());
         let dir = project_dir.join(task.id.to_string());
         let path = dir.join(TASK_FILE);
-        let text = render(task).map_err(|reason| Error::Format { path: path.clone(), reason })?;
+        let text = render(task).map_err(|reason| Error::Invalid { path: path.clone(), reason })?;
         fs::create_dir_all(project_dir)?;
         fs::create_dir(dir)?;
         fs::write(&path, text)?;
         Ok(path)
     }
 
-    pub fn list(&self) -> Result<Vec<Task>, Error> {
-        let mut tasks = Vec::new();
+    pub fn list(&self) -> Result<Listing, Error> {
+        let mut listing = Listing::default();
         for (ProjectFolder(project), project_dir) in subdirs(&self.root)? {
             for (id, dir) in subdirs::<TaskId>(&project_dir)? {
                 let path = dir.join(TASK_FILE);
-                let text = fs::read_to_string(&path)?;
-                let task = parse(id, project.clone(), &text)
-                    .map_err(|reason| Error::Format { path, reason })?;
-                tasks.push(task);
+                match read(id, project.clone(), &path) {
+                    Ok(task) => listing.tasks.push(task),
+                    Err(reason) => listing.broken.push(Error::Invalid { path, reason }),
+                }
             }
         }
-        Ok(tasks)
+        Ok(listing)
     }
 
     fn project_dir(&self, project: Option<&Project>) -> PathBuf {
@@ -121,6 +127,11 @@ fn render(task: &Task) -> Result<String, String> {
     Ok(format!("{FENCE}{yaml}{FENCE}\n{TITLE}{}\n\n{}", task.title, task.body))
 }
 
+fn read(id: TaskId, project: Option<Project>, path: &Path) -> Result<Task, String> {
+    let text = fs::read_to_string(path).map_err(|e| e.to_string())?;
+    parse(id, project, &text)
+}
+
 fn parse(id: TaskId, project: Option<Project>, text: &str) -> Result<Task, String> {
     let (yaml, rest) = text
         .strip_prefix(FENCE)
@@ -169,7 +180,7 @@ mod tests {
     }
 
     fn only(store: &Store) -> Task {
-        let mut tasks = store.list().unwrap();
+        let mut tasks = store.list().unwrap().tasks;
         assert_eq!(tasks.len(), 1);
         tasks.remove(0)
     }
@@ -216,7 +227,7 @@ mod tests {
         store.create(&sample()).unwrap();
         let nested = dir.path().join("src/deep");
         fs::create_dir_all(&nested).unwrap();
-        assert_eq!(Store::locate(&nested).list().unwrap().len(), 1);
+        assert_eq!(Store::locate(&nested).list().unwrap().tasks.len(), 1);
     }
 
     #[test]
@@ -267,7 +278,7 @@ mod tests {
         other.project = project("zed-gstreamer");
         store.create(&sample()).unwrap();
         store.create(&other).unwrap();
-        let mut projects: Vec<_> = store.list().unwrap().into_iter().map(|t| t.project).collect();
+        let mut projects: Vec<_> = store.list().unwrap().tasks.into_iter().map(|t| t.project).collect();
         projects.sort();
         assert_eq!(projects, [project("flashinfer"), project("zed-gstreamer")]);
     }
@@ -275,7 +286,7 @@ mod tests {
     #[test]
     fn list_of_a_missing_root_is_empty() {
         let (_dir, store) = store();
-        assert!(store.list().unwrap().is_empty());
+        assert!(store.list().unwrap().tasks.is_empty());
     }
 
     #[test]
@@ -283,24 +294,32 @@ mod tests {
         let (_dir, store) = store();
         let mut task = sample();
         task.title = "one\ntwo".into();
-        assert!(matches!(store.create(&task), Err(Error::Format { .. })));
-        assert!(store.list().unwrap().is_empty());
+        assert!(matches!(store.create(&task), Err(Error::Invalid { .. })));
+        assert!(store.list().unwrap().tasks.is_empty());
+    }
+
+    fn listing_with_one_file_rewritten(edit: impl Fn(String) -> String) -> Listing {
+        let (_dir, store) = store();
+        let healthy = sample();
+        let mut broken = sample();
+        broken.id = TaskId::new();
+        store.create(&healthy).unwrap();
+        let path = store.create(&broken).unwrap();
+        fs::write(&path, edit(fs::read_to_string(&path).unwrap())).unwrap();
+        let listing = store.list().unwrap();
+        assert_eq!(listing.tasks, [healthy]);
+        listing
     }
 
     #[test]
-    fn body_without_a_title_heading_is_a_format_error() {
-        let (_dir, store) = store();
-        let path = store.create(&sample()).unwrap();
-        let text = fs::read_to_string(&path).unwrap().replace("# fix", "fix");
-        fs::write(path, text).unwrap();
-        assert!(matches!(store.list(), Err(Error::Format { .. })));
+    fn body_without_a_title_heading_is_reported_while_the_rest_list() {
+        let listing = listing_with_one_file_rewritten(|text| text.replace("# fix", "fix"));
+        assert!(matches!(listing.broken[..], [Error::Invalid { .. }]));
     }
 
     #[test]
-    fn file_without_frontmatter_is_a_format_error() {
-        let (_dir, store) = store();
-        let path = store.create(&sample()).unwrap();
-        fs::write(path, "just text").unwrap();
-        assert!(matches!(store.list(), Err(Error::Format { .. })));
+    fn file_without_frontmatter_is_reported_while_the_rest_list() {
+        let listing = listing_with_one_file_rewritten(|_| "just text".into());
+        assert!(matches!(listing.broken[..], [Error::Invalid { .. }]));
     }
 }

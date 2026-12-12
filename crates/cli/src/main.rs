@@ -8,7 +8,7 @@ use clap::Parser;
 use domain::{Project, Status, Task, TaskId};
 use query::Term;
 use jiff::ZonedDateTime;
-use store::Store;
+use store::{Listing, Store};
 
 const BIN: &str = env!("CARGO_BIN_NAME");
 const TUTORIAL: &str = include_str!("tutorial.md");
@@ -64,7 +64,7 @@ fn run(command: Command) -> Result<(), Box<dyn Error>> {
             println!("{}", store.create(&task)?.display());
         }
         Command::List { query } => {
-            let mut tasks = store.list()?;
+            let Listing { mut tasks, broken } = store.list()?;
             tasks.retain(|task| query.iter().all(|term| term.matches(task)));
             tasks.sort_by(|a, b| {
                 (&a.project, a.status, a.created).cmp(&(&b.project, b.status, b.created))
@@ -72,6 +72,12 @@ fn run(command: Command) -> Result<(), Box<dyn Error>> {
             for task in tasks {
                 let project = task.project.map_or("-".to_owned(), |p| p.to_string());
                 println!("{}\t{project}\t{}\t{}", task.id, task.status, task.title);
+            }
+            for error in &broken {
+                eprintln!("{BIN}: {error}");
+            }
+            if !broken.is_empty() {
+                return Err(format!("{} task file(s) could not be read", broken.len()).into());
             }
         }
         Command::Tutorial => print!("{TUTORIAL}"),
