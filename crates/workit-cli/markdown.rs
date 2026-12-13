@@ -59,7 +59,7 @@ mod tests {
     use workit_server::domain::WorkId;
 
     fn sample() -> Ticket {
-        let project = Some("flashinfer".parse().unwrap());
+        let project = Some("flashinfer-ai/flashinfer".parse().unwrap());
         let mut ticket = Ticket::new(project, "fix: \"quoted\" title".into(), jiff::civil::date(2026, 12, 1));
         ticket.status = Status::InProgress;
         ticket.body = "# Notes\n\nfirst line\n".into();
@@ -70,7 +70,7 @@ mod tests {
     fn title_is_the_first_heading_and_frontmatter_needs_no_quotes() {
         assert_eq!(
             render(&sample()),
-            "---\nstatus: in-progress\nproject: flashinfer\ncreated: 2026-12-01\n---\n\n\
+            "---\nstatus: in-progress\nproject: flashinfer-ai/flashinfer\ncreated: 2026-12-01\n---\n\n\
              # fix: \"quoted\" title\n\n# Notes\n\nfirst line\n",
         );
     }
@@ -84,7 +84,7 @@ mod tests {
         let text = render(&ticket);
         assert_eq!(
             text,
-            "---\nstatus: in-progress\nproject: flashinfer\ncreated: 2026-12-01\nrelations:\n\
+            "---\nstatus: in-progress\nproject: flashinfer-ai/flashinfer\ncreated: 2026-12-01\nrelations:\n\
              - blocked-by: m0jk70\n- derived-from: k3x9p2\n---\n\n\
              # fix: \"quoted\" title\n\n# Notes\n\nfirst line\n",
         );

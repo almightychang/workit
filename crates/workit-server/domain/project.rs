@@ -1,6 +1,8 @@
 use std::fmt;
 use std::str::FromStr;
 
+/// A repository by its full name, `owner/repo`; workit keeps its clone in a
+/// folder of the same path.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Project(String);
 
@@ -17,7 +19,7 @@ impl fmt::Display for InvalidProject {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
         write!(
             f,
-            "invalid project name: {:?} (start with a letter or digit, then letters, digits, '-', '_', '.')",
+            "invalid project name: {:?} (owner/repo, each starting with a letter or digit, then letters, digits, '-', '_', '.')",
             self.0
         )
     }
@@ -29,9 +31,11 @@ impl FromStr for Project {
     type Err = InvalidProject;
 
     fn from_str(s: &str) -> Result<Project, InvalidProject> {
-        let allowed = |c: char| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.');
-        let starts_well = s.starts_with(|c: char| c.is_ascii_alphanumeric());
-        if starts_well && s.chars().all(allowed) {
+        let is_name = |part: &str| {
+            part.starts_with(|c: char| c.is_ascii_alphanumeric())
+                && part.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+        };
+        if s.split_once('/').is_some_and(|(owner, repo)| is_name(owner) && is_name(repo)) {
             Ok(Project(s.to_owned()))
         } else {
             Err(InvalidProject(s.to_owned()))
@@ -47,11 +51,11 @@ mod tests {
     use super::*;
 
     #[test]
-    fn project_names_are_single_visible_folder_names() {
-        for name in ["flashinfer", "zed-gstreamer", "mujoco_warp", "gst.plugins"] {
+    fn project_names_are_an_owner_and_a_repo() {
+        for name in ["flashinfer-ai/flashinfer", "google-deepmind/mujoco_warp", "a/gst.plugins"] {
             assert!(name.parse::<Project>().is_ok(), "{name}");
         }
-        for name in ["", ".git", "_", "-x", "a/b", "..", "with space"] {
+        for name in ["", "flashinfer", "a/b/c", "a/", "/b", "a/.git", "../b", "a/..", "a/with space"] {
             assert!(name.parse::<Project>().is_err(), "{name}");
         }
     }

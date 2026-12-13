@@ -7,20 +7,23 @@ use std::process::ExitCode;
 mod markdown;
 mod query;
 
-use clap::Parser;
+use clap::{Parser, Subcommand};
 use jiff::ZonedDateTime;
 use query::Term;
+use workit_server::Workit;
 use workit_server::domain::{Actor, Project, Status, Ticket, WorkId};
-use workit_server::store::Store;
 
 const BIN: &str = env!("CARGO_BIN_NAME");
 const TUTORIAL: &str = include_str!("tutorial.md");
-const DATABASE: &str = "WORKIT_DB";
+const HOME: &str = "WORKIT_HOME";
 const ACTIVE_LIMIT: usize = 4;
 
 #[derive(Parser)]
 #[command(name = BIN, after_help = rules())]
 enum Command {
+    /// Manage the repositories Works belong to
+    #[command(subcommand)]
+    Project(ProjectCommand),
     /// Create a Work and print its id
     New {
         title: String,
@@ -30,7 +33,7 @@ enum Command {
     /// Print matching Works, one per line: id, project, status, title
     List {
         /// Every term must match; a term matches any of its comma-separated values.
-        /// e.g. `status:to-do,in-progress project:flashinfer`, `project:_` for none
+        /// e.g. `status:to-do,in-progress project:flashinfer-ai/flashinfer`, `project:_` for none
         query: Vec<Term>,
     },
     /// Print a Work's ticket as text
@@ -41,11 +44,17 @@ enum Command {
     Tutorial,
 }
 
+#[derive(Subcommand)]
+enum ProjectCommand {
+    /// Clone a repository as project `owner/repo`
+    Add { name: Project, url: String },
+}
+
 fn rules() -> String {
     format!(
         "Change a Work with `{BIN} show <id> | ... | {BIN} apply <id>`.\n\
          status is one of: {}\n\
-         The database is the file named by ${DATABASE}.\n\
+         workit keeps its database, clones and workspaces in ${HOME}.\n\
          Run `{BIN} tutorial` for the full guide.",
         Status::ALL.map(|status| status.to_string()).join(", "),
     )
@@ -61,24 +70,31 @@ fn main() -> ExitCode {
     }
 }
 
-fn open() -> Result<Store, Box<dyn Error>> {
-    let path = env::var_os(DATABASE).map(PathBuf::from).ok_or(format!("set {DATABASE} to the database file"))?;
-    Ok(Store::open(&path)?)
+fn open() -> Result<Workit, Box<dyn Error>> {
+    let home = env::var_os(HOME).map(PathBuf::from).ok_or(format!("set {HOME} to workit's folder"))?;
+    let workit = Workit::open(home, ACTIVE_LIMIT)?;
+    for (folder, error) in workit.collect_garbage()? {
+        eprintln!("{BIN}: could not remove {folder}: {error}");
+    }
+    Ok(workit)
 }
 
 fn run(command: Command) -> Result<(), Box<dyn Error>> {
     match command {
+        Command::Project(ProjectCommand::Add { name, url }) => {
+            open()?.request(|server| server.add_project(name, url.as_str().into()))?;
+        }
         Command::New { title, project } => {
             if title.contains('\n') {
                 return Err("a title is one line".into());
             }
             let id = WorkId::new();
             let ticket = Ticket::new(project, title, ZonedDateTime::now().date());
-            open()?.request(ACTIVE_LIMIT, |server| server.create_work(id, ticket))?;
+            open()?.request(|server| server.create_work(id, ticket))?;
             println!("{id}");
         }
         Command::List { query } => {
-            let server = open()?.load(ACTIVE_LIMIT)?;
+            let server = open()?.load()?;
             let mut matching: Vec<(&WorkId, &Ticket)> = server
                 .db()
                 .works
@@ -93,14 +109,14 @@ fn run(command: Command) -> Result<(), Box<dyn Error>> {
             }
         }
         Command::Show { id } => {
-            let server = open()?.load(ACTIVE_LIMIT)?;
+            let server = open()?.load()?;
             print!("{}", markdown::render(server.db().works.ticket(id)?));
         }
         Command::Apply { id } => {
             let mut text = String::new();
             io::stdin().read_to_string(&mut text)?;
             let ticket = markdown::parse(&text)?;
-            open()?.request(ACTIVE_LIMIT, |server| server.apply(&Actor::Outside, id, ticket))?;
+            open()?.request(|server| server.apply(&Actor::Outside, id, ticket))?;
         }
         Command::Tutorial => print!("{TUTORIAL}"),
     }

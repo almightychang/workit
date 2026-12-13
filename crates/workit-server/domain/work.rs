@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
-use crate::domain::{Refused, Ticket, WorkId, Works};
+use crate::domain::{Project, Refused, Ticket, WorkId, Works};
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct SandboxId(String);
@@ -26,8 +26,13 @@ macro_rules! text_id {
     };
 }
 
+/// Where a project is cloned from, as `git clone` takes it.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Url(String);
+
 text_id!(SandboxId);
 text_id!(SessionId);
+text_id!(Url);
 
 /// Where a request comes from; the server tells by the socket it arrives on.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -45,6 +50,7 @@ pub enum Launch {
 /// The server's database.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Db {
+    pub projects: BTreeMap<Project, Url>,
     pub works: Works,
     pub sessions: BTreeMap<SessionId, WorkId>,
     pub to_restore: BTreeSet<SessionId>,
@@ -54,7 +60,6 @@ pub struct Db {
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Host {
     pub workspaces: BTreeSet<WorkId>,
-    pub deleting: BTreeSet<WorkId>,
     pub sandboxes: BTreeMap<SandboxId, WorkId>,
     pub running: BTreeMap<SessionId, SandboxId>,
 }
@@ -63,13 +68,13 @@ pub struct Host {
 /// one, so whoever stores the server can replay exactly the same steps.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Change {
+    AddProject(Project, Url),
     CreateWork(WorkId, Ticket),
     SetTicket(WorkId, Ticket),
     RecordSession(SessionId, WorkId),
     AwaitRestore(SessionId),
     StopAwaiting(SessionId),
     CreateWorkspace(WorkId),
-    MarkDeleting(WorkId),
     RemoveWorkspace(WorkId),
     OpenSandbox(SandboxId, WorkId),
     /// Ends the session running in it.
@@ -83,9 +88,8 @@ pub enum Change {
 ///
 /// A Work is Active while it has a workspace. A sandbox runs one program in
 /// a workspace, an agent session or a person's shell, and closes when that
-/// program ends. A finished Work is released once its sandboxes are closed:
-/// its workspace is marked for deletion, and the folder goes when
-/// `finish_deleting` reports it gone.
+/// program ends. A finished Work is released once its sandboxes are closed,
+/// and its folder is left for the disk to collect.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Server {
     limit: usize,
@@ -112,9 +116,21 @@ impl Server {
         &self.host
     }
 
+    // ---- Project ----
+
+    pub fn add_project(&mut self, project: Project, url: Url) -> Changes {
+        if self.db.projects.contains_key(&project) {
+            return Err(Refused::ProjectExists(project));
+        }
+        let mut changes = Vec::new();
+        self.record(&mut changes, Change::AddProject(project, url));
+        Ok(changes)
+    }
+
     // ---- Work ----
 
     pub fn create_work(&mut self, id: WorkId, ticket: Ticket) -> Changes {
+        self.check_known(&ticket.project)?;
         self.db.works.accepts_new(id, &ticket)?;
         let mut changes = Vec::new();
         self.record(&mut changes, Change::CreateWork(id, ticket));
@@ -122,11 +138,16 @@ impl Server {
     }
 
     /// While a session runs, only the Work's own sandboxes may change its
-    /// ticket. Finishing it releases the Work if nothing holds it.
+    /// ticket, and while it has a workspace it stays in its project.
+    /// Finishing it releases the Work if nothing holds it.
     pub fn apply(&mut self, actor: &Actor, id: WorkId, ticket: Ticket) -> Changes {
-        self.db.works.ticket(id)?;
+        let moves = self.db.works.ticket(id)?.project != ticket.project;
         if !self.is_idle(id) && !self.is_inside(actor, id) {
             return Err(Refused::Locked(id));
+        }
+        self.check_known(&ticket.project)?;
+        if moves && self.host.workspaces.contains(&id) {
+            return Err(Refused::ProjectFixed(id));
         }
         self.db.works.accepts(id, &ticket)?;
         let mut changes = Vec::new();
@@ -144,25 +165,12 @@ impl Server {
         Ok(changes)
     }
 
-    /// Closes the Work's sandboxes, ending their sessions, and marks the
-    /// folder for deletion.
+    /// Closes the Work's sandboxes, ending their sessions, and ends its
+    /// workspace.
     pub fn delete_workspace(&mut self, id: WorkId) -> Changes {
-        self.check_usable(id)?;
+        self.check_active(id)?;
         let mut changes = Vec::new();
-        let inside: Vec<SandboxId> = self.sandboxes_of(id).cloned().collect();
-        for sandbox in inside {
-            self.record(&mut changes, Change::CloseSandbox(sandbox));
-        }
-        self.record(&mut changes, Change::MarkDeleting(id));
-        Ok(changes)
-    }
-
-    pub fn finish_deleting(&mut self, id: WorkId) -> Changes {
-        if !self.host.deleting.contains(&id) {
-            return Err(Refused::NotDeleting(id));
-        }
-        let mut changes = Vec::new();
-        self.record(&mut changes, Change::RemoveWorkspace(id));
+        self.release(&mut changes, id);
         Ok(changes)
     }
 
@@ -171,7 +179,7 @@ impl Server {
     /// Opens a shell for a person.
     pub fn open_sandbox(&mut self, sandbox: SandboxId, id: WorkId) -> Changes {
         self.check_closed(&sandbox)?;
-        self.check_usable(id)?;
+        self.check_active(id)?;
         let mut changes = Vec::new();
         self.record(&mut changes, Change::OpenSandbox(sandbox, id));
         Ok(changes)
@@ -200,9 +208,7 @@ impl Server {
     /// session's transcript still exists.
     pub fn launch(&mut self, id: WorkId, sandbox: SandboxId, launch: Launch) -> Changes {
         let exists = self.host.workspaces.contains(&id);
-        if exists {
-            self.check_usable(id)?;
-        } else {
+        if !exists {
             self.check_creatable(id)?;
         }
         self.check_idle(id)?;
@@ -237,7 +243,7 @@ impl Server {
         }
         self.check_closed(&sandbox)?;
         let id = self.db.sessions[session];
-        let resumable = self.check_usable(id).is_ok() && self.is_idle(id);
+        let resumable = self.host.workspaces.contains(&id) && self.is_idle(id);
         if resumable && let Some(fresh) = &fresh {
             self.check_new(fresh)?;
         }
@@ -287,8 +293,19 @@ impl Server {
         self.host.sandboxes.iter().filter(move |(_, work)| **work == id).map(|(sandbox, _)| sandbox)
     }
 
+    fn check_known(&self, project: &Option<Project>) -> Result<(), Refused> {
+        match project {
+            Some(project) if !self.db.projects.contains_key(project) => Err(Refused::UnknownProject(project.clone())),
+            _ => Ok(()),
+        }
+    }
+
     fn check_creatable(&self, id: WorkId) -> Result<(), Refused> {
-        if self.db.works.ticket(id)?.status.is_finished() {
+        let ticket = self.db.works.ticket(id)?;
+        if ticket.project.is_none() {
+            return Err(Refused::NoProject(id));
+        }
+        if ticket.status.is_finished() {
             return Err(Refused::Finished(id));
         }
         if self.host.workspaces.contains(&id) {
@@ -300,14 +317,8 @@ impl Server {
         Ok(())
     }
 
-    fn check_usable(&self, id: WorkId) -> Result<(), Refused> {
-        if self.host.deleting.contains(&id) {
-            Err(Refused::Deleting(id))
-        } else if !self.host.workspaces.contains(&id) {
-            Err(Refused::NoWorkspace(id))
-        } else {
-            Ok(())
-        }
+    fn check_active(&self, id: WorkId) -> Result<(), Refused> {
+        if self.host.workspaces.contains(&id) { Ok(()) } else { Err(Refused::NoWorkspace(id)) }
     }
 
     fn check_idle(&self, id: WorkId) -> Result<(), Refused> {
@@ -341,9 +352,17 @@ impl Server {
     fn settle(&mut self, changes: &mut Vec<Change>, id: WorkId) {
         let held = self.sandboxes_of(id).next().is_some()
             || self.db.to_restore.iter().any(|session| self.db.sessions[session] == id);
-        if self.check_usable(id).is_ok() && self.db.works.is_finished(id) && !held {
-            self.record(changes, Change::MarkDeleting(id));
+        if self.host.workspaces.contains(&id) && self.db.works.is_finished(id) && !held {
+            self.release(changes, id);
         }
+    }
+
+    fn release(&mut self, changes: &mut Vec<Change>, id: WorkId) {
+        let inside: Vec<SandboxId> = self.sandboxes_of(id).cloned().collect();
+        for sandbox in inside {
+            self.record(changes, Change::CloseSandbox(sandbox));
+        }
+        self.record(changes, Change::RemoveWorkspace(id));
     }
 
     fn record(&mut self, changes: &mut Vec<Change>, change: Change) {
@@ -354,6 +373,9 @@ impl Server {
     fn perform(&mut self, change: &Change) {
         let (db, host) = (&mut self.db, &mut self.host);
         match change.clone() {
+            Change::AddProject(project, url) => {
+                db.projects.insert(project, url);
+            }
             Change::CreateWork(id, ticket) | Change::SetTicket(id, ticket) => db.works.insert(id, ticket),
             Change::RecordSession(session, id) => {
                 db.sessions.insert(session, id);
@@ -367,11 +389,7 @@ impl Server {
             Change::CreateWorkspace(id) => {
                 host.workspaces.insert(id);
             }
-            Change::MarkDeleting(id) => {
-                host.deleting.insert(id);
-            }
             Change::RemoveWorkspace(id) => {
-                host.deleting.remove(&id);
                 host.workspaces.remove(&id);
             }
             Change::OpenSandbox(sandbox, id) => {

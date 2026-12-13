@@ -50,8 +50,8 @@ mod tests {
 
     #[test]
     fn values_after_the_key_are_alternatives_and_underscore_means_no_project() {
-        let term: Term = "project:flashinfer,_".parse().unwrap();
-        let flashinfer = Some("flashinfer".parse().unwrap());
+        let term: Term = "project:flashinfer-ai/flashinfer,_".parse().unwrap();
+        let flashinfer = Some("flashinfer-ai/flashinfer".parse().unwrap());
         assert_eq!(term, Term::Project(vec![flashinfer, None]));
 
         let term: Term = "status:to-do,in-progress".parse().unwrap();

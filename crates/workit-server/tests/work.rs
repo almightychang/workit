@@ -8,8 +8,9 @@ mod spec;
 use std::collections::{BTreeMap, BTreeSet};
 
 use tempfile::TempDir;
-use workit_server::domain::{Actor, Change, Launch, Refused, SandboxId, Server, SessionId, Ticket};
-use workit_server::store::{self, Store};
+use workit_server::domain::{Actor, Change, Launch, Project, Refused, SandboxId, Server, SessionId, Ticket};
+use workit_server::Error;
+use workit_server::store::Store;
 use quint_connect::*;
 use serde::Deserialize;
 use spec::{Id, SpecStatus, spec_id, spec_status, status, work_id};
@@ -25,7 +26,9 @@ struct SpecState {
 #[derive(Debug, PartialEq, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Db {
+    projects: BTreeSet<Id>,
     works: BTreeMap<Id, SpecStatus>,
+    project_of: BTreeMap<Id, SpecProject>,
     sessions: BTreeMap<Id, Id>,
     to_restore: BTreeSet<Id>,
 }
@@ -33,7 +36,6 @@ struct Db {
 #[derive(Debug, PartialEq, Deserialize)]
 struct Host {
     workspaces: BTreeSet<Id>,
-    deleting: BTreeSet<Id>,
     sandboxes: BTreeMap<Id, Id>,
     running: BTreeMap<Id, Id>,
     transcripts: BTreeSet<Id>,
@@ -46,11 +48,41 @@ enum SpecActor {
     Inside(Id),
 }
 
+#[derive(Debug, PartialEq, Deserialize)]
+#[serde(tag = "tag", content = "value")]
+enum SpecProject {
+    NoProject,
+    In(Id),
+}
+
 #[derive(Debug, Deserialize)]
 #[serde(tag = "tag", content = "value")]
 enum SpecLaunch {
     Start(Id),
     Resume(Id),
+}
+
+fn project(name: &Id) -> Project {
+    format!("owner/{name}").parse().expect("spec project names are repository names")
+}
+
+fn spec_project_name(project: &Project) -> Id {
+    project.to_string().trim_start_matches("owner/").to_owned()
+}
+
+fn place(spec: SpecProject) -> Option<Project> {
+    match spec {
+        SpecProject::NoProject => None,
+        SpecProject::In(name) => Some(project(&name)),
+    }
+}
+
+fn spec_place(project: &Option<Project>) -> SpecProject {
+    project.as_ref().map_or(SpecProject::NoProject, |project| SpecProject::In(spec_project_name(project)))
+}
+
+fn new_ticket(spec: SpecProject) -> Ticket {
+    Ticket::new(place(spec), "title".into(), jiff::civil::date(2026, 12, 13))
 }
 
 fn sandbox(x: &Id) -> SandboxId {
@@ -101,13 +133,14 @@ impl WorkDriver {
     }
 
     fn request(&mut self, handle: impl FnOnce(&mut Server) -> std::result::Result<Vec<Change>, Refused>) -> Result {
-        Ok(self.store.request(LIMIT, handle)?)
+        self.store.request(LIMIT, handle)?.commit()?;
+        Ok(())
     }
 
     fn refused(&mut self, handle: impl FnOnce(&mut Server) -> std::result::Result<Vec<Change>, Refused>) -> Result {
-        let outcome = self.store.request(LIMIT, handle);
+        let outcome = self.store.request(LIMIT, handle).map(|pending| pending.changes);
         anyhow::ensure!(
-            matches!(outcome, Err(store::Error::Refused(_))),
+            matches!(outcome, Err(Error::Refused(_))),
             "the spec refuses this request but the server answered {outcome:?}",
         );
         Ok(())
@@ -116,6 +149,12 @@ impl WorkDriver {
     fn ticket_with(&self, w: &Id, spec: SpecStatus) -> Result<Ticket> {
         let mut ticket = self.server()?.db().works.ticket(work_id(w))?.clone();
         ticket.status = status(spec);
+        Ok(ticket)
+    }
+
+    fn ticket_in(&self, w: &Id, spec: SpecProject) -> Result<Ticket> {
+        let mut ticket = self.server()?.db().works.ticket(work_id(w))?.clone();
+        ticket.project = place(spec);
         Ok(ticket)
     }
 
@@ -152,13 +191,14 @@ impl State<WorkDriver> for SpecState {
         let (db, host) = (server.db(), server.host());
         Ok(SpecState {
             db: Db {
+                projects: db.projects.keys().map(spec_project_name).collect(),
+                project_of: db.works.tickets().iter().map(|(&id, t)| (spec_id(id), spec_place(&t.project))).collect(),
                 works: db.works.tickets().iter().map(|(&id, t)| (spec_id(id), spec_status(t.status))).collect(),
                 sessions: db.sessions.iter().map(|(s, &id)| (s.to_string(), spec_id(id))).collect(),
                 to_restore: names(&db.to_restore),
             },
             host: Host {
                 workspaces: host.workspaces.iter().map(|&id| spec_id(id)).collect(),
-                deleting: host.deleting.iter().map(|&id| spec_id(id)).collect(),
                 sandboxes: host.sandboxes.iter().map(|(x, &id)| (x.to_string(), spec_id(id))).collect(),
                 running: host.running.iter().map(|(s, x)| (s.to_string(), x.to_string())).collect(),
                 transcripts: names(&driver.transcripts),
@@ -173,10 +213,25 @@ impl Driver for WorkDriver {
     fn step(&mut self, step: &Step) -> Result {
         switch!(step {
             init => *self = WorkDriver::default(),
-            createWork(w) => {
-                let ticket = Ticket::new(None, "title".into(), jiff::civil::date(2026, 12, 13));
-                let id = work_id(&w);
+            addProject(name) => {
+                let project = project(&name);
+                self.request(|server| server.add_project(project, format!("url-{name}").as_str().into()))?
+            },
+            createWork(w, project) => {
+                let (id, ticket) = (work_id(&w), new_ticket(project));
                 self.request(|server| server.create_work(id, ticket))?
+            },
+            createWorkRefused(w, project) => {
+                let (id, ticket) = (work_id(&w), new_ticket(project));
+                self.refused(|server| server.create_work(id, ticket))?
+            },
+            moveTo(actor, w, project) => {
+                let (actor, id, ticket) = (self::actor(actor), work_id(&w), self.ticket_in(&w, project)?);
+                self.request(|server| server.apply(&actor, id, ticket))?
+            },
+            moveRefused(actor, w, project) => {
+                let (actor, id, ticket) = (self::actor(actor), work_id(&w), self.ticket_in(&w, project)?);
+                self.refused(|server| server.apply(&actor, id, ticket))?
             },
             apply(actor, w, status) => {
                 let (actor, id, ticket) = (self::actor(actor), work_id(&w), self.ticket_with(&w, status)?);
@@ -197,10 +252,6 @@ impl Driver for WorkDriver {
             deleteWorkspace(w) => {
                 let id = work_id(&w);
                 self.request(|server| server.delete_workspace(id))?
-            },
-            finishDeleting(w) => {
-                let id = work_id(&w);
-                self.request(|server| server.finish_deleting(id))?
             },
             openSandbox(x, w) => {
                 let (sandbox, id) = (sandbox(&x), work_id(&w));

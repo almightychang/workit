@@ -1,8 +1,16 @@
-use crate::domain::{Problem, SandboxId, SessionId, WorkId};
+use crate::domain::{Problem, Project, SandboxId, SessionId, WorkId};
 
 /// Why the server turned a request down; a refused request changes nothing.
 #[derive(Debug, Clone, PartialEq, thiserror::Error)]
 pub enum Refused {
+    #[error("no project {0}")]
+    UnknownProject(Project),
+    #[error("project {0} already exists")]
+    ProjectExists(Project),
+    #[error("{0} has no project to make a workspace from")]
+    NoProject(WorkId),
+    #[error("{0} has a workspace; it stays in its project until released")]
+    ProjectFixed(WorkId),
     #[error("no Work {0}")]
     UnknownWork(WorkId),
     #[error("Work {0} already exists")]
@@ -21,10 +29,6 @@ pub enum Refused {
     WorkspaceExists(WorkId),
     #[error("{0} has no workspace")]
     NoWorkspace(WorkId),
-    #[error("the workspace of {0} is not being deleted")]
-    NotDeleting(WorkId),
-    #[error("the workspace of {0} is being deleted")]
-    Deleting(WorkId),
     #[error("no sandbox {0}")]
     UnknownSandbox(SandboxId),
     #[error("sandbox {0} is already open")]

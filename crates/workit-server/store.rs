@@ -5,22 +5,11 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
+use crate::Error;
 use crate::domain::{
-    Change, Db, Host, Refused, Relation, RelationKind, Server, SessionId, Status, Ticket, WorkId, Works,
+    Change, Db, Host, Refused, Relation, RelationKind, Server, SessionId, Status, Ticket, Url, WorkId, Works,
 };
 use rusqlite::{Connection, Row, Transaction, TransactionBehavior, params};
-
-#[derive(Debug, thiserror::Error)]
-pub enum Error {
-    #[error(transparent)]
-    Refused(#[from] Refused),
-    #[error(transparent)]
-    Sql(#[from] rusqlite::Error),
-    #[error("stored {0:?} is not readable")]
-    Unreadable(String),
-    #[error("the database does not match the server at {0:?}")]
-    Diverged(Change),
-}
 
 pub struct Store {
     connection: Connection,
@@ -38,20 +27,35 @@ impl Store {
         read(&self.connection, limit)
     }
 
-    /// Handles one request: others wait until it commits, and a refused
-    /// request writes nothing.
+    /// Handles one request and writes its changes. Others wait until the
+    /// request commits; a refused request, or one dropped before it
+    /// commits, writes nothing.
     pub fn request(
         &mut self,
         limit: usize,
         handle: impl FnOnce(&mut Server) -> Result<Vec<Change>, Refused>,
-    ) -> Result<(), Error> {
+    ) -> Result<Pending<'_>, Error> {
         let transaction = self.connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let mut server = read(&transaction, limit)?;
-        for change in handle(&mut server)? {
-            write(&transaction, &change)?;
+        let changes = handle(&mut server)?;
+        for change in &changes {
+            write(&transaction, change)?;
         }
-        transaction.commit()?;
-        Ok(())
+        Ok(Pending { transaction, server, changes })
+    }
+}
+
+/// A request written but not yet committed.
+pub struct Pending<'a> {
+    transaction: Transaction<'a>,
+    pub server: Server,
+    pub changes: Vec<Change>,
+}
+
+impl Pending<'_> {
+    pub fn commit(self) -> Result<Vec<Change>, Error> {
+        self.transaction.commit()?;
+        Ok(self.changes)
     }
 }
 
@@ -60,9 +64,14 @@ fn schema() -> String {
     let kinds = RelationKind::ALL.map(|kind| format!("'{kind}'")).join(", ");
     format!(
         "
+        CREATE TABLE IF NOT EXISTS projects (
+            name TEXT PRIMARY KEY,
+            url  TEXT NOT NULL
+        ) STRICT;
+
         CREATE TABLE IF NOT EXISTS works (
             id      TEXT PRIMARY KEY,
-            project TEXT,
+            project TEXT REFERENCES projects,  -- projectsAreKnown
             title   TEXT NOT NULL,
             status  TEXT NOT NULL CHECK (status IN ({statuses})),
             created TEXT NOT NULL,
@@ -84,8 +93,7 @@ fn schema() -> String {
         ) STRICT;
 
         CREATE TABLE IF NOT EXISTS workspaces (
-            work     TEXT PRIMARY KEY REFERENCES works,
-            deleting INTEGER NOT NULL DEFAULT 0 CHECK (deleting IN (0, 1))
+            work TEXT PRIMARY KEY REFERENCES works
         ) STRICT;
 
         CREATE TABLE IF NOT EXISTS sandboxes (
@@ -123,17 +131,15 @@ fn read(connection: &Connection, limit: usize) -> Result<Server, Error> {
         rows(connection, "SELECT id, work, awaiting_restore FROM sessions", |row| {
             Ok((text(row, 0)?, parsed(row, 1)?, row.get(2)?))
         })?;
-    let workspaces: Vec<(WorkId, bool)> =
-        rows(connection, "SELECT work, deleting FROM workspaces", |row| Ok((parsed(row, 0)?, row.get(1)?)))?;
 
     let db = Db {
+        projects: rows(connection, "SELECT name, url FROM projects", |row| Ok((parsed(row, 0)?, text::<Url>(row, 1)?)))?,
         works: Works::new(tickets),
         sessions: sessions.iter().map(|(session, work, _)| (session.clone(), *work)).collect(),
         to_restore: sessions.iter().filter(|(.., awaiting)| *awaiting).map(|(session, ..)| session.clone()).collect(),
     };
     let host = Host {
-        workspaces: workspaces.iter().map(|(work, _)| *work).collect(),
-        deleting: workspaces.iter().filter(|(_, deleting)| *deleting).map(|(work, _)| *work).collect(),
+        workspaces: rows(connection, "SELECT work FROM workspaces", |row| parsed(row, 0))?,
         sandboxes: rows(connection, "SELECT id, work FROM sandboxes", |row| Ok((text(row, 0)?, parsed(row, 1)?)))?,
         running: rows(connection, "SELECT session, sandbox FROM running", |row| Ok((text(row, 0)?, text(row, 1)?)))?,
     };
@@ -191,6 +197,9 @@ fn write(transaction: &Transaction, change: &Change) -> Result<(), Error> {
     let one = |rows: usize| if rows == 1 { Ok(()) } else { Err(Error::Diverged(change.clone())) };
     let execute = |sql: &str, values: &[&str]| transaction.execute(sql, rusqlite::params_from_iter(values));
     match change {
+        Change::AddProject(project, url) => {
+            one(execute("INSERT INTO projects (name, url) VALUES (?1, ?2)", &[&project.to_string(), &url.to_string()])?)
+        }
         Change::CreateWork(id, ticket) => {
             transaction.execute(
                 "INSERT INTO works (id, project, title, status, created, body) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
@@ -216,9 +225,6 @@ fn write(transaction: &Transaction, change: &Change) -> Result<(), Error> {
             one(execute("UPDATE sessions SET awaiting_restore = 0 WHERE id = ?1", &[&session.to_string()])?)
         }
         Change::CreateWorkspace(work) => one(execute("INSERT INTO workspaces (work) VALUES (?1)", &[&work.to_string()])?),
-        Change::MarkDeleting(work) => {
-            one(execute("UPDATE workspaces SET deleting = 1 WHERE work = ?1", &[&work.to_string()])?)
-        }
         Change::RemoveWorkspace(work) => one(execute("DELETE FROM workspaces WHERE work = ?1", &[&work.to_string()])?),
         Change::OpenSandbox(sandbox, work) => {
             one(execute("INSERT INTO sandboxes (id, work) VALUES (?1, ?2)", &[&sandbox.to_string(), &work.to_string()])?)
