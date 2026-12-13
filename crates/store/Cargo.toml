@@ -12,4 +12,6 @@ serde-saphyr.workspace = true
 thiserror.workspace = true
 
 [dev-dependencies]
+anyhow.workspace = true
+quint-connect.workspace = true
 tempfile.workspace = true
