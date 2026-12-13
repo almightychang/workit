@@ -1,5 +1,5 @@
 [package]
-name = "cli"
+name = "workit-cli"
 version.workspace = true
 edition.workspace = true
 publish = false
@@ -9,7 +9,8 @@ name = "workit"
 path = "main.rs"
 
 [dependencies]
-domain.workspace = true
-store.workspace = true
+workit-server.workspace = true
 clap.workspace = true
 jiff = { workspace = true, features = ["tz-system"] }
+serde.workspace = true
+serde-saphyr.workspace = true

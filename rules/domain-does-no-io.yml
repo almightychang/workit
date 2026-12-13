@@ -1,0 +1,11 @@
+id: domain-does-no-io
+language: rust
+severity: error
+message: the domain decides; the store and the CLI do the IO
+files:
+  - crates/workit-server/domain/**
+rule:
+  kind: scoped_identifier
+  any:
+    - regex: ^std::(fs|process|net|env|io)\b
+    - regex: ^(rusqlite|crate::store)\b

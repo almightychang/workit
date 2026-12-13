@@ -1,6 +1,6 @@
 use std::str::FromStr;
 
-use domain::{Project, Status, Ticket};
+use workit_server::domain::{Project, Status, Ticket};
 
 const NO_PROJECT: &str = "_";
 
@@ -40,7 +40,7 @@ fn parse_status(value: &str) -> Result<Status, String> {
 fn parse_project(value: &str) -> Result<Option<Project>, String> {
     match value {
         NO_PROJECT => Ok(None),
-        name => name.parse().map(Some).map_err(|error: domain::InvalidProject| error.to_string()),
+        name => name.parse().map(Some).map_err(|error: workit_server::domain::InvalidProject| error.to_string()),
     }
 }
 

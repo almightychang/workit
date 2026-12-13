@@ -1,4 +1,4 @@
-use crate::{Problem, SandboxId, SessionId, WorkId};
+use crate::domain::{Problem, SandboxId, SessionId, WorkId};
 
 /// Why the server turned a request down; a refused request changes nothing.
 #[derive(Debug, Clone, PartialEq, thiserror::Error)]

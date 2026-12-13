@@ -1,12 +1,15 @@
-//! Replays traces of spec/work.qnt's workit steps against Server: every
-//! request the spec takes, Server takes, every one it refuses, Server
-//! refuses, and the database and host match after every step.
+//! Replays traces of spec/work.qnt's workit steps against the server kept in
+//! SQLite: every request the spec takes, the server takes, every one it
+//! refuses, it refuses, and what the database holds after every step
+//! matches the spec's database and host.
 
 mod spec;
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use domain::{Actor, Launch, SandboxId, Server, SessionId, Ticket};
+use tempfile::TempDir;
+use workit_server::domain::{Actor, Change, Launch, Refused, SandboxId, Server, SessionId, Ticket};
+use workit_server::store::{self, Store};
 use quint_connect::*;
 use serde::Deserialize;
 use spec::{Id, SpecStatus, spec_id, spec_status, status, work_id};
@@ -72,37 +75,54 @@ fn launch(spec: SpecLaunch) -> Launch {
     }
 }
 
-fn refused(result: std::result::Result<(), domain::Refused>) -> Result {
-    anyhow::ensure!(result.is_err(), "the spec refuses this request but Server took it");
-    Ok(())
-}
-
 fn names<'a, T: ToString + 'a>(ids: impl IntoIterator<Item = &'a T>) -> BTreeSet<Id> {
     ids.into_iter().map(ToString::to_string).collect()
 }
 
-/// The server, and the agent's transcripts, which workit does not own.
+/// The server in a fresh database, and the agent's transcripts, which
+/// workit does not own.
 struct WorkDriver {
-    server: Server,
+    _dir: TempDir,
+    store: Store,
     transcripts: BTreeSet<SessionId>,
 }
 
 impl Default for WorkDriver {
     fn default() -> WorkDriver {
-        WorkDriver { server: Server::new(LIMIT), transcripts: BTreeSet::new() }
+        let dir = tempfile::tempdir().expect("a temporary directory");
+        let store = Store::open(&dir.path().join("workit.db")).expect("a new database");
+        WorkDriver { _dir: dir, store, transcripts: BTreeSet::new() }
     }
 }
 
 impl WorkDriver {
+    fn server(&self) -> Result<Server> {
+        Ok(self.store.load(LIMIT)?)
+    }
+
+    fn request(&mut self, handle: impl FnOnce(&mut Server) -> std::result::Result<Vec<Change>, Refused>) -> Result {
+        Ok(self.store.request(LIMIT, handle)?)
+    }
+
+    fn refused(&mut self, handle: impl FnOnce(&mut Server) -> std::result::Result<Vec<Change>, Refused>) -> Result {
+        let outcome = self.store.request(LIMIT, handle);
+        anyhow::ensure!(
+            matches!(outcome, Err(store::Error::Refused(_))),
+            "the spec refuses this request but the server answered {outcome:?}",
+        );
+        Ok(())
+    }
+
     fn ticket_with(&self, w: &Id, spec: SpecStatus) -> Result<Ticket> {
-        let mut ticket = self.server.db().works.ticket(work_id(w))?.clone();
+        let mut ticket = self.server()?.db().works.ticket(work_id(w))?.clone();
         ticket.status = status(spec);
         Ok(ticket)
     }
 
     fn launch(&mut self, w: &Id, x: &Id, choice: SpecLaunch) -> Result {
         let launch = self::launch(choice);
-        self.server.launch(work_id(w), sandbox(x), launch.clone())?;
+        let (id, sandbox) = (work_id(w), sandbox(x));
+        self.request(|server| server.launch(id, sandbox, launch.clone()))?;
         if let Launch::Start(session) = launch {
             self.transcripts.insert(session);
         }
@@ -111,19 +131,25 @@ impl WorkDriver {
 
     /// Resumes when the agent still has the transcript, else starts afresh.
     fn restore(&mut self, s: &Id, x: &Id, fresh: &Id) -> Result {
-        let pending = session(s);
+        let (pending, sandbox) = (session(s), sandbox(x));
         let fresh = (!self.transcripts.contains(&pending)).then(|| session(fresh));
-        self.server.restore(&pending, sandbox(x), fresh.clone())?;
-        if let Some(fresh) = fresh.filter(|fresh| self.server.host().running.contains_key(fresh)) {
+        let started = fresh.clone();
+        self.request(|server| server.restore(&pending, sandbox, fresh))?;
+        if let Some(fresh) = started.filter(|fresh| self.running(fresh)) {
             self.transcripts.insert(fresh);
         }
         Ok(())
+    }
+
+    fn running(&self, session: &SessionId) -> bool {
+        self.server().is_ok_and(|server| server.host().running.contains_key(session))
     }
 }
 
 impl State<WorkDriver> for SpecState {
     fn from_driver(driver: &WorkDriver) -> Result<SpecState> {
-        let (db, host) = (driver.server.db(), driver.server.host());
+        let server = driver.server()?;
+        let (db, host) = (server.db(), server.host());
         Ok(SpecState {
             db: Db {
                 works: db.works.tickets().iter().map(|(&id, t)| (spec_id(id), spec_status(t.status))).collect(),
@@ -149,35 +175,58 @@ impl Driver for WorkDriver {
             init => *self = WorkDriver::default(),
             createWork(w) => {
                 let ticket = Ticket::new(None, "title".into(), jiff::civil::date(2026, 12, 13));
-                self.server.create_work(work_id(&w), ticket)?
+                let id = work_id(&w);
+                self.request(|server| server.create_work(id, ticket))?
             },
             apply(actor, w, status) => {
-                let ticket = self.ticket_with(&w, status)?;
-                self.server.apply(&self::actor(actor), work_id(&w), ticket)?
+                let (actor, id, ticket) = (self::actor(actor), work_id(&w), self.ticket_with(&w, status)?);
+                self.request(|server| server.apply(&actor, id, ticket))?
             },
             applyRefused(actor, w, status) => {
-                let ticket = self.ticket_with(&w, status)?;
-                refused(self.server.apply(&self::actor(actor), work_id(&w), ticket))?
+                let (actor, id, ticket) = (self::actor(actor), work_id(&w), self.ticket_with(&w, status)?);
+                self.refused(|server| server.apply(&actor, id, ticket))?
             },
-            createWorkspace(w) => self.server.create_workspace(work_id(&w))?,
-            createWorkspaceRefused(w) => refused(self.server.create_workspace(work_id(&w)))?,
-            deleteWorkspace(w) => self.server.delete_workspace(work_id(&w))?,
-            finishDeleting(w) => self.server.finish_deleting(work_id(&w))?,
-            openSandbox(x, w) => self.server.open_sandbox(sandbox(&x), work_id(&w))?,
-            closeSandbox(x) => self.server.close_sandbox(&sandbox(&x))?,
-            stop(s) => self.server.stop(&session(&s))?,
+            createWorkspace(w) => {
+                let id = work_id(&w);
+                self.request(|server| server.create_workspace(id))?
+            },
+            createWorkspaceRefused(w) => {
+                let id = work_id(&w);
+                self.refused(|server| server.create_workspace(id))?
+            },
+            deleteWorkspace(w) => {
+                let id = work_id(&w);
+                self.request(|server| server.delete_workspace(id))?
+            },
+            finishDeleting(w) => {
+                let id = work_id(&w);
+                self.request(|server| server.finish_deleting(id))?
+            },
+            openSandbox(x, w) => {
+                let (sandbox, id) = (sandbox(&x), work_id(&w));
+                self.request(|server| server.open_sandbox(sandbox, id))?
+            },
+            closeSandbox(x) => {
+                let sandbox = sandbox(&x);
+                self.request(|server| server.close_sandbox(&sandbox))?
+            },
+            stop(s) => {
+                let session = session(&s);
+                self.request(|server| server.stop(&session))?
+            },
             launch(w, x, choice) => self.launch(&w, &x, choice)?,
             launchRefused(w, x, choice) => {
-                refused(self.server.launch(work_id(&w), sandbox(&x), self::launch(choice)))?
+                let (id, sandbox, launch) = (work_id(&w), sandbox(&x), self::launch(choice));
+                self.refused(|server| server.launch(id, sandbox, launch))?
             },
             restore(s, x, fresh) => self.restore(&s, &x, &fresh)?,
-            hostDies => self.server.host_dies(),
+            hostDies => self.request(|server| Ok(server.host_dies()))?,
             transcriptExpires(s) => { self.transcripts.remove(&session(&s)); },
         })
     }
 }
 
 #[quint_run(spec = "../../spec/work.qnt", step = "workitStep", max_samples = 300, max_steps = 20)]
-fn server_runs_works_as_the_spec_says() -> impl Driver {
+fn server_keeps_works_as_the_spec_says() -> impl Driver {
     WorkDriver::default()
 }

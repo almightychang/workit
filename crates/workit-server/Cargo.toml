@@ -1,5 +1,5 @@
 [package]
-name = "store"
+name = "workit-server"
 version.workspace = true
 edition.workspace = true
 publish = false
@@ -8,11 +8,14 @@ publish = false
 path = "lib.rs"
 
 [dependencies]
-domain.workspace = true
 jiff.workspace = true
+rand.workspace = true
+rusqlite.workspace = true
 serde.workspace = true
-serde-saphyr.workspace = true
+serde_plain.workspace = true
 thiserror.workspace = true
 
 [dev-dependencies]
+anyhow.workspace = true
+quint-connect.workspace = true
 tempfile.workspace = true

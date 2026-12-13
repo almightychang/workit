@@ -15,8 +15,8 @@ multiple-versions = "warn"
 wildcards = "deny"
 allow-wildcard-paths = true
 deny = [
-    { crate = "store", wrappers = ["cli"], reason = "only the outer layers read and write .backlog/" },
-    { crate = "serde-saphyr", wrappers = ["store"], reason = "the task file format belongs to store" },
+    { crate = "rusqlite", wrappers = ["workit-server"], reason = "SQL lives in the server's store" },
+    { crate = "serde-saphyr", wrappers = ["workit-cli"], reason = "the ticket text format belongs to the CLI" },
 ]
 
 [sources]

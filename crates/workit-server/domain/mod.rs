@@ -12,4 +12,4 @@ pub use relation::{Relation, RelationKind};
 pub use relations::{Problem, Works};
 pub use status::Status;
 pub use ticket::{InvalidWorkId, Ticket, WorkId};
-pub use work::{Actor, Db, Host, Launch, SandboxId, Server, SessionId};
+pub use work::{Actor, Change, Db, Host, Launch, SandboxId, Server, SessionId};

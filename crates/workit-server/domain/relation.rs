@@ -1,8 +1,8 @@
 use serde::{Deserialize, Serialize};
 
-use crate::WorkId;
+use crate::domain::WorkId;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum Relation {
     BlockedBy(WorkId),

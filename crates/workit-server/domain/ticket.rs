@@ -1,10 +1,11 @@
+use std::collections::BTreeSet;
 use std::fmt;
 use std::str::FromStr;
 
 use jiff::civil::Date;
 use rand::RngExt;
 
-use crate::{Project, Relation, Status};
+use crate::domain::{Project, Relation, Status};
 
 const ALPHABET: &[u8; 32] = b"0123456789abcdefghjkmnpqrstvwxyz";
 const LEN: usize = 6;
@@ -62,7 +63,7 @@ pub struct Ticket {
     pub title: String,
     pub status: Status,
     pub created: Date,
-    pub relations: Vec<Relation>,
+    pub relations: BTreeSet<Relation>,
     pub body: String,
 }
 
@@ -73,7 +74,7 @@ impl Ticket {
             title,
             status: Status::default(),
             created: today,
-            relations: Vec::new(),
+            relations: BTreeSet::new(),
             body: String::new(),
         }
     }

@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::{Refused, RelationKind, Ticket, WorkId};
+use crate::domain::{Refused, RelationKind, Ticket, WorkId};
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum Problem {
@@ -12,7 +12,7 @@ pub enum Problem {
 
 /// Every Work's ticket. Relations are information: they are only kept well
 /// formed, and nothing else depends on them.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct Works {
     tickets: BTreeMap<WorkId, Ticket>,
 }
@@ -31,30 +31,42 @@ impl Works {
     }
 
     pub fn create(&mut self, id: WorkId, ticket: Ticket) -> Result<(), Refused> {
+        self.accepts_new(id, &ticket)?;
+        self.insert(id, ticket);
+        Ok(())
+    }
+
+    /// Takes the whole ticket in place of the current one.
+    pub fn apply(&mut self, id: WorkId, ticket: Ticket) -> Result<(), Refused> {
+        self.accepts(id, &ticket)?;
+        self.insert(id, ticket);
+        Ok(())
+    }
+
+    pub fn accepts_new(&self, id: WorkId, ticket: &Ticket) -> Result<(), Refused> {
         if self.tickets.contains_key(&id) {
             return Err(Refused::WorkExists(id));
         }
-        self.replace(id, ticket)
+        self.keeps_shape(id, ticket)
     }
 
-    /// Takes the whole ticket in place of the current one. A finished Work
-    /// only reopens.
-    pub fn apply(&mut self, id: WorkId, ticket: Ticket) -> Result<(), Refused> {
+    /// A finished Work only reopens, and relations stay well formed.
+    pub fn accepts(&self, id: WorkId, ticket: &Ticket) -> Result<(), Refused> {
         if self.ticket(id)?.status.is_finished() && ticket.status.is_finished() {
             return Err(Refused::Finished(id));
         }
-        self.replace(id, ticket)
+        self.keeps_shape(id, ticket)
     }
 
-    fn replace(&mut self, id: WorkId, ticket: Ticket) -> Result<(), Refused> {
+    pub(crate) fn insert(&mut self, id: WorkId, ticket: Ticket) {
+        self.tickets.insert(id, ticket);
+    }
+
+    fn keeps_shape(&self, id: WorkId, ticket: &Ticket) -> Result<(), Refused> {
         let mut candidate = self.clone();
-        candidate.tickets.insert(id, ticket);
+        candidate.insert(id, ticket.clone());
         let problems = candidate.problems();
-        if !problems.is_empty() {
-            return Err(Refused::Malformed(problems));
-        }
-        *self = candidate;
-        Ok(())
+        if problems.is_empty() { Ok(()) } else { Err(Refused::Malformed(problems)) }
     }
 
     pub fn is_finished(&self, id: WorkId) -> bool {
@@ -67,7 +79,7 @@ impl Works {
             .any(|blocker| self.tickets.contains_key(&blocker) && !self.is_finished(blocker))
     }
 
-    pub fn problems(&self) -> Vec<Problem> {
+    fn problems(&self) -> Vec<Problem> {
         let mut problems = Vec::new();
         for kind in RelationKind::ALL {
             for &from in self.tickets.keys() {
@@ -85,8 +97,8 @@ impl Works {
     }
 
     fn targets(&self, id: WorkId, kind: RelationKind) -> impl Iterator<Item = WorkId> + '_ {
-        let relations = self.tickets.get(&id).map(|ticket| ticket.relations.as_slice()).unwrap_or_default();
-        relations.iter().filter(move |r| r.kind() == kind).map(|r| r.target())
+        let relations = self.tickets.get(&id).into_iter().flat_map(|ticket| &ticket.relations);
+        relations.filter(move |r| r.kind() == kind).map(|r| r.target())
     }
 
     fn leads_back(&self, kind: RelationKind, start: WorkId) -> bool {
@@ -107,8 +119,8 @@ impl Works {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::Relation::{BlockedBy, DerivedFrom};
-    use crate::{Relation, Status};
+    use crate::domain::Relation::{BlockedBy, DerivedFrom};
+    use crate::domain::{Relation, Status};
 
     fn id(name: &str) -> WorkId {
         name.parse().unwrap()
@@ -117,7 +129,7 @@ mod tests {
     fn ticket(status: Status, relations: Vec<Relation>) -> Ticket {
         let mut ticket = Ticket::new(None, "title".into(), jiff::civil::date(2026, 12, 1));
         ticket.status = status;
-        ticket.relations = relations;
+        ticket.relations = relations.into_iter().collect();
         ticket
     }
 

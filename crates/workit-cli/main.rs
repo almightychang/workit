@@ -1,22 +1,27 @@
 use std::env;
 use std::error::Error;
+use std::io::{self, Read};
+use std::path::PathBuf;
 use std::process::ExitCode;
 
+mod markdown;
 mod query;
 
 use clap::Parser;
-use domain::{Project, Status, Ticket, WorkId, Works};
-use query::Term;
 use jiff::ZonedDateTime;
-use store::{Backlog, Store};
+use query::Term;
+use workit_server::domain::{Actor, Project, Status, Ticket, WorkId};
+use workit_server::store::Store;
 
 const BIN: &str = env!("CARGO_BIN_NAME");
 const TUTORIAL: &str = include_str!("tutorial.md");
+const DATABASE: &str = "WORKIT_DB";
+const ACTIVE_LIMIT: usize = 4;
 
 #[derive(Parser)]
 #[command(name = BIN, after_help = rules())]
 enum Command {
-    /// Create a Work and print the path of its work.md
+    /// Create a Work and print its id
     New {
         title: String,
         #[arg(long)]
@@ -28,20 +33,21 @@ enum Command {
         /// e.g. `status:to-do,in-progress project:flashinfer`, `project:_` for none
         query: Vec<Term>,
     },
+    /// Print a Work's ticket as text
+    Show { id: WorkId },
+    /// Replace a Work's ticket with the text read from stdin
+    Apply { id: WorkId },
     /// Print the full guide for humans and agents
     Tutorial,
 }
 
-fn statuses() -> String {
-    Status::ALL.map(|status| status.to_string()).join(", ")
-}
-
 fn rules() -> String {
     format!(
-        "Works live in .backlog/<id>/work.md. Edit them directly.\n\
+        "Change a Work with `{BIN} show <id> | ... | {BIN} apply <id>`.\n\
          status is one of: {}\n\
+         The database is the file named by ${DATABASE}.\n\
          Run `{BIN} tutorial` for the full guide.",
-        statuses(),
+        Status::ALL.map(|status| status.to_string()).join(", "),
     )
 }
 
@@ -55,17 +61,27 @@ fn main() -> ExitCode {
     }
 }
 
+fn open() -> Result<Store, Box<dyn Error>> {
+    let path = env::var_os(DATABASE).map(PathBuf::from).ok_or(format!("set {DATABASE} to the database file"))?;
+    Ok(Store::open(&path)?)
+}
+
 fn run(command: Command) -> Result<(), Box<dyn Error>> {
-    let store = Store::locate(&env::current_dir()?);
     match command {
         Command::New { title, project } => {
+            if title.contains('\n') {
+                return Err("a title is one line".into());
+            }
+            let id = WorkId::new();
             let ticket = Ticket::new(project, title, ZonedDateTime::now().date());
-            println!("{}", store.create(WorkId::new(), &ticket)?.display());
+            open()?.request(ACTIVE_LIMIT, |server| server.create_work(id, ticket))?;
+            println!("{id}");
         }
         Command::List { query } => {
-            let Backlog { tickets, broken } = store.load()?;
-            let works = Works::new(tickets);
-            let mut matching: Vec<(&WorkId, &Ticket)> = works
+            let server = open()?.load(ACTIVE_LIMIT)?;
+            let mut matching: Vec<(&WorkId, &Ticket)> = server
+                .db()
+                .works
                 .tickets()
                 .iter()
                 .filter(|(_, ticket)| query.iter().all(|term| term.matches(ticket)))
@@ -75,17 +91,16 @@ fn run(command: Command) -> Result<(), Box<dyn Error>> {
                 let project = ticket.project.as_ref().map_or("-".to_owned(), |p| p.to_string());
                 println!("{id}\t{project}\t{}\t{}", ticket.status, ticket.title);
             }
-            for file in &broken {
-                eprintln!("{BIN}: {}: {}", store.work_file(file.id).display(), file.reason);
-            }
-            let problems = works.problems();
-            for problem in &problems {
-                eprintln!("{BIN}: {problem}");
-            }
-            let count = broken.len() + problems.len();
-            if count > 0 {
-                return Err(format!("{count} problem(s) found").into());
-            }
+        }
+        Command::Show { id } => {
+            let server = open()?.load(ACTIVE_LIMIT)?;
+            print!("{}", markdown::render(server.db().works.ticket(id)?));
+        }
+        Command::Apply { id } => {
+            let mut text = String::new();
+            io::stdin().read_to_string(&mut text)?;
+            let ticket = markdown::parse(&text)?;
+            open()?.request(ACTIVE_LIMIT, |server| server.apply(&Actor::Outside, id, ticket))?;
         }
         Command::Tutorial => print!("{TUTORIAL}"),
     }

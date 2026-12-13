@@ -1,0 +1,389 @@
+use std::collections::{BTreeMap, BTreeSet};
+use std::fmt;
+
+use crate::domain::{Refused, Ticket, WorkId, Works};
+
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct SandboxId(String);
+
+/// The agent's own id for a conversation, as `claude --resume` takes it.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct SessionId(String);
+
+macro_rules! text_id {
+    ($id:ident) => {
+        impl From<&str> for $id {
+            fn from(text: &str) -> $id {
+                $id(text.to_owned())
+            }
+        }
+
+        impl fmt::Display for $id {
+            fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+                f.write_str(&self.0)
+            }
+        }
+    };
+}
+
+text_id!(SandboxId);
+text_id!(SessionId);
+
+/// Where a request comes from; the server tells by the socket it arrives on.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Actor {
+    Outside,
+    Inside(SandboxId),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Launch {
+    Start(SessionId),
+    Resume(SessionId),
+}
+
+/// The server's database.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Db {
+    pub works: Works,
+    pub sessions: BTreeMap<SessionId, WorkId>,
+    pub to_restore: BTreeSet<SessionId>,
+}
+
+/// What exists on disk and in the host.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Host {
+    pub workspaces: BTreeSet<WorkId>,
+    pub deleting: BTreeSet<WorkId>,
+    pub sandboxes: BTreeMap<SandboxId, WorkId>,
+    pub running: BTreeMap<SessionId, SandboxId>,
+}
+
+/// One step of what a request did. Every change to the server goes through
+/// one, so whoever stores the server can replay exactly the same steps.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Change {
+    CreateWork(WorkId, Ticket),
+    SetTicket(WorkId, Ticket),
+    RecordSession(SessionId, WorkId),
+    AwaitRestore(SessionId),
+    StopAwaiting(SessionId),
+    CreateWorkspace(WorkId),
+    MarkDeleting(WorkId),
+    RemoveWorkspace(WorkId),
+    OpenSandbox(SandboxId, WorkId),
+    /// Ends the session running in it.
+    CloseSandbox(SandboxId),
+    Run(SessionId, SandboxId),
+}
+
+/// Owns the database and the host, and handles one request at a time. A
+/// request either is refused and changes nothing, or returns the changes it
+/// made.
+///
+/// A Work is Active while it has a workspace. A sandbox runs one program in
+/// a workspace, an agent session or a person's shell, and closes when that
+/// program ends. A finished Work is released once its sandboxes are closed:
+/// its workspace is marked for deletion, and the folder goes when
+/// `finish_deleting` reports it gone.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Server {
+    limit: usize,
+    db: Db,
+    host: Host,
+}
+
+type Changes = Result<Vec<Change>, Refused>;
+
+impl Server {
+    pub fn new(limit: usize) -> Server {
+        Server::from_state(limit, Db::default(), Host::default())
+    }
+
+    pub fn from_state(limit: usize, db: Db, host: Host) -> Server {
+        Server { limit, db, host }
+    }
+
+    pub fn db(&self) -> &Db {
+        &self.db
+    }
+
+    pub fn host(&self) -> &Host {
+        &self.host
+    }
+
+    // ---- Work ----
+
+    pub fn create_work(&mut self, id: WorkId, ticket: Ticket) -> Changes {
+        self.db.works.accepts_new(id, &ticket)?;
+        let mut changes = Vec::new();
+        self.record(&mut changes, Change::CreateWork(id, ticket));
+        Ok(changes)
+    }
+
+    /// While a session runs, only the Work's own sandboxes may change its
+    /// ticket. Finishing it releases the Work if nothing holds it.
+    pub fn apply(&mut self, actor: &Actor, id: WorkId, ticket: Ticket) -> Changes {
+        self.db.works.ticket(id)?;
+        if !self.is_idle(id) && !self.is_inside(actor, id) {
+            return Err(Refused::Locked(id));
+        }
+        self.db.works.accepts(id, &ticket)?;
+        let mut changes = Vec::new();
+        self.record(&mut changes, Change::SetTicket(id, ticket));
+        self.settle(&mut changes, id);
+        Ok(changes)
+    }
+
+    // ---- Workspace ----
+
+    pub fn create_workspace(&mut self, id: WorkId) -> Changes {
+        self.check_creatable(id)?;
+        let mut changes = Vec::new();
+        self.record(&mut changes, Change::CreateWorkspace(id));
+        Ok(changes)
+    }
+
+    /// Closes the Work's sandboxes, ending their sessions, and marks the
+    /// folder for deletion.
+    pub fn delete_workspace(&mut self, id: WorkId) -> Changes {
+        self.check_usable(id)?;
+        let mut changes = Vec::new();
+        let inside: Vec<SandboxId> = self.sandboxes_of(id).cloned().collect();
+        for sandbox in inside {
+            self.record(&mut changes, Change::CloseSandbox(sandbox));
+        }
+        self.record(&mut changes, Change::MarkDeleting(id));
+        Ok(changes)
+    }
+
+    pub fn finish_deleting(&mut self, id: WorkId) -> Changes {
+        if !self.host.deleting.contains(&id) {
+            return Err(Refused::NotDeleting(id));
+        }
+        let mut changes = Vec::new();
+        self.record(&mut changes, Change::RemoveWorkspace(id));
+        Ok(changes)
+    }
+
+    // ---- Sandbox ----
+
+    /// Opens a shell for a person.
+    pub fn open_sandbox(&mut self, sandbox: SandboxId, id: WorkId) -> Changes {
+        self.check_closed(&sandbox)?;
+        self.check_usable(id)?;
+        let mut changes = Vec::new();
+        self.record(&mut changes, Change::OpenSandbox(sandbox, id));
+        Ok(changes)
+    }
+
+    pub fn close_sandbox(&mut self, sandbox: &SandboxId) -> Changes {
+        let id = *self.host.sandboxes.get(sandbox).ok_or_else(|| Refused::UnknownSandbox(sandbox.clone()))?;
+        let mut changes = Vec::new();
+        self.record(&mut changes, Change::CloseSandbox(sandbox.clone()));
+        self.settle(&mut changes, id);
+        Ok(changes)
+    }
+
+    // ---- Session ----
+
+    /// The agent exits or a person stops it; its sandbox closes with it.
+    pub fn stop(&mut self, session: &SessionId) -> Changes {
+        let sandbox = self.host.running.get(session).ok_or_else(|| Refused::NotRunning(session.clone()))?;
+        self.close_sandbox(&sandbox.clone())
+    }
+
+    // ---- what a person asks for ----
+
+    /// Creates the workspace if needed, opens a sandbox and starts or
+    /// resumes a session in it. The caller has checked that a resumed
+    /// session's transcript still exists.
+    pub fn launch(&mut self, id: WorkId, sandbox: SandboxId, launch: Launch) -> Changes {
+        let exists = self.host.workspaces.contains(&id);
+        if exists {
+            self.check_usable(id)?;
+        } else {
+            self.check_creatable(id)?;
+        }
+        self.check_idle(id)?;
+        self.check_closed(&sandbox)?;
+        match &launch {
+            Launch::Start(session) => self.check_new(session)?,
+            Launch::Resume(session) => {
+                let owner = *self.db.sessions.get(session).ok_or_else(|| Refused::UnknownSession(session.clone()))?;
+                if owner != id {
+                    return Err(Refused::OtherWork { session: session.clone(), work: owner });
+                }
+            }
+        }
+        let mut changes = Vec::new();
+        if !exists {
+            self.record(&mut changes, Change::CreateWorkspace(id));
+        }
+        let session = match launch {
+            Launch::Start(session) | Launch::Resume(session) => session,
+        };
+        self.run(&mut changes, session, sandbox, id);
+        Ok(changes)
+    }
+
+    /// Resumes a session that was running when the host died, or starts
+    /// `fresh` in its place when its transcript is gone. A session whose
+    /// Work has no usable workspace, or is busy, stops waiting and is left
+    /// for a person to launch again.
+    pub fn restore(&mut self, session: &SessionId, sandbox: SandboxId, fresh: Option<SessionId>) -> Changes {
+        if !self.db.to_restore.contains(session) {
+            return Err(Refused::NotPending(session.clone()));
+        }
+        self.check_closed(&sandbox)?;
+        let id = self.db.sessions[session];
+        let resumable = self.check_usable(id).is_ok() && self.is_idle(id);
+        if resumable && let Some(fresh) = &fresh {
+            self.check_new(fresh)?;
+        }
+        let mut changes = Vec::new();
+        self.record(&mut changes, Change::StopAwaiting(session.clone()));
+        if resumable {
+            self.run(&mut changes, fresh.unwrap_or_else(|| session.clone()), sandbox, id);
+        } else {
+            self.settle(&mut changes, id);
+        }
+        Ok(changes)
+    }
+
+    // ---- what happens around the server ----
+
+    /// The host died and the server came back: every sandbox is gone, the
+    /// sessions that were running wait to be restored, and what can be
+    /// released now is.
+    pub fn host_dies(&mut self) -> Vec<Change> {
+        let mut changes = Vec::new();
+        let running: Vec<SessionId> = self.host.running.keys().cloned().collect();
+        for session in running {
+            self.record(&mut changes, Change::AwaitRestore(session));
+        }
+        let sandboxes: Vec<SandboxId> = self.host.sandboxes.keys().cloned().collect();
+        for sandbox in sandboxes {
+            self.record(&mut changes, Change::CloseSandbox(sandbox));
+        }
+        let active: Vec<WorkId> = self.host.workspaces.iter().copied().collect();
+        for id in active {
+            self.settle(&mut changes, id);
+        }
+        changes
+    }
+
+    // ---- rules ----
+
+    fn is_idle(&self, id: WorkId) -> bool {
+        self.host.running.keys().all(|session| self.db.sessions[session] != id)
+    }
+
+    fn is_inside(&self, actor: &Actor, id: WorkId) -> bool {
+        matches!(actor, Actor::Inside(sandbox) if self.host.sandboxes.get(sandbox) == Some(&id))
+    }
+
+    fn sandboxes_of(&self, id: WorkId) -> impl Iterator<Item = &SandboxId> {
+        self.host.sandboxes.iter().filter(move |(_, work)| **work == id).map(|(sandbox, _)| sandbox)
+    }
+
+    fn check_creatable(&self, id: WorkId) -> Result<(), Refused> {
+        if self.db.works.ticket(id)?.status.is_finished() {
+            return Err(Refused::Finished(id));
+        }
+        if self.host.workspaces.contains(&id) {
+            return Err(Refused::WorkspaceExists(id));
+        }
+        if self.host.workspaces.len() >= self.limit {
+            return Err(Refused::LimitReached { limit: self.limit });
+        }
+        Ok(())
+    }
+
+    fn check_usable(&self, id: WorkId) -> Result<(), Refused> {
+        if self.host.deleting.contains(&id) {
+            Err(Refused::Deleting(id))
+        } else if !self.host.workspaces.contains(&id) {
+            Err(Refused::NoWorkspace(id))
+        } else {
+            Ok(())
+        }
+    }
+
+    fn check_idle(&self, id: WorkId) -> Result<(), Refused> {
+        if self.is_idle(id) { Ok(()) } else { Err(Refused::Busy(id)) }
+    }
+
+    fn check_closed(&self, sandbox: &SandboxId) -> Result<(), Refused> {
+        if self.host.sandboxes.contains_key(sandbox) { Err(Refused::SandboxExists(sandbox.clone())) } else { Ok(()) }
+    }
+
+    fn check_new(&self, session: &SessionId) -> Result<(), Refused> {
+        if self.db.sessions.contains_key(session) { Err(Refused::SessionExists(session.clone())) } else { Ok(()) }
+    }
+
+    // ---- changes ----
+
+    /// Opens the sandbox and runs the session in it, recording the session
+    /// if it is new.
+    fn run(&mut self, changes: &mut Vec<Change>, session: SessionId, sandbox: SandboxId, id: WorkId) {
+        if !self.db.sessions.contains_key(&session) {
+            self.record(changes, Change::RecordSession(session.clone(), id));
+        }
+        if self.db.to_restore.contains(&session) {
+            self.record(changes, Change::StopAwaiting(session.clone()));
+        }
+        self.record(changes, Change::OpenSandbox(sandbox.clone(), id));
+        self.record(changes, Change::Run(session, sandbox));
+    }
+
+    /// Releases a finished Work that no sandbox and no pending restore holds.
+    fn settle(&mut self, changes: &mut Vec<Change>, id: WorkId) {
+        let held = self.sandboxes_of(id).next().is_some()
+            || self.db.to_restore.iter().any(|session| self.db.sessions[session] == id);
+        if self.check_usable(id).is_ok() && self.db.works.is_finished(id) && !held {
+            self.record(changes, Change::MarkDeleting(id));
+        }
+    }
+
+    fn record(&mut self, changes: &mut Vec<Change>, change: Change) {
+        self.perform(&change);
+        changes.push(change);
+    }
+
+    fn perform(&mut self, change: &Change) {
+        let (db, host) = (&mut self.db, &mut self.host);
+        match change.clone() {
+            Change::CreateWork(id, ticket) | Change::SetTicket(id, ticket) => db.works.insert(id, ticket),
+            Change::RecordSession(session, id) => {
+                db.sessions.insert(session, id);
+            }
+            Change::AwaitRestore(session) => {
+                db.to_restore.insert(session);
+            }
+            Change::StopAwaiting(session) => {
+                db.to_restore.remove(&session);
+            }
+            Change::CreateWorkspace(id) => {
+                host.workspaces.insert(id);
+            }
+            Change::MarkDeleting(id) => {
+                host.deleting.insert(id);
+            }
+            Change::RemoveWorkspace(id) => {
+                host.deleting.remove(&id);
+                host.workspaces.remove(&id);
+            }
+            Change::OpenSandbox(sandbox, id) => {
+                host.sandboxes.insert(sandbox, id);
+            }
+            Change::CloseSandbox(sandbox) => {
+                host.sandboxes.remove(&sandbox);
+                host.running.retain(|_, running_in| *running_in != sandbox);
+            }
+            Change::Run(session, sandbox) => {
+                host.running.insert(session, sandbox);
+            }
+        }
+    }
+}
