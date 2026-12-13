@@ -6,7 +6,7 @@ publish = false
 
 [[bin]]
 name = "workit"
-path = "src/main.rs"
+path = "main.rs"
 
 [dependencies]
 domain.workspace = true

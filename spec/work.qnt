@@ -195,12 +195,16 @@ module work {
   }
 
   // Open statuses move freely and may finish; a finished Work only reopens.
+  def accepts(actor: Actor, w: Id, s: Status): bool = and {
+    not(isFinished(db.works.get(w))) or not(isFinished(s)),
+    canApply(actor, w),
+  }
+
   // The server checks the sandbox a request `claims` to come from; under
   // workit's socket per sandbox, that is always the `actual` one.
   action apply(actual: Actor, claimed: Actor, w: Id, s: Status): bool = all {
     w.in(db.works.keys()),
-    not(isFinished(db.works.get(w))) or not(isFinished(s)),
-    canApply(claimed, w),
+    accepts(claimed, w, s),
     val d = { ...db, works: db.works.set(w, s) }
     val r = settled(d, host, w)
     val intruder = not(isIdle(db, host, w)) and not(isInside(host, actual, w))
@@ -214,11 +218,23 @@ module work {
     },
   }
 
+  action applyRefused(actor: Actor, w: Id, s: Status): bool = all {
+    w.in(db.works.keys()),
+    not(accepts(actor, w, s)),
+    become(db, host),
+  }
+
   // ---- Workspace ----
 
   action createWorkspace(w: Id): bool = all {
     canCreateWorkspace(w),
     become(db, { ...host, workspaces: host.workspaces.union(Set(w)) }),
+  }
+
+  action createWorkspaceRefused(w: Id): bool = all {
+    w.in(db.works.keys()),
+    not(canCreateWorkspace(w)),
+    become(db, host),
   }
 
   action deleteWorkspace(w: Id): bool = all {
@@ -257,30 +273,41 @@ module work {
 
   // ---- what a person asks for ----
 
-  action launch(w: Id, x: SandboxId, choice: Launch): bool = all {
+  // What the server checks; whether a resumed session's transcript still
+  // exists is for the caller to check.
+  def canLaunch(w: Id, x: SandboxId, choice: Launch): bool = and {
     isUsable(host, w) or canCreateWorkspace(w),
     isIdle(db, host, w),
     not(x.in(host.sandboxes.keys())),
+    match choice {
+      | Start(s) => not(s.in(db.sessions.keys()))
+      | Resume(s) => s.in(db.sessions.keys()) and ownerOf(db, s) == w
+    },
+  }
+
+  action launch(w: Id, x: SandboxId, choice: Launch): bool = all {
+    canLaunch(w, x, choice),
     val opened = { ...host,
       workspaces: host.workspaces.union(Set(w)),
       sandboxes: host.sandboxes.put(x, w),
     }
     match choice {
       | Start(s) => all {
-          not(s.in(db.sessions.keys())),
           become(
             { ...db, sessions: db.sessions.put(s, w) },
             { ...opened, running: host.running.put(s, x), transcripts: host.transcripts.union(Set(s)) },
           ),
         }
       | Resume(s) => all {
-          s.in(db.sessions.keys()),
           s.in(host.transcripts),
-          ownerOf(db, s) == w,
-          not(s.in(host.running.keys())),
           become({ ...db, toRestore: db.toRestore.exclude(Set(s)) }, { ...opened, running: host.running.put(s, x) }),
         }
     },
+  }
+
+  action launchRefused(w: Id, x: SandboxId, choice: Launch): bool = all {
+    not(canLaunch(w, x, choice)),
+    become(db, host),
   }
 
   // After a reboot, each session that was running resumes in a new sandbox,
@@ -355,11 +382,11 @@ module work {
     nondet actor = Set(Outside, Inside(x)).oneOf()
     nondet choice = Set(Start(s), Resume(s)).oneOf()
     any {
-      createWork(w), apply(actor, actor, w, status),
-      createWorkspace(w), deleteWorkspace(w), finishDeleting(w),
+      createWork(w), apply(actor, actor, w, status), applyRefused(actor, w, status),
+      createWorkspace(w), createWorkspaceRefused(w), deleteWorkspace(w), finishDeleting(w),
       openSandbox(x, w), closeSandbox(x),
       stop(s),
-      launch(w, x, choice), restore(s, x, fresh),
+      launch(w, x, choice), launchRefused(w, x, choice), restore(s, x, fresh),
       hostDies, transcriptExpires(s),
     }
   }

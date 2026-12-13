@@ -1,3 +1,6 @@
+// A ticket's status moves freely among open statuses and may finish; a
+// finished ticket only reopens.
+//
 // Works relate to each other: one is blocked by another, or derived from
 // another. Relations are information for people and agents; workit enforces
 // nothing with them. `apply` only keeps their shape: every target exists and
@@ -53,12 +56,23 @@ module relations {
     works' = works.put(i, NEW_TICKET),
   }
 
-  // The whole ticket is submitted; a ticket that would break the shape is
+  // The whole ticket is submitted; one that would break the rules is
   // refused and nothing changes.
+  def accepts(i: Id, t: Ticket): bool = and {
+    not(isFinished(works.get(i).status)) or not(isFinished(t.status)),
+    isWellFormed(works.set(i, t)),
+  }
+
   action apply(i: Id, t: Ticket): bool = all {
     i.in(works.keys()),
-    isWellFormed(works.set(i, t)),
+    accepts(i, t),
     works' = works.set(i, t),
+  }
+
+  action applyRefused(i: Id, t: Ticket): bool = all {
+    i.in(works.keys()),
+    not(accepts(i, t)),
+    works' = works,
   }
 
   action step = {
@@ -66,7 +80,8 @@ module relations {
     nondet status = STATUSES.oneOf()
     nondet blockers = IDS.powerset().oneOf()
     nondet origins = IDS.powerset().oneOf()
-    any { create(i), apply(i, { status: status, blockedBy: blockers, derivedFrom: origins }) }
+    val t = { status: status, blockedBy: blockers, derivedFrom: origins }
+    any { create(i), apply(i, t), applyRefused(i, t) }
   }
 
   // ---- scenarios ----

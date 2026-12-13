@@ -4,6 +4,9 @@ version.workspace = true
 edition.workspace = true
 publish = false
 
+[lib]
+path = "lib.rs"
+
 [dependencies]
 domain.workspace = true
 jiff.workspace = true
@@ -12,6 +15,4 @@ serde-saphyr.workspace = true
 thiserror.workspace = true
 
 [dev-dependencies]
-anyhow.workspace = true
-quint-connect.workspace = true
 tempfile.workspace = true

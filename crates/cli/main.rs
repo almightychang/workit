@@ -5,10 +5,10 @@ use std::process::ExitCode;
 mod query;
 
 use clap::Parser;
-use domain::{Backlog, Project, Status, Task, TaskGraph, TaskId};
+use domain::{Project, Status, Ticket, WorkId, Works};
 use query::Term;
 use jiff::ZonedDateTime;
-use store::Store;
+use store::{Backlog, Store};
 
 const BIN: &str = env!("CARGO_BIN_NAME");
 const TUTORIAL: &str = include_str!("tutorial.md");
@@ -16,13 +16,13 @@ const TUTORIAL: &str = include_str!("tutorial.md");
 #[derive(Parser)]
 #[command(name = BIN, after_help = rules())]
 enum Command {
-    /// Create a task and print the path of its task.md
+    /// Create a Work and print the path of its work.md
     New {
         title: String,
         #[arg(long)]
         project: Option<Project>,
     },
-    /// Print matching tasks, one per line: id, project, status, title
+    /// Print matching Works, one per line: id, project, status, title
     List {
         /// Every term must match; a term matches any of its comma-separated values.
         /// e.g. `status:to-do,in-progress project:flashinfer`, `project:_` for none
@@ -38,7 +38,7 @@ fn statuses() -> String {
 
 fn rules() -> String {
     format!(
-        "Tasks live in .backlog/<id>/task.md. Edit them directly.\n\
+        "Works live in .backlog/<id>/work.md. Edit them directly.\n\
          status is one of: {}\n\
          Run `{BIN} tutorial` for the full guide.",
         statuses(),
@@ -59,29 +59,32 @@ fn run(command: Command) -> Result<(), Box<dyn Error>> {
     let store = Store::locate(&env::current_dir()?);
     match command {
         Command::New { title, project } => {
-            let task = Task::new(TaskId::new(), project, title, ZonedDateTime::now().date());
-            println!("{}", store.create(&task)?.display());
+            let ticket = Ticket::new(project, title, ZonedDateTime::now().date());
+            println!("{}", store.create(WorkId::new(), &ticket)?.display());
         }
         Command::List { query } => {
-            let Backlog { mut tasks, broken } = store.load()?;
-            let (_, violations) = TaskGraph::parse(&tasks);
-            tasks.retain(|task| query.iter().all(|term| term.matches(task)));
-            tasks.sort_by(|a, b| {
-                (&a.project, a.status, a.created).cmp(&(&b.project, b.status, b.created))
-            });
-            for task in tasks {
-                let project = task.project.map_or("-".to_owned(), |p| p.to_string());
-                println!("{}\t{project}\t{}\t{}", task.id, task.status, task.title);
+            let Backlog { tickets, broken } = store.load()?;
+            let works = Works::new(tickets);
+            let mut matching: Vec<(&WorkId, &Ticket)> = works
+                .tickets()
+                .iter()
+                .filter(|(_, ticket)| query.iter().all(|term| term.matches(ticket)))
+                .collect();
+            matching.sort_by_key(|(_, t)| (&t.project, t.status, t.created));
+            for (id, ticket) in matching {
+                let project = ticket.project.as_ref().map_or("-".to_owned(), |p| p.to_string());
+                println!("{id}\t{project}\t{}\t{}", ticket.status, ticket.title);
             }
-            for task in &broken {
-                eprintln!("{BIN}: {}: {}", store.task_file(task.id).display(), task.reason);
+            for file in &broken {
+                eprintln!("{BIN}: {}: {}", store.work_file(file.id).display(), file.reason);
             }
-            for violation in &violations {
-                eprintln!("{BIN}: {violation}");
+            let problems = works.problems();
+            for problem in &problems {
+                eprintln!("{BIN}: {problem}");
             }
-            let problems = broken.len() + violations.len();
-            if problems > 0 {
-                return Err(format!("{problems} problem(s) found").into());
+            let count = broken.len() + problems.len();
+            if count > 0 {
+                return Err(format!("{count} problem(s) found").into());
             }
         }
         Command::Tutorial => print!("{TUTORIAL}"),

@@ -1,12 +1,12 @@
 use serde::{Deserialize, Serialize};
 
-use crate::TaskId;
+use crate::WorkId;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum Relation {
-    BlockedBy(TaskId),
-    DerivedFrom(TaskId),
+    BlockedBy(WorkId),
+    DerivedFrom(WorkId),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -18,6 +18,10 @@ pub enum RelationKind {
 
 serde_plain::derive_display_from_serialize!(RelationKind);
 
+impl RelationKind {
+    pub const ALL: [RelationKind; 2] = [RelationKind::BlockedBy, RelationKind::DerivedFrom];
+}
+
 impl Relation {
     pub fn kind(self) -> RelationKind {
         match self {
@@ -26,7 +30,7 @@ impl Relation {
         }
     }
 
-    pub fn target(self) -> TaskId {
+    pub fn target(self) -> WorkId {
         match self {
             Relation::BlockedBy(target) | Relation::DerivedFrom(target) => target,
         }

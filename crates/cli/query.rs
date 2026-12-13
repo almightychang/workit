@@ -1,6 +1,6 @@
 use std::str::FromStr;
 
-use domain::{Project, Status, Task};
+use domain::{Project, Status, Ticket};
 
 const NO_PROJECT: &str = "_";
 
@@ -11,10 +11,10 @@ pub enum Term {
 }
 
 impl Term {
-    pub fn matches(&self, task: &Task) -> bool {
+    pub fn matches(&self, ticket: &Ticket) -> bool {
         match self {
-            Term::Status(statuses) => statuses.contains(&task.status),
-            Term::Project(projects) => projects.contains(&task.project),
+            Term::Status(statuses) => statuses.contains(&ticket.status),
+            Term::Project(projects) => projects.contains(&ticket.project),
         }
     }
 }

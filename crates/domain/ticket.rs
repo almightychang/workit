@@ -10,55 +10,54 @@ const ALPHABET: &[u8; 32] = b"0123456789abcdefghjkmnpqrstvwxyz";
 const LEN: usize = 6;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct TaskId([u8; LEN]);
+pub struct WorkId([u8; LEN]);
 
-impl TaskId {
+impl WorkId {
     #[allow(clippy::new_without_default)]
-    pub fn new() -> TaskId {
+    pub fn new() -> WorkId {
         let mut rng = rand::rng();
-        TaskId(std::array::from_fn(|_| ALPHABET[rng.random_range(..ALPHABET.len())]))
+        WorkId(std::array::from_fn(|_| ALPHABET[rng.random_range(..ALPHABET.len())]))
     }
 }
 
-impl fmt::Display for TaskId {
+impl fmt::Display for WorkId {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
         self.0.iter().try_for_each(|&c| fmt::Write::write_char(f, c.into()))
     }
 }
 
 #[derive(Debug)]
-pub struct InvalidTaskId(String);
+pub struct InvalidWorkId(String);
 
-impl fmt::Display for InvalidTaskId {
+impl fmt::Display for InvalidWorkId {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
-        write!(f, "invalid task id: {:?}", self.0)
+        write!(f, "invalid Work id: {:?}", self.0)
     }
 }
 
-impl std::error::Error for InvalidTaskId {}
+impl std::error::Error for InvalidWorkId {}
 
-impl FromStr for TaskId {
-    type Err = InvalidTaskId;
+impl FromStr for WorkId {
+    type Err = InvalidWorkId;
 
-    fn from_str(s: &str) -> Result<TaskId, InvalidTaskId> {
+    fn from_str(s: &str) -> Result<WorkId, InvalidWorkId> {
         let chars: [u8; LEN] = s
             .as_bytes()
             .try_into()
-            .map_err(|_| InvalidTaskId(s.to_owned()))?;
+            .map_err(|_| InvalidWorkId(s.to_owned()))?;
         if chars.iter().all(|c| ALPHABET.contains(c)) {
-            Ok(TaskId(chars))
+            Ok(WorkId(chars))
         } else {
-            Err(InvalidTaskId(s.to_owned()))
+            Err(InvalidWorkId(s.to_owned()))
         }
     }
 }
 
-serde_plain::derive_serialize_from_display!(TaskId);
-serde_plain::derive_deserialize_from_fromstr!(TaskId, "a six-character task id");
+serde_plain::derive_serialize_from_display!(WorkId);
+serde_plain::derive_deserialize_from_fromstr!(WorkId, "a six-character Work id");
 
 #[derive(Debug, Clone, PartialEq)]
-pub struct Task {
-    pub id: TaskId,
+pub struct Ticket {
     pub project: Option<Project>,
     pub title: String,
     pub status: Status,
@@ -67,10 +66,9 @@ pub struct Task {
     pub body: String,
 }
 
-impl Task {
-    pub fn new(id: TaskId, project: Option<Project>, title: String, today: Date) -> Task {
-        Task {
-            id,
+impl Ticket {
+    pub fn new(project: Option<Project>, title: String, today: Date) -> Ticket {
+        Ticket {
             project,
             title,
             status: Status::default(),
@@ -87,14 +85,14 @@ mod tests {
 
     #[test]
     fn new_id_reads_back_from_its_text() {
-        let id = TaskId::new();
-        assert_eq!(id.to_string().parse::<TaskId>().unwrap(), id);
+        let id = WorkId::new();
+        assert_eq!(id.to_string().parse::<WorkId>().unwrap(), id);
     }
 
     #[test]
     fn id_text_must_be_six_alphabet_characters() {
         for text in ["k3x9p", "k3x9p2a", "k3x9po", "K3X9P2"] {
-            assert!(text.parse::<TaskId>().is_err(), "{text}");
+            assert!(text.parse::<WorkId>().is_err(), "{text}");
         }
     }
 }
