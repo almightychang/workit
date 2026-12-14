@@ -120,6 +120,7 @@ fn answer_ask(workit: &mut Workit, run: &mut impl FnMut(&mut Workit, Command) ->
     let replied = match ask {
         Ask::Run(command) => return Reply::Output(run(workit, command)),
         Ask::Overview => workit.overview().map(Reply::Overview),
+        Ask::LaunchDesk => workit.launch_desk().map(opened),
         Ask::Launch { work } => collect_garbage(workit).and_then(|()| workit.launch(work.as_str().into())).map(opened),
         Ask::Stop { work } => workit.stop(work.as_str().into()).map(|()| Reply::Done),
         Ask::Screen { sandbox, cols, rows } => workit.screen(&sandbox.as_str().into(), cols, rows).map(Reply::Screen),

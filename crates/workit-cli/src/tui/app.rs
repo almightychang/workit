@@ -4,7 +4,7 @@
 use std::time::{Duration, Instant};
 
 use workit_core::work::Status;
-use workit_protocol::{Frame, Line, ProgramStatus, Report};
+use workit_protocol::{Agent, Frame, Line, Overview, ProgramStatus, Report};
 
 /// Two clicks on one Work this close together open it.
 const DOUBLE_CLICK: Duration = Duration::from_millis(400);
@@ -34,6 +34,8 @@ pub enum Input {
     Close,
     Open,
     Pause,
+    /// Opens the Desk, starting it if it is not running.
+    Desk,
     Release,
     /// The answer to a question the app asked.
     Answer(bool),
@@ -48,6 +50,7 @@ pub enum Input {
 #[derive(Debug, PartialEq)]
 pub enum Effect {
     Launch(String),
+    LaunchDesk,
     /// Fetches the Work's ticket for the details.
     Show(String),
     Stop(String),
@@ -66,6 +69,8 @@ pub struct Details {
 
 pub struct App {
     pub lines: Vec<Line>,
+    /// The Desk's agent, while it runs.
+    pub desk: Option<Agent>,
     pub tab: Tab,
     pub selected: Option<String>,
     /// The sandbox whose screen fills the TUI, and its last frame.
@@ -84,7 +89,7 @@ pub struct App {
 
 impl App {
     pub fn new() -> App {
-        App { lines: Vec::new(), tab: Tab::Inbox, selected: None, attached: None, screen: None, notice: None, pausing: None, details: None, first_open: 0, last_click: None }
+        App { lines: Vec::new(), desk: None, tab: Tab::Inbox, selected: None, attached: None, screen: None, notice: None, pausing: None, details: None, first_open: 0, last_click: None }
     }
 
     /// Works whose agent waits for a person, unseen first, then longest waiting.
@@ -136,6 +141,10 @@ impl App {
             }
             Input::Close => self.details = None,
             Input::Open => return self.open(),
+            Input::Desk => match &self.desk {
+                Some(desk) => self.attached = Some(desk.sandbox.clone()),
+                None => return vec![Effect::LaunchDesk],
+            },
             Input::Release => match self.selected_line().filter(|line| line.workspace.is_some()) {
                 Some(line) if line.agent.is_some() => self.notice = Some("pause it first with d".into()),
                 Some(line) => return vec![Effect::Release(line.id.clone())],
@@ -169,9 +178,9 @@ impl App {
         Vec::new()
     }
 
-    /// Takes the server's latest Works, keeping the selection on one shown.
-    pub fn show(&mut self, lines: Vec<Line>) {
-        self.lines = lines;
+    /// Takes the server's latest Desk and Works, keeping the selection on one shown.
+    pub fn show(&mut self, overview: Overview) {
+        (self.lines, self.desk) = (overview.works, overview.desk);
         self.step_vertical(0);
     }
 
@@ -249,8 +258,12 @@ pub enum Attention {
 
 /// None for a Work without an agent.
 pub fn attention(line: &Line) -> Option<Attention> {
-    line.agent.as_ref()?;
-    Some(match report(line) {
+    attention_of(line.agent.as_ref())
+}
+
+/// What an agent asks of a person; none without one.
+pub fn attention_of(agent: Option<&Agent>) -> Option<Attention> {
+    Some(match agent?.status {
         None => Attention::Leave,
         Some(report) if report.status == ProgramStatus::Working => Attention::Leave,
         Some(report) if report.seen => Attention::Later,

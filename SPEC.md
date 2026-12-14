@@ -211,6 +211,8 @@ and the disk holds only the work that is active. The formal model is `spec/work.
   - d pauses the selected Work's agent, asking first while it works: it stops, ending
     its sandbox, while the workspace and conversation stay.
     Enter resumes it.
+  - m attaches to the Desk, starting it when it does not run; the top line shows
+    what it asks, as a row does.
   - x releases the selected Work's workspace, as `workit release` does: the branch
     stays, and uncommitted changes refuse it, their dropping left to the CLI. A
     running agent is paused first.

@@ -39,7 +39,7 @@ pub fn start(dir: &TempDir) -> Workit {
 /// Starts the server, its agent standing in for Claude Code with this home.
 pub fn start_with(dir: &TempDir, claude: Option<Claude>) -> Workit {
     let agent = dir.path().join("agent");
-    let script = "#!/bin/sh\necho \"agent $1 $2 $3 $4\"\nprintf '%s\\n' \"$6\" | grep 'Your Work is'\nexec sh\n";
+    let script = "#!/bin/sh\necho \"agent $1 $2 $3 $4\"\nprintf '%s\\n' \"$6\" | grep -E 'Your Work is|You are the Desk'\nexec sh\n";
     std::fs::write(&agent, script).unwrap();
     std::fs::set_permissions(&agent, std::fs::Permissions::from_mode(0o755)).unwrap();
     let programs = Programs { shell: vec!["sh".into()], agent: vec![agent.to_str().unwrap().into()], claude };

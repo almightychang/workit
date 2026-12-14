@@ -83,6 +83,9 @@ enum Command {
         #[arg(long)]
         force: bool,
     },
+    /// Delegate a Work: run its agent in a sandbox of its own, resuming its conversation.
+    /// The agent keeps running; attach to it from the TUI
+    Launch { id: WorkId },
     /// Free the disk of a Work that is not finished: its folder is deleted and opening it
     /// again resumes from its branch. Refused while a sandbox is open in it, or while it has
     /// uncommitted changes, unless --force drops them
@@ -270,6 +273,9 @@ fn execute(command: Command, workit: &mut Workit, run: &workit_protocol::Command
             }
             let actor = run.sandbox.as_deref().map_or(Actor::Outside, |sandbox| Actor::Inside(sandbox.into()));
             workit.request_with_text(&id, &text, |state| work::apply(state, &actor, id.clone(), work))?;
+        }
+        Command::Launch { id } => {
+            workit.launch(id)?;
         }
         Command::Release { id, force } => {
             if !force {

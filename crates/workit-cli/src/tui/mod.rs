@@ -75,6 +75,11 @@ fn drive(terminal: &mut DefaultTerminal, server: &mut Server) -> io::Result<()> 
                         Reply::Refused(reason) => app.notice = Some(reason),
                         other => return Err(unexpected(other)),
                     },
+                    Effect::LaunchDesk => match server.ask(Ask::LaunchDesk)? {
+                        Reply::Opened { sandbox } => app.attached = Some(sandbox),
+                        Reply::Refused(reason) => app.notice = Some(reason),
+                        other => return Err(unexpected(other)),
+                    },
                     Effect::Show(work) => {
                         let show = Command { args: vec!["show".into(), work], dir: env::current_dir()?, stdin: None, sandbox: None };
                         let ticket = match server.ask(Ask::Run(show))? {
@@ -110,9 +115,9 @@ fn drive(terminal: &mut DefaultTerminal, server: &mut Server) -> io::Result<()> 
     }
 }
 
-fn overview(server: &mut Server) -> io::Result<Vec<workit_protocol::Line>> {
+fn overview(server: &mut Server) -> io::Result<workit_protocol::Overview> {
     match server.ask(Ask::Overview)? {
-        Reply::Overview(lines) => Ok(lines),
+        Reply::Overview(overview) => Ok(overview),
         Reply::Refused(reason) => Err(io::Error::other(reason)),
         other => Err(unexpected(other)),
     }
@@ -171,6 +176,7 @@ fn input(app: &App, event: Event, area: ratatui::layout::Rect) -> Option<Input> 
             KeyCode::Enter => Some(Input::Open),
             KeyCode::Char('d') => Some(Input::Pause),
             KeyCode::Char('x') => Some(Input::Release),
+            KeyCode::Char('m') => Some(Input::Desk),
             _ => None,
         },
         Event::Mouse(mouse) if mouse.kind == MouseEventKind::Down(MouseButton::Left) => {

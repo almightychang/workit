@@ -9,11 +9,13 @@ use portable_pty::CommandBuilder;
 
 use crate::Error;
 use crate::claude::Claude;
-use workit_core::{SandboxId, State};
+use workit_core::{SandboxId, SessionId, State};
 use crate::terminal::Terminal;
 
-/// What an agent is told about workit on every launch, for its Work `{work}`.
+/// What a Work's agent is told about workit on every launch, for its Work `{work}`.
 const GUIDE: &str = include_str!("agent.md");
+/// What the Desk is told on every launch.
+const DESK_GUIDE: &str = include_str!("desk.md");
 
 /// What sandboxes run: a person's shell, or the agent on a session.
 pub struct Programs {
@@ -32,21 +34,31 @@ impl Programs {
         let Some((work, _)) = after.running.iter().find(|(_, runs_in)| *runs_in == sandbox) else {
             return self.shell.clone();
         };
-        let session = &after.sessions[work];
-        let saved = self.claude.as_ref().is_none_or(|claude| claude.has_conversation(workspace, session));
-        let how = if before.sessions.contains_key(work) && saved { "--resume" } else { "--session-id" };
         let guide = GUIDE.replace("{work}", &work.to_string());
-        let session = [how.into(), session.to_string(), "--remote-control".into(), work.to_string(), "--append-system-prompt".into(), guide];
+        self.agent_on(&after.sessions[work], before.sessions.contains_key(work), workspace, &work.to_string(), guide)
+    }
+
+    /// The Desk's agent, resuming its conversation like a Work's.
+    pub fn for_desk(&self, before: &State, session: &SessionId, folder: &str) -> Vec<String> {
+        self.agent_on(session, before.desk.session.is_some(), folder, "desk", DESK_GUIDE.into())
+    }
+
+    /// The agent on `session` in `folder`: resuming it if it was started
+    /// before and its transcript was saved, starting it otherwise.
+    fn agent_on(&self, session: &SessionId, started: bool, folder: &str, name: &str, guide: String) -> Vec<String> {
+        let saved = self.claude.as_ref().is_none_or(|claude| claude.has_conversation(folder, session));
+        let how = if started && saved { "--resume" } else { "--session-id" };
+        let session = [how.into(), session.to_string(), "--remote-control".into(), name.into(), "--append-system-prompt".into(), guide];
         [self.agent.as_slice(), &session].concat()
     }
 }
 
-/// What a sandbox may write besides its workspace: the project's git
-/// history, which commits go to, and the agents' own settings and
-/// transcripts, so sessions can resume.
+/// What a sandbox may write: its folder, a Work's workspace or the Desk's;
+/// the project's git history, which a Work's commits go to; and the agents'
+/// own settings and transcripts, so sessions can resume.
 pub struct Mounts {
     pub workspace: String,
-    pub git: String,
+    pub git: Option<String>,
     pub home: String,
 }
 
@@ -124,7 +136,10 @@ fn bwrap(sandbox: &SandboxId, mounts: &Mounts, program: &[String]) -> CommandBui
     let mut command = CommandBuilder::new("bwrap");
     command.args(["--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc", "--tmpfs", "/tmp"]);
     command.args(["--unshare-pid", "--die-with-parent"]);
-    command.args(["--bind", workspace, workspace, "--bind", git, git]);
+    command.args(["--bind", workspace, workspace]);
+    if let Some(git) = git {
+        command.args(["--bind", git, git]);
+    }
     for own in [".claude", ".claude.json", ".codex"] {
         let path = format!("{home}/{own}");
         command.args(["--bind-try", &path, &path]);

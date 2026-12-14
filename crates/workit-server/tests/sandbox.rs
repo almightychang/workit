@@ -89,7 +89,7 @@ fn eventually(mut done: impl FnMut() -> bool) -> bool {
 fn the_screens_see_every_work_and_drive_its_sandboxes() {
     let dir = workdir();
     let (mut workit, id) = active_work(&dir);
-    let line_of = |workit: &mut Workit| workit.overview().unwrap().into_iter().find(|line| line.id == id.to_string()).unwrap();
+    let line_of = |workit: &mut Workit| workit.overview().unwrap().works.into_iter().find(|line| line.id == id.to_string()).unwrap();
     let before = line_of(&mut workit);
     assert_eq!((before.agent, before.workspace.map(|workspace| workspace.sandboxes)), (None, Some(0)));
 
@@ -201,4 +201,25 @@ fn a_restarted_server_resumes_the_agents_that_were_running() {
     let sandbox = workit.load().unwrap().running.get(&id).cloned().expect("the agent runs again");
     let screen = wait_for_screen(&workit, &sandbox, &format!("agent --resume {session}"));
     assert!(screen.contains(&format!("agent --resume {session}")), "{screen}");
+}
+
+#[test]
+fn the_desk_works_in_its_own_folder_and_resumes_after_a_restart() {
+    let dir = workdir();
+    let mut workit = start(&dir);
+    let sandbox = workit.launch_desk().unwrap();
+    let session = workit.load().unwrap().desk.session.expect("the Desk's conversation is recorded");
+    let started = wait_for_screen(&workit, &sandbox, "You are the Desk");
+    assert!(started.contains(&format!("agent --session-id {session} --remote-control desk")), "{started}");
+    workit.input(&sandbox, b"touch desk-file ../outside\n".to_vec()).unwrap();
+    let desk = dir.path().join("home/desk");
+    assert!(eventually(|| desk.join("desk-file").exists()), "the Desk writes in its folder");
+    assert!(!dir.path().join("home/outside").exists(), "and nowhere else in the home");
+    drop(workit);
+
+    let workit = start(&dir);
+
+    let sandbox = workit.load().unwrap().desk.sandbox.expect("the Desk runs again");
+    let resumed = format!("agent --resume {session}");
+    assert!(wait_for_screen(&workit, &sandbox, &resumed).contains(&resumed));
 }

@@ -9,7 +9,7 @@ use ratatui::widgets::{Block, BorderType, Clear, Padding, Paragraph, Wrap};
 use workit_core::work::Status;
 use workit_protocol::{Frame, Line, ProgramStatus, Workspace};
 
-use super::app::{App, Attention, COLUMNS, Details, OPEN, Tab, attention, report};
+use super::app::{App, Attention, COLUMNS, Details, OPEN, Tab, attention, attention_of, report};
 use super::tree::{Earlier, lineage};
 
 const WAITING: Color = Color::Yellow;
@@ -50,7 +50,7 @@ pub fn draw(screen: &mut Screen, app: &App, tick: usize) {
         return;
     }
     let [head, body, foot] = areas(screen.area());
-    screen.render_widget(header(app), head);
+    screen.render_widget(header(app, tick), head);
     let layout = layout(app, body);
     for (area, text) in &layout.headings {
         screen.render_widget(text.clone(), *area);
@@ -221,7 +221,7 @@ fn bold(color: Color) -> Style {
     Style::new().fg(color).add_modifier(Modifier::BOLD)
 }
 
-fn header(app: &App) -> Text<'static> {
+fn header(app: &App, tick: usize) -> Text<'static> {
     let tab = |key: &str, name: &str, on: bool| {
         let style = if on { Style::new().add_modifier(Modifier::BOLD | Modifier::UNDERLINED) } else { Style::new().fg(DIM) };
         Span::styled(format!("[{key}] {name}"), style)
@@ -242,6 +242,9 @@ fn header(app: &App) -> Text<'static> {
         tab("2", "Works", app.tab == Tab::Works),
         Span::raw("   "),
         tab("3", "Agents", app.tab == Tab::Agents),
+        Span::raw("   "),
+        icon(attention_of(app.desk.as_ref()), tick),
+        Span::styled("[m] Desk", DIM),
         Span::styled(format!("      {totals}"), DIM),
     ])
 }
@@ -254,7 +257,7 @@ fn inbox_row(line: &Line, width: u16, tick: usize) -> Text<'static> {
     };
     let title_width = usize::from(width).saturating_sub(AGENT + STATUS + 16 + 16);
     Text::from(vec![
-        icon(line, tick),
+        icon(attention(line), tick),
         progress(line.status),
         Span::styled(format!("{:<16}", clip(project(line), 15)), Color::Magenta),
         Span::raw(format!("{:<title_width$}", clip(&line.title, title_width.saturating_sub(1)))),
@@ -278,7 +281,7 @@ fn resources_row(line: &Line, width: u16, tick: usize) -> Text<'static> {
         bytes(workspace.and_then(|workspace| workspace.disk)),
     ];
     Text::from(vec![
-        icon(line, tick),
+        icon(attention(line), tick),
         progress(line.status),
         Span::styled(format!("{:<16}", clip(project(line), 15)), Color::Magenta),
         Span::raw(format!("{:<title_width$}", clip(&line.title, title_width.saturating_sub(1)))),
@@ -301,14 +304,14 @@ fn bytes(bytes: Option<u64>) -> String {
 }
 
 fn work_row(line: &Line, tick: usize) -> Text<'static> {
-    Text::from(vec![icon(line, tick), Span::styled(format!("{} ", project(line)), Color::Magenta), Span::raw(line.title.clone())])
+    Text::from(vec![icon(attention(line), tick), Span::styled(format!("{} ", project(line)), Color::Magenta), Span::raw(line.title.clone())])
 }
 
-/// What the Work's agent asks of a person: to look (red !), nothing for now
+/// What an agent asks of a person: to look (red !), nothing for now
 /// (grey !), or nothing while it works (a spinner).
-fn icon(line: &Line, tick: usize) -> Span<'static> {
+fn icon(attention: Option<Attention>, tick: usize) -> Span<'static> {
     const SPINNER: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
-    let (symbol, style) = match attention(line) {
+    let (symbol, style) = match attention {
         None => ("", Style::new()),
         Some(Attention::Leave) => (SPINNER[tick % SPINNER.len()], Style::new().fg(WORKING)),
         Some(Attention::Look) => ("!", bold(BLOCKED)),

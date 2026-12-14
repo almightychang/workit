@@ -25,8 +25,10 @@ pub struct Request {
 pub enum Ask {
     /// A command line: answered with `Reply::Output`.
     Run(Command),
-    /// Every Work for the screens: `Reply::Overview`.
+    /// The Desk and every Work, for the screens: `Reply::Overview`.
     Overview,
+    /// Runs the Desk, resuming its conversation: `Reply::Opened`.
+    LaunchDesk,
     /// Runs the Work's agent, resuming its conversation: `Reply::Opened`.
     Launch { work: String },
     /// Ends the Work's agent, keeping its workspace and conversation:
@@ -41,11 +43,18 @@ pub enum Ask {
 #[derive(Debug, Serialize, Deserialize)]
 pub enum Reply {
     Output(Output),
-    Overview(Vec<Line>),
+    Overview(Overview),
     Opened { sandbox: String },
     Screen(Frame),
     Done,
     Refused(String),
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Overview {
+    /// The Desk's agent, while it runs.
+    pub desk: Option<Agent>,
+    pub works: Vec<Line>,
 }
 
 /// A command line, run as if from `dir`.
