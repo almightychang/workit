@@ -359,11 +359,11 @@ fn project(line: &Line) -> &str {
     line.project.as_deref().unwrap_or("-")
 }
 
-/// How far the Work has come, as a clock face filling up from red to green.
+/// How far the Work has come, as a clock face filling up and ripening from grey to green.
 fn progress(status: &str) -> Span<'static> {
     let (symbol, color) = match status {
-        "backlog" => ("◌", Color::Red),
-        "to-do" => ("○", Color::LightRed),
+        "backlog" => ("◌", DIM),
+        "to-do" => ("○", Color::White),
         "in-progress" => ("◔", Color::Yellow),
         "in-review" => ("◕", Color::LightGreen),
         "done" => ("●", Color::Green),

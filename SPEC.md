@@ -173,7 +173,7 @@ and the disk holds only the work that is active. The formal model is `spec/work.
     to look at it (it asks something, finished its turn, sits idle or failed; Inbox
     says which and for how long), a spinner to leave it be while it works or starts,
     ☾ to wake it when wanted, as it is paused; nothing without an agent. Outside Works, the Work's status follows as a clock face
-    filling up and turning from red to green: ◌ backlog, ○ to-do, ◔ in-progress, ◕ in-review, ● done, ⊘ closed.
+    filling up and ripening from grey to green: ◌ backlog, ○ to-do, ◔ in-progress, ◕ in-review, ● done, ⊘ closed.
   - **Agents** lists every Work holding a workspace with what it takes: its agent
     program and uptime, its sandboxes, and their CPU, memory and disk. The top line
     totals workspaces, sandboxes, memory and disk. The server reads CPU and memory
