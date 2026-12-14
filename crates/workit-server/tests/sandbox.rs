@@ -9,6 +9,7 @@ use std::time::{Duration, Instant};
 use fixture::{active_work, start};
 use tempfile::TempDir;
 use workit_server::Workit;
+use workit_server::status::Status;
 use workit_core::{SandboxId, SessionId, workspace};
 
 const PATIENCE: Duration = Duration::from_secs(10);
@@ -53,21 +54,24 @@ fn a_sandbox_writes_only_to_its_workspace() {
 }
 
 #[test]
-fn a_program_works_while_it_keeps_writing_and_waits_once_it_stops() {
+fn a_program_reports_its_status_and_has_its_question_answered() {
     let dir = workdir();
     let (mut workit, id) = active_work(&dir);
     let sandbox = SandboxId::from("x1");
     workit.request(|state| workspace::open(state, sandbox.clone(), id.clone())).unwrap();
     let terminal = workit.terminal(&sandbox).unwrap();
 
-    terminal.input(b"for i in 1 2 3 4 5 6 7 8 9 10 11 12; do echo tick; sleep 0.25; done; echo finished-$((40 + 2))\r".to_vec());
-    std::thread::sleep(Duration::from_secs(1));
-    assert!(terminal.is_working().unwrap());
+    terminal.input(b"printf '\\033]7501;state=blocked:kind=question\\007'\r".to_vec());
+    let deadline = Instant::now() + PATIENCE;
+    while terminal.status().unwrap().is_none() && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert_eq!(terminal.status().unwrap(), Some(Status::Blocked));
 
-    let text = wait_for_screen(&workit, &sandbox, "finished-42");
-    assert!(text.contains("finished-42"), "{text}");
-    std::thread::sleep(Duration::from_secs(3));
-    assert!(!terminal.is_working().unwrap());
+    let ask = "stty raw -echo; printf '\\033]7501;?\\007'; dd bs=1 count=11 2>/dev/null | od -An -c; stty sane\r";
+    terminal.input(ask.as_bytes().to_vec());
+    let answered = wait_for_screen(&workit, &sandbox, "?   :   s   t");
+    assert!(answered.contains("?   :   s   t"), "{answered}");
 }
 
 #[test]

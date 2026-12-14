@@ -6,6 +6,7 @@ pub mod disk;
 pub mod sandbox;
 mod serve;
 pub mod store;
+pub mod status;
 pub mod terminal;
 
 use std::path::PathBuf;

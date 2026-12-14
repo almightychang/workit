@@ -9,10 +9,12 @@ and the disk holds only the work that is active. The formal model is `spec/work.
 
 - A person does three things, all in the TUI:
   - **Delegate**: pick a Work on the board and start its agent.
-  - **Monitor**: see which sessions wait for them. An agent waits when its sandbox has
-    stopped writing: a working agent redraws its spinner several times a second, so fewer
-    than two outputs in two seconds means its turn ended or it asked a question. The
-    server observes this; it is not a fact the rules decide on, and is not stored.
+  - **Monitor**: see which sessions wait for them. Agents report their own status
+    through OSC 7501, the Program Status Protocol: working, blocked (a question or a
+    permission), done, idle or error. A sandbox's terminal answers the protocol's query,
+    which Claude Code needs before it reports, and keeps the last report (checked with
+    Claude Code 2.1.346 and Codex 0.177.4). The server observes this; it is not a fact
+    the rules decide on, and is not stored.
   - **Interact**: attach to a session to talk or steer, and leave.
 - Agents do the rest through the CLI, from outside the server or inside a sandbox: they
   add Works and their relations, keep a Work's status and body current, and finish it.

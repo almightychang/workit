@@ -4,13 +4,11 @@
 //! dropped.
 
 use std::cell::RefCell;
-use std::collections::VecDeque;
 use std::fmt::Display;
 use std::io::{Read, Write};
 use std::rc::Rc;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread;
-use std::time::{Duration, Instant};
 
 use libghostty_vt::render::{CellIterator, RenderState, RowIterator};
 use libghostty_vt::screen::CellWide;
@@ -19,14 +17,11 @@ use libghostty_vt::terminal::{Options, Terminal as Screen};
 use portable_pty::{ChildKiller, CommandBuilder, MasterPty, PtySize, native_pty_system};
 
 use crate::Error;
+use crate::status::{Heard, Reader, Status};
 
 const COLS: u16 = 80;
 const ROWS: u16 = 24;
 const SCROLLBACK: usize = 10_000;
-/// A working agent redraws its spinner several times a second; one that
-/// waits for a person writes nothing, but for a rare status line.
-const WORKING_WINDOW: Duration = Duration::from_secs(2);
-const WORKING_OUTPUTS: usize = 2;
 
 pub struct Terminal {
     inbox: Sender<Message>,
@@ -61,7 +56,7 @@ enum Message {
     Input(Vec<u8>),
     Resize { cols: u16, rows: u16 },
     Frame(Sender<Result<Frame, Error>>),
-    IsWorking(Sender<bool>),
+    Status(Sender<Option<Status>>),
 }
 
 impl Terminal {
@@ -109,12 +104,11 @@ impl Terminal {
         frame.recv().map_err(|_| stopped())?
     }
 
-    /// Whether the program keeps writing: an agent that stopped waits for a
-    /// person, whether its turn ended or it asked a question.
-    pub fn is_working(&self) -> Result<bool, Error> {
-        let (reply, working) = mpsc::channel();
-        self.inbox.send(Message::IsWorking(reply)).map_err(|_| stopped())?;
-        working.recv().map_err(|_| stopped())
+    /// The status the program last reported about itself, if any.
+    pub fn status(&self) -> Result<Option<Status>, Error> {
+        let (reply, status) = mpsc::channel();
+        self.inbox.send(Message::Status(reply)).map_err(|_| stopped())?;
+        status.recv().map_err(|_| stopped())
     }
 }
 
@@ -152,14 +146,18 @@ fn own(
             return;
         }
     };
-    let mut outputs = VecDeque::new();
+    let (mut reader, mut status) = (Reader::default(), None);
     for message in messages {
-        while outputs.front().is_some_and(|at: &Instant| at.elapsed() > WORKING_WINDOW) {
-            outputs.pop_front();
-        }
         match message {
             Message::Output(bytes) => {
-                outputs.push_back(Instant::now());
+                for heard in reader.read(&bytes) {
+                    match heard {
+                        Heard::Query(answer) => {
+                            let _ = writer.borrow_mut().write_all(&answer);
+                        }
+                        Heard::Report(reported) => status = reported,
+                    }
+                }
                 screen.vt_write(&bytes);
             }
             Message::Input(bytes) => {
@@ -173,8 +171,8 @@ fn own(
             Message::Frame(reply) => {
                 let _ = reply.send(painter.frame(&screen));
             }
-            Message::IsWorking(reply) => {
-                let _ = reply.send(outputs.len() >= WORKING_OUTPUTS);
+            Message::Status(reply) => {
+                let _ = reply.send(status);
             }
         }
     }
