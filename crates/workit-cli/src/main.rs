@@ -110,6 +110,8 @@ fn rules() -> String {
          status is one of: {}\n\
          workit keeps its database, clones and workspaces in $XDG_DATA_HOME/workit\n\
          (~/.local/share/workit).\n\
+         A server starts on the first command; `{BIN} server stop` ends it, and its\n\
+         agents run again when the next one starts.\n\
          Run `{BIN} tutorial` for the full guide.",
         Status::ALL.map(|status| status.to_string()).join(", "),
     )
@@ -120,6 +122,10 @@ fn main() -> ExitCode {
     let outcome = home().and_then(|home| {
         if args == [SERVER] {
             serve(home).map(|()| 0)
+        } else if args == [SERVER, "stop"] {
+            let ran = workit_server::stop(&home)?;
+            println!("{}", if ran { "the server stopped" } else { "no server runs" });
+            Ok(0)
         } else if args.is_empty() {
             Ok(tui::run(&home)?)
         } else {

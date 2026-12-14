@@ -3,11 +3,13 @@
 //! time and closes sandboxes whose programs ended in between.
 
 use std::fs::File;
-use std::io;
-use std::path::PathBuf;
+use std::io::{self, Write};
+use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
+
+use rustix::process::{Pid, Signal, kill_process};
 
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{UnixListener, UnixStream};
@@ -19,10 +21,35 @@ use workit_core::SandboxId;
 use crate::sandbox::Programs;
 use crate::{Error, Workit};
 
+/// Held by the running server, with its process id written in it.
+const LOCK: &str = "server.lock";
+/// How long `stop` waits for the server to end.
+const STOPPING: Duration = Duration::from_secs(10);
+
 /// How long an ended sandbox may wait to be closed while no command comes.
 const EXITS_EVERY: Duration = Duration::from_millis(100);
 
 type Job = (Ask, oneshot::Sender<Reply>);
+
+/// Ends the server serving `home`, if one runs, and waits until it has.
+/// Its agents run again when the next server starts. Returns whether one ran.
+pub fn stop(home: &Path) -> Result<bool, Error> {
+    let Ok(lock) = File::open(home.join(LOCK)) else { return Ok(false) };
+    if lock.try_lock().is_ok() {
+        return Ok(false);
+    }
+    let pid = std::fs::read_to_string(home.join(LOCK))?;
+    let pid = pid.trim().parse().ok().and_then(Pid::from_raw).ok_or_else(|| io::Error::other(format!("{LOCK} holds no process id")))?;
+    kill_process(pid, Signal::TERM).map_err(io::Error::from)?;
+    let deadline = Instant::now() + STOPPING;
+    while lock.try_lock().is_err() {
+        if Instant::now() > deadline {
+            return Err(io::Error::other(format!("the server, process {pid}, did not end")).into());
+        }
+        thread::sleep(Duration::from_millis(20));
+    }
+    Ok(true)
+}
 
 /// Serves `home` until the process is killed; `run` carries out one command.
 /// Only one server runs per home: a second one finds the lock taken.
@@ -32,8 +59,10 @@ pub fn serve(
     run: impl FnMut(&mut Workit, Command) -> Output + Send + 'static,
 ) -> Result<(), Error> {
     std::fs::create_dir_all(&home)?;
-    let lock = File::create(home.join("server.lock"))?;
+    let mut lock = File::options().create(true).truncate(false).write(true).open(home.join(LOCK))?;
     lock.try_lock().map_err(|_| Error::Running)?;
+    lock.set_len(0)?;
+    write!(lock, "{}", std::process::id())?;
     let socket = home.join(SOCKET);
     let (jobs, queue) = mpsc::channel();
     let (started, start) = mpsc::channel();
@@ -130,7 +159,7 @@ async fn answer(mut stream: UnixStream, jobs: Sender<Job>) -> io::Result<()> {
             replied.await.map_err(|_| stopped())?
         } else {
             let version = request.version;
-            Reply::Refused(format!("the server runs workit {VERSION}, this is {version}; end the server and try again"))
+            Reply::Refused(format!("the server runs workit {VERSION}, this is {version}; run `workit server stop` and try again"))
         };
         stream.write_all(&encode(&reply)).await?;
     }

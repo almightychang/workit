@@ -24,7 +24,7 @@ use sandbox::{Programs, Sandboxes};
 use store::{Store, Text, Version, changed};
 use terminal::Terminal;
 
-pub use serve::serve;
+pub use serve::{serve, stop};
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {

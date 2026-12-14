@@ -51,8 +51,10 @@ and the disk holds only the work that is active. The formal model is `spec/work.
   leaving changes nothing. When the server dies its sandboxes end with it.
 - The CLI and the TUI are both clients of the server over one socket,
   `workit.sock` in the home, also bound into every sandbox. A client that finds no
-  server starts `workit server`, which holds `server.lock` so only one runs and writes its
-  errors to `server.log`.
+  server starts `workit server`, which holds `server.lock` so only one runs, writes its
+  process id there and its errors to `server.log`. `workit server stop` signals that
+  process and waits for the lock; it needs no request, so it ends a server too old to
+  understand this client. Its agents run again when the next server starts.
 - Connections are answered on a tokio runtime. The state lives on one owner thread, which
   runs commands one at a time and, between them, closes sandboxes whose programs ended.
 - Each message is a length followed by a postcard body. A connection carries requests

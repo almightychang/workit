@@ -2823,6 +2823,7 @@ dependencies = [
  "portable-pty",
  "quint-connect",
  "rusqlite",
+ "rustix",
  "serde",
  "serde_json",
  "tempfile",
