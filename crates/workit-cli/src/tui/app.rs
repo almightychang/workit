@@ -34,6 +34,7 @@ pub enum Input {
     Close,
     Open,
     Pause,
+    Release,
     /// The answer to a question the app asked.
     Answer(bool),
     Quit,
@@ -50,6 +51,8 @@ pub enum Effect {
     /// Fetches the Work's ticket for the details.
     Show(String),
     Stop(String),
+    /// Drops the Work's workspace, keeping its branch.
+    Release(String),
     Type { sandbox: String, bytes: Vec<u8> },
     Quit,
 }
@@ -133,6 +136,11 @@ impl App {
             }
             Input::Close => self.details = None,
             Input::Open => return self.open(),
+            Input::Release => match self.selected_line().filter(|line| line.workspace.is_some()) {
+                Some(line) if line.agent.is_some() => self.notice = Some("pause it first with d".into()),
+                Some(line) => return vec![Effect::Release(line.id.clone())],
+                None => {}
+            },
             Input::Pause => match self.selected_line().filter(|line| line.agent.is_some()) {
                 Some(line) if report(line).is_some_and(|report| report.status == ProgramStatus::Working) => {
                     self.pausing = Some(line.id.clone());

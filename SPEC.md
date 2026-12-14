@@ -188,6 +188,9 @@ and the disk holds only the work that is active. The formal model is `spec/work.
   - d pauses the selected Work's agent, asking first while it works: it stops, ending
     its sandbox, while the workspace and conversation stay.
     Enter resumes it.
+  - x releases the selected Work's workspace, as `workit release` does: the branch
+    stays, and uncommitted changes refuse it, their dropping left to the CLI. A
+    running agent is paused first.
   - Tab shows the selected Work over most of the screen: first two trees, History
     along derives-from and Dependencies along blocked-by, each holding every Work that
     comes before the selected one and every Work that comes after it, however far,

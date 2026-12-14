@@ -306,7 +306,8 @@ fn footer(app: &App) -> Text<'static> {
     let selected = app.selected_line().map(|line| format!("{} {}  {}   ", line.id, project(line), line.title)).unwrap_or_default();
     let keys = match app.selected_line() {
         Some(line) if line.agent.is_some() => "[Enter] attach  [d] pause",
-        Some(line) if line.workspace.is_some() && line.conversation => "[Enter] resume",
+        Some(line) if line.workspace.is_some() && line.conversation => "[Enter] resume  [x] release",
+        Some(line) if line.workspace.is_some() => "[Enter] delegate  [x] release",
         _ => "[Enter] delegate",
     };
     Text::from(vec![Span::raw(selected), Span::styled(format!("{keys}  [Tab] details  [q] quit"), DIM)])

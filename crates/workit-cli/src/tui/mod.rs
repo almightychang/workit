@@ -87,6 +87,14 @@ fn drive(terminal: &mut DefaultTerminal, server: &mut Server) -> io::Result<()> 
                         };
                         app.details = Some(Details { ticket, scroll: 0 });
                     }
+                    Effect::Release(work) => {
+                        let release = Command { args: vec!["release".into(), work], dir: env::current_dir()?, stdin: None, sandbox: None };
+                        match server.ask(Ask::Run(release))? {
+                            Reply::Output(output) if output.code == 0 => {}
+                            Reply::Output(output) => app.notice = Some(String::from_utf8_lossy(&output.stderr).trim().to_owned()),
+                            other => return Err(unexpected(other)),
+                        }
+                    }
                     Effect::Stop(work) => match server.ask(Ask::Stop { work })? {
                         Reply::Done => {}
                         Reply::Refused(reason) => app.notice = Some(reason),
@@ -162,6 +170,7 @@ fn input(app: &App, event: Event, area: ratatui::layout::Rect) -> Option<Input> 
             KeyCode::Right | KeyCode::Char('l') => Some(Input::Right),
             KeyCode::Enter => Some(Input::Open),
             KeyCode::Char('d') => Some(Input::Pause),
+            KeyCode::Char('x') => Some(Input::Release),
             _ => None,
         },
         Event::Mouse(mouse) if mouse.kind == MouseEventKind::Down(MouseButton::Left) => {
