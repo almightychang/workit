@@ -1594,7 +1594,20 @@ dependencies = [
  "jiff 1.1.1",
  "serde",
  "serde-saphyr",
+ "workit-core",
  "workit-server",
+]
+
+[[package]]
+name = "workit-core"
+version = "0.1.0"
+dependencies = [
+ "jiff 1.1.1",
+ "rand 0.10.5",
+ "serde",
+ "serde_plain",
+ "thiserror 2.0.21",
+ "uuid",
 ]
 
 [[package]]
@@ -1606,13 +1619,11 @@ dependencies = [
  "libghostty-vt",
  "portable-pty",
  "quint-connect",
- "rand 0.10.5",
  "rusqlite",
  "serde",
- "serde_plain",
  "tempfile",
  "thiserror 2.0.21",
- "uuid",
+ "workit-core",
 ]
 
 [[package]]

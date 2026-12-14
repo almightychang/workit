@@ -8,7 +8,7 @@ use std::sync::mpsc::{self, Receiver, Sender};
 use portable_pty::CommandBuilder;
 
 use crate::Error;
-use crate::domain::{Change, SandboxId};
+use workit_core::{Change, SandboxId};
 use crate::terminal::Terminal;
 
 /// What sandboxes run: a person's shell, or the agent on a session.

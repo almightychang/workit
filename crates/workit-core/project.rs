@@ -1,7 +1,7 @@
 use std::fmt;
 use std::str::FromStr;
 
-use crate::domain::Url;
+use crate::Url;
 
 /// A repository workit clones. Its id names it everywhere; its name is for
 /// people, who may change it at any time.

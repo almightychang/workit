@@ -12,7 +12,7 @@ use jiff::ZonedDateTime;
 use query::Term;
 use workit_server::Workit;
 use workit_server::sandbox::Programs;
-use workit_server::domain::{Actor, Project, ProjectId, ProjectName, Status, Ticket, WorkId};
+use workit_core::{Actor, Project, ProjectId, ProjectName, Status, Ticket, WorkId};
 
 const BIN: &str = env!("CARGO_BIN_NAME");
 const TUTORIAL: &str = include_str!("tutorial.md");

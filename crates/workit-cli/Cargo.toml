@@ -9,6 +9,7 @@ name = "workit"
 path = "main.rs"
 
 [dependencies]
+workit-core.workspace = true
 workit-server.workspace = true
 clap.workspace = true
 jiff = { workspace = true, features = ["tz-system"] }

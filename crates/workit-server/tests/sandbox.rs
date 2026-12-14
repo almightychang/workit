@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 use fixture::{active_work, start};
 use tempfile::TempDir;
 use workit_server::Workit;
-use workit_server::domain::{Launch, SandboxId, SessionId};
+use workit_core::{Launch, SandboxId, SessionId};
 
 const PATIENCE: Duration = Duration::from_secs(10);
 

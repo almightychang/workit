@@ -2,7 +2,7 @@ use std::collections::BTreeSet;
 
 use jiff::civil::Date;
 
-use crate::domain::{ProjectId, Relation, Status};
+use crate::{ProjectId, Relation, Status};
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Ticket {

@@ -1,6 +1,6 @@
 use std::str::FromStr;
 
-use workit_server::domain::{Db, InvalidProjectName, ProjectName, Status, Ticket};
+use workit_core::{Db, InvalidProjectName, ProjectName, Status, Ticket};
 
 const NO_PROJECT: &str = "_";
 

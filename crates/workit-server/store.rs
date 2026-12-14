@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 use crate::Error;
-use crate::domain::{
+use workit_core::{
     Change, Db, Host, Project, Refused, Relation, RelationKind, Server, SessionId, Status, Ticket, Url, WorkId, Works,
 };
 use rusqlite::{Connection, Row, Transaction, TransactionBehavior, params};

@@ -8,7 +8,7 @@ mod spec;
 use std::collections::{BTreeMap, BTreeSet};
 
 use tempfile::TempDir;
-use workit_server::domain::{Actor, Change, Launch, Project, ProjectId, Refused, SandboxId, Server, SessionId, Ticket};
+use workit_core::{Actor, Change, Launch, Project, ProjectId, Refused, SandboxId, Server, SessionId, Ticket};
 use workit_server::Error;
 use workit_server::store::Store;
 use quint_connect::*;

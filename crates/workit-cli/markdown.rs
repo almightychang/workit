@@ -4,7 +4,7 @@
 
 use std::collections::BTreeSet;
 
-use workit_server::domain::{Db, ProjectName, Relation, Status, Ticket};
+use workit_core::{Db, ProjectName, Relation, Status, Ticket};
 use jiff::civil::Date;
 use serde::{Deserialize, Serialize};
 
@@ -61,7 +61,7 @@ pub fn parse(text: &str, db: &Db) -> Result<Ticket, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use workit_server::domain::{Project, ProjectId, WorkId};
+    use workit_core::{Project, ProjectId, WorkId};
 
     fn db() -> Db {
         let flashinfer = Project { name: "flashinfer-ai/flashinfer".parse().unwrap(), url: "url".into() };

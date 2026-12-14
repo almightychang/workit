@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::domain::{Refused, RelationKind, Ticket, WorkId};
+use crate::{Refused, RelationKind, Ticket, WorkId};
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum Problem {
@@ -119,8 +119,8 @@ impl Works {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::domain::Relation::{BlockedBy, DerivedFrom};
-    use crate::domain::{Relation, Status};
+    use crate::Relation::{BlockedBy, DerivedFrom};
+    use crate::{Relation, Status};
 
     fn id(name: &str) -> WorkId {
         name.parse().unwrap()

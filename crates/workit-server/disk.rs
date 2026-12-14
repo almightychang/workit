@@ -7,7 +7,7 @@ use std::path::PathBuf;
 use std::process::Command;
 
 use crate::Error;
-use crate::domain::{Change, ProjectId, Refused, Server, WorkId};
+use workit_core::{Change, ProjectId, Refused, Server, WorkId};
 use crate::sandbox::Mounts;
 
 pub struct Disk {

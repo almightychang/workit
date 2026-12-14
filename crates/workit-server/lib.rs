@@ -3,7 +3,6 @@
 //! run the programs it opened them for.
 
 pub mod disk;
-pub mod domain;
 pub mod sandbox;
 pub mod store;
 pub mod terminal;
@@ -12,7 +11,7 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use disk::Disk;
-use domain::{Change, Refused, SandboxId, Server, SessionId};
+use workit_core::{Change, Refused, SandboxId, Server, SessionId};
 use sandbox::{Programs, Sandboxes};
 use store::Store;
 use terminal::Terminal;

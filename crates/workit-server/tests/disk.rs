@@ -5,7 +5,7 @@
 mod fixture;
 
 use fixture::{active_work, git, start};
-use workit_server::domain::{Actor, Project, ProjectId, Status, WorkId};
+use workit_core::{Actor, Project, ProjectId, Status, WorkId};
 use workit_server::{Error, Workit};
 
 fn finish(workit: &mut Workit, id: WorkId, status: Status) {

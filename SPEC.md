@@ -108,6 +108,9 @@ and the disk holds only the work that is active. The formal model is `spec/work.
 
 ## Crates
 
-- `workit-server` (domain, SQLite store, disk) and `workit-cli`, split at the process
-  boundary. Layer rules inside a crate are checked by ast-grep; rules between crates by
-  cargo-deny.
+- `workit-core` is the functional core: entities and the rules that decide each request.
+  It does no IO; its dependencies leave it no database, process or terminal, and ast-grep
+  keeps it off `std`'s IO.
+- `workit-server` is the shell around it: the SQLite store, the disk and the sandboxes.
+- `workit-cli` is a client, split from the server at the process boundary. Rules between
+  crates are checked by cargo-deny.

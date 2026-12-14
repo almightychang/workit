@@ -1,0 +1,16 @@
+[package]
+name = "workit-core"
+version.workspace = true
+edition.workspace = true
+publish = false
+
+[lib]
+path = "lib.rs"
+
+[dependencies]
+jiff.workspace = true
+rand.workspace = true
+serde.workspace = true
+serde_plain.workspace = true
+thiserror.workspace = true
+uuid.workspace = true

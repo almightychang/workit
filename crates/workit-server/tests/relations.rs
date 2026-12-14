@@ -6,7 +6,7 @@ mod spec;
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use workit_server::domain::{Relation, RelationKind, Ticket, Works};
+use workit_core::{Relation, RelationKind, Ticket, Works};
 use quint_connect::*;
 use serde::Deserialize;
 use spec::{Id, SpecStatus, spec_id, spec_status, status, work_id};

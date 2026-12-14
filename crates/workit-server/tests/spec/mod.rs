@@ -1,6 +1,6 @@
 //! What both spec drivers share: the spec's names for statuses and Works.
 
-use workit_server::domain::{Status, WorkId};
+use workit_core::{Status, WorkId};
 use serde::Deserialize;
 
 pub type Id = String;

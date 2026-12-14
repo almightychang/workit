@@ -7,7 +7,7 @@ use std::process::Command;
 
 use tempfile::TempDir;
 use workit_server::Workit;
-use workit_server::domain::{Project, ProjectId, Ticket, WorkId};
+use workit_core::{Project, ProjectId, Ticket, WorkId};
 use workit_server::sandbox::Programs;
 
 pub fn git(cwd: &Path, args: &[&str]) -> String {

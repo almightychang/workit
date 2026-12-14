@@ -3,7 +3,7 @@ use std::fmt;
 
 use rand::RngExt;
 
-use crate::domain::{Project, ProjectId, ProjectName, Refused, Ticket, WorkId, Works};
+use crate::{Project, ProjectId, ProjectName, Refused, Ticket, WorkId, Works};
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct SandboxId(String);
