@@ -7,7 +7,7 @@ use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line as Text, Span};
 use workit_protocol::{Frame, Line, ProgramStatus, Workspace};
 
-use super::app::{App, BOARD, Tab, agent_status};
+use super::app::{App, COLUMNS, Tab, agent_status};
 
 const WAITING: Color = Color::Yellow;
 const WORKING: Color = Color::Green;
@@ -37,7 +37,7 @@ pub fn draw(screen: &mut Screen, app: &App, tick: usize) {
         let selected = app.selected.as_ref() == Some(&line.id);
         let text = match app.tab {
             Tab::Inbox => inbox_row(line, area.width, tick),
-            Tab::Board => board_row(line, tick),
+            Tab::Works => work_row(line, tick),
             Tab::Agents => resources_row(line, area.width, tick),
         };
         screen.render_widget(text, *area);
@@ -45,7 +45,7 @@ pub fn draw(screen: &mut Screen, app: &App, tick: usize) {
             screen.buffer_mut().set_style(*area, Style::new().fg(Color::Black).bg(Color::Cyan).add_modifier(Modifier::BOLD));
         }
     }
-    if layout.rows.is_empty() && app.tab != Tab::Board {
+    if layout.rows.is_empty() && app.tab != Tab::Works {
         let empty = if app.tab == Tab::Inbox { "Nothing needs you." } else { "No Work has a workspace." };
         screen.render_widget(Text::styled(empty, DIM), body);
     }
@@ -82,9 +82,9 @@ fn layout<'a>(app: &'a App, body: Rect) -> Layout<'a> {
             layout.headings.push((Rect { height: 1, ..body }, Text::styled(format!("{:indent$}{labels}", ""), DIM)));
             layout.rows = rows(app.all(), Rect { y: body.y + 1, height: body.height.saturating_sub(1), ..body });
         }
-        Tab::Board => {
-            let areas = Split::horizontal([Constraint::Fill(1); BOARD.len()]).spacing(3).split(body);
-            for ((column, status), area) in app.columns().into_iter().zip(BOARD).zip(areas.iter()) {
+        Tab::Works => {
+            let areas = Split::horizontal([Constraint::Fill(1); COLUMNS.len()]).spacing(3).split(body);
+            for ((column, status), area) in app.columns().into_iter().zip(COLUMNS).zip(areas.iter()) {
                 layout.headings.push((Rect { height: 1, ..*area }, Text::styled(format!("{status} ({})", column.len()), bold(Color::Blue))));
                 let height = usize::from(area.height.saturating_sub(1));
                 let at = column.iter().position(|line| app.selected.as_ref() == Some(&line.id)).unwrap_or(0);
@@ -125,7 +125,7 @@ fn header(app: &App) -> Text<'static> {
         Span::styled("workit  ", Style::new().add_modifier(Modifier::BOLD)),
         tab("1", "Inbox", app.tab == Tab::Inbox),
         Span::styled(format!(" {}   ", app.inbox().len()), Style::new().fg(WAITING)),
-        tab("2", "Board", app.tab == Tab::Board),
+        tab("2", "Works", app.tab == Tab::Works),
         Span::raw("   "),
         tab("3", "Agents", app.tab == Tab::Agents),
         Span::styled(format!("      {totals}"), DIM),
@@ -185,7 +185,7 @@ fn bytes(bytes: Option<u64>) -> String {
     }
 }
 
-fn board_row(line: &Line, tick: usize) -> Text<'static> {
+fn work_row(line: &Line, tick: usize) -> Text<'static> {
     Text::from(vec![icon(line, tick), Span::styled(format!("{} ", project(line)), Color::Magenta), Span::raw(line.title.clone())])
 }
 

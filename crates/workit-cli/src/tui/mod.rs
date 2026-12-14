@@ -108,7 +108,7 @@ fn input(app: &App, event: Event, area: ratatui::layout::Rect) -> Option<Input> 
             KeyCode::Char('q') => Some(Input::Quit),
             KeyCode::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => Some(Input::Quit),
             KeyCode::Char('1') => Some(Input::Tab(Tab::Inbox)),
-            KeyCode::Char('2') => Some(Input::Tab(Tab::Board)),
+            KeyCode::Char('2') => Some(Input::Tab(Tab::Works)),
             KeyCode::Char('3') => Some(Input::Tab(Tab::Agents)),
             KeyCode::Tab => Some(Input::NextTab),
             KeyCode::Up | KeyCode::Char('k') => Some(Input::Up),

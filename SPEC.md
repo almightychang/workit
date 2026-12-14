@@ -8,7 +8,7 @@ and the disk holds only the work that is active. The formal model is `spec/work.
 ## Who does what
 
 - A person does three things, all in the TUI:
-  - **Delegate**: pick a Work on the board and start its agent.
+  - **Delegate**: pick a Work in the Works view and start its agent.
   - **Monitor**: see which sessions wait for them. Agents report their own status
     through OSC 7501, the Program Status Protocol: working, blocked (a question or a
     permission), done, idle or error. A sandbox's terminal answers the protocol's query,
@@ -41,7 +41,7 @@ and the disk holds only the work that is active. The formal model is `spec/work.
   blockers is unfinished.
 - Agents set relations in a Work's text and query them two ways: `workit graph <id>`
   prints every relation touching a Work, both directions, with each neighbour's status
-  and title; `workit list blocked:yes|no` filters the board.
+  and title; `workit list blocked:yes|no` filters the list.
 
 ## Server
 
@@ -153,7 +153,7 @@ and the disk holds only the work that is active. The formal model is `spec/work.
   or the mouse:
   - **Inbox** lists the Works whose agent waits for a person (any reported status
     but working), longest waiting first.
-  - **Board** shows to-do, in-progress and in-review, one line per Work, marking a
+  - **Works** shows to-do, in-progress and in-review, one line per Work, marking a
     running agent and a blocked Work. Backlog and finished Works are left to the CLI.
   - **Agents** lists every Work holding a workspace with what it takes: its agent
     program and uptime, its sandboxes, and their CPU, memory and disk. The top line

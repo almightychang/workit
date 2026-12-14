@@ -7,13 +7,13 @@ use workit_protocol::{Frame, Line, ProgramStatus};
 
 /// Two clicks on one Work this close together open it.
 const DOUBLE_CLICK: Duration = Duration::from_millis(400);
-/// The statuses the board shows; the rest are agents' business, through the CLI.
-pub const BOARD: [&str; 3] = ["to-do", "in-progress", "in-review"];
+/// The statuses the Works view shows; the rest are agents' business, through the CLI.
+pub const COLUMNS: [&str; 3] = ["to-do", "in-progress", "in-review"];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Tab {
     Inbox,
-    Board,
+    Works,
     Agents,
 }
 
@@ -71,14 +71,14 @@ impl App {
         all
     }
 
-    /// The board's columns, Works with a running agent on top.
+    /// The Works view's columns, Works with a running agent on top.
     pub fn columns(&self) -> Vec<Vec<&Line>> {
         let column = |status: &str| {
             let mut works: Vec<&Line> = self.lines.iter().filter(|line| line.status == status).collect();
             works.sort_by_key(|line| line.agent.is_none());
             works
         };
-        BOARD.map(column).into()
+        COLUMNS.map(column).into()
     }
 
     pub fn selected_line(&self) -> Option<&Line> {
@@ -94,8 +94,8 @@ impl App {
             Input::Right => self.step_column(1),
             Input::Tab(tab) => self.show_tab(tab),
             Input::NextTab => self.show_tab(match self.tab {
-                Tab::Inbox => Tab::Board,
-                Tab::Board => Tab::Agents,
+                Tab::Inbox => Tab::Works,
+                Tab::Works => Tab::Agents,
                 Tab::Agents => Tab::Inbox,
             }),
             Input::Open => return self.open(),
@@ -143,7 +143,7 @@ impl App {
         let list: Vec<&Line> = match self.tab {
             Tab::Inbox => self.inbox(),
             Tab::Agents => self.all(),
-            Tab::Board => {
+            Tab::Works => {
                 let columns = self.columns();
                 let at = self.column_of_selected(&columns).unwrap_or(0);
                 columns.into_iter().nth(at).unwrap_or_default()
@@ -153,7 +153,7 @@ impl App {
     }
 
     fn step_column(&mut self, by: isize) {
-        if self.tab != Tab::Board {
+        if self.tab != Tab::Works {
             return;
         }
         let columns = self.columns();
@@ -222,9 +222,9 @@ mod tests {
     }
 
     #[test]
-    fn the_board_leaves_out_backlog_and_moves_across_columns_past_empty_ones() {
+    fn the_works_view_leaves_out_backlog_and_moves_across_columns_past_empty_ones() {
         let mut app = app();
-        app.tab = Tab::Board;
+        app.tab = Tab::Works;
         app.lines.retain(|line| line.status != "in-progress");
         app.selected = Some("todo".into());
         app.update(Input::Right);
