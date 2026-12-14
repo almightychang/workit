@@ -1,14 +1,13 @@
 //! Keeps the state in SQLite. Tables follow the core's state, constraints
-//! hold what spec/work.qnt and spec/relations.qnt require of it, and each
-//! `Write` puts or deletes one row.
+//! hold what spec/work.qnt and spec/relations.qnt require of it, and a
+//! request writes only the rows its action changed.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 use crate::Error;
 use workit_core::{
-    Decision, Project, Refused, Relation, RelationKind, Session, SessionId, State, Status, Ticket, Url, WorkId, Works,
-    Write,
+    Project, Refused, Relation, RelationKind, Session, SessionId, State, Status, Ticket, Url, WorkId, Works,
 };
 use rusqlite::{Connection, Row, Transaction, TransactionBehavior, params};
 
@@ -28,34 +27,43 @@ impl Store {
         read(&self.connection, limit)
     }
 
-    /// Decides one request on the state and writes the decision. Others
-    /// wait until the request commits; a refused request, or one dropped
-    /// before it commits, writes nothing.
+    /// Runs an action on the state and writes what it changed. Others wait
+    /// until the request commits; a refused request, or one dropped before it
+    /// commits, writes nothing.
     pub fn request(
         &mut self,
         limit: usize,
-        decide: impl FnOnce(&State) -> Result<Decision, Refused>,
+        action: impl FnOnce(&mut State) -> Result<(), Refused>,
     ) -> Result<Pending<'_>, Error> {
         let transaction = self.connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let decision = decide(&read(&transaction, limit)?)?;
-        for row in &decision.writes {
-            write(&transaction, row)?;
-        }
-        Ok(Pending { transaction, decision })
+        let before = read(&transaction, limit)?;
+        let mut after = before.clone();
+        action(&mut after)?;
+        write(&transaction, &before, &after)?;
+        Ok(Pending { transaction, before, after })
     }
 }
 
-/// A decision written but not yet committed.
+/// A request written but not yet committed.
 pub struct Pending<'a> {
     transaction: Transaction<'a>,
-    pub decision: Decision,
+    pub before: State,
+    pub after: State,
 }
 
 impl Pending<'_> {
-    pub fn commit(self) -> Result<Decision, Error> {
-        self.transaction.commit()?;
-        Ok(self.decision)
+    pub fn commit(self) -> Result<(), Error> {
+        Ok(self.transaction.commit()?)
     }
+}
+
+/// The entries of `after` that are new or different from `before`; swapped,
+/// the ones that are gone or different.
+pub fn changed<'a, K: Ord, V: PartialEq>(
+    before: &'a BTreeMap<K, V>,
+    after: &'a BTreeMap<K, V>,
+) -> impl Iterator<Item = (&'a K, &'a V)> {
+    after.iter().filter(move |(key, value)| before.get(key) != Some(value))
 }
 
 fn schema() -> String {
@@ -187,42 +195,66 @@ fn relation(row: &Row) -> Result<Relation, Error> {
 
 // ---- writing ----
 
-fn write(transaction: &Transaction, row: &Write) -> Result<(), Error> {
-    let one = |rows: usize| if rows == 1 { Ok(()) } else { Err(Error::Diverged(row.clone())) };
-    let execute = |sql: &str, values: &[&str]| transaction.execute(sql, rusqlite::params_from_iter(values));
-    match row {
-        Write::PutProject(id, project) => one(execute(
+/// Deletes children before their parents and puts parents before their
+/// children, so the foreign keys hold after every statement. Projects, Works
+/// and sessions are never deleted.
+fn write(transaction: &Transaction, before: &State, after: &State) -> Result<(), Error> {
+    let one = |rows: usize, what: String| if rows == 1 { Ok(()) } else { Err(Error::Diverged(what)) };
+    let execute = |sql: &str, values: &[&str]| -> Result<(), Error> {
+        let rows = transaction.execute(sql, rusqlite::params_from_iter(values))?;
+        one(rows, format!("{sql} {values:?}"))
+    };
+
+    for (session, _) in changed(&after.running, &before.running) {
+        execute("DELETE FROM running WHERE session = ?1", &[&session.to_string()])?;
+    }
+    for (sandbox, _) in changed(&after.sandboxes, &before.sandboxes) {
+        execute("DELETE FROM sandboxes WHERE id = ?1", &[&sandbox.to_string()])?;
+    }
+    for work in before.workspaces.difference(&after.workspaces) {
+        execute("DELETE FROM workspaces WHERE work = ?1", &[&work.to_string()])?;
+    }
+
+    for (id, project) in changed(&before.projects, &after.projects) {
+        execute(
             "INSERT INTO projects (id, name, url) VALUES (?1, ?2, ?3)
              ON CONFLICT (id) DO UPDATE SET name = excluded.name, url = excluded.url",
             &[&id.to_string(), &project.name.to_string(), &project.url.to_string()],
-        )?),
-        Write::PutWork(id, ticket) => {
-            one(transaction.execute(
-                "INSERT INTO works (id, project, title, status, created, body) VALUES (?1, ?2, ?3, ?4, ?5, ?6)
-                 ON CONFLICT (id) DO UPDATE SET project = excluded.project, title = excluded.title,
-                     status = excluded.status, created = excluded.created, body = excluded.body",
-                ticket_params(*id, ticket),
-            )?)?;
-            transaction.execute("DELETE FROM relations WHERE work = ?1", [id.to_string()])?;
-            insert_relations(transaction, *id, ticket)
-        }
-        Write::PutSession(id, session) => one(transaction.execute(
+        )?;
+    }
+    let works: Vec<_> = changed(before.works.tickets(), after.works.tickets()).collect();
+    for &(&id, ticket) in &works {
+        transaction.execute(
+            "INSERT INTO works (id, project, title, status, created, body) VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+             ON CONFLICT (id) DO UPDATE SET project = excluded.project, title = excluded.title,
+                 status = excluded.status, created = excluded.created, body = excluded.body",
+            ticket_params(id, ticket),
+        )?;
+    }
+    for &(&id, ticket) in &works {
+        transaction.execute("DELETE FROM relations WHERE work = ?1", [id.to_string()])?;
+        insert_relations(transaction, id, ticket)?;
+    }
+    for (id, session) in changed(&before.sessions, &after.sessions) {
+        transaction.execute(
             "INSERT INTO sessions (id, work, awaiting_restore) VALUES (?1, ?2, ?3)
-             ON CONFLICT (id) DO UPDATE SET work = excluded.work, awaiting_restore = excluded.awaiting_restore",
+             ON CONFLICT (id) DO UPDATE SET awaiting_restore = excluded.awaiting_restore",
             params![id.to_string(), session.work.to_string(), session.awaiting_restore],
-        )?),
-        Write::PutWorkspace(work) => one(execute("INSERT INTO workspaces (work) VALUES (?1)", &[&work.to_string()])?),
-        Write::DeleteWorkspace(work) => one(execute("DELETE FROM workspaces WHERE work = ?1", &[&work.to_string()])?),
-        Write::PutSandbox(sandbox, work) => {
-            one(execute("INSERT INTO sandboxes (id, work) VALUES (?1, ?2)", &[&sandbox.to_string(), &work.to_string()])?)
-        }
-        Write::DeleteSandbox(sandbox) => one(execute("DELETE FROM sandboxes WHERE id = ?1", &[&sandbox.to_string()])?),
-        Write::PutRunning(session, sandbox) => one(execute(
+        )?;
+    }
+    for work in after.workspaces.difference(&before.workspaces) {
+        execute("INSERT INTO workspaces (work) VALUES (?1)", &[&work.to_string()])?;
+    }
+    for (sandbox, work) in changed(&before.sandboxes, &after.sandboxes) {
+        execute("INSERT INTO sandboxes (id, work) VALUES (?1, ?2)", &[&sandbox.to_string(), &work.to_string()])?;
+    }
+    for (session, sandbox) in changed(&before.running, &after.running) {
+        execute(
             "INSERT INTO running (session, sandbox, work) SELECT ?1, id, work FROM sandboxes WHERE id = ?2",
             &[&session.to_string(), &sandbox.to_string()],
-        )?),
-        Write::DeleteRunning(session) => one(execute("DELETE FROM running WHERE session = ?1", &[&session.to_string()])?),
+        )?;
     }
+    Ok(())
 }
 
 fn ticket_params(id: WorkId, ticket: &Ticket) -> [Option<String>; 6] {

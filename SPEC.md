@@ -108,17 +108,16 @@ and the disk holds only the work that is active. The formal model is `spec/work.
 
 ## Crates
 
-- `workit-core` is the functional core: entities and the rules that decide each request.
-  It does no IO; its dependencies leave it no database, process or terminal, and ast-grep
-  keeps it off `std`'s IO.
-  - An action is a function, in the module of what it changes (`project`, `work`,
-    `workspace`, `sandbox`, `session`): it reads a `State` and answers with a `Decision`
-    or a refusal, a message for a person.
-  - A `Decision` is the rows to put or delete, whole, and the effects outside the database:
-    clone, add a worktree, open or close a sandbox with the program it runs.
+- `workit-core` is the functional core: the state and the rules for changing it. It does
+  no IO; its dependencies leave it no database, process or terminal, and ast-grep keeps
+  it off `std`'s IO.
+  - An action is a function in the module of what it changes (`project`, `work`,
+    `workspace`, `sandbox`, `session`): it changes a `&mut State` or refuses with a
+    message for a person.
 - `workit-server` is the shell around it. A request reads the state in an immediate
-  transaction, lets the core decide, writes the rows, carries out the effects that make
-  things, and commits; a failure rolls back and ends the sandboxes it started. Sandboxes
-  the decision closes end after the commit.
+  transaction, runs the action on a copy, and writes only the rows that differ. The disk
+  and the sandboxes follow the same difference: a new project is cloned, a new workspace
+  gets a worktree, a new sandbox starts, before the commit; a closed sandbox ends after
+  it. A refusal or a failure throws the copy away, rolls back and ends what it started.
 - `workit-cli` is a client, split from the server at the process boundary. Rules between
   crates are checked by cargo-deny.

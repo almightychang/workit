@@ -1,6 +1,6 @@
-//! The workit server, the shell around the core: the core decides each
-//! request, the store keeps what it decided, the disk makes the clones and
-//! worktrees, and the sandboxes run the programs it opened them for.
+//! The workit server, the shell around the core: an action changes the
+//! state, the store keeps what changed, and the disk and the sandboxes
+//! follow it.
 
 pub mod disk;
 pub mod sandbox;
@@ -11,9 +11,9 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use disk::Disk;
-use workit_core::{Decision, Effect, Refused, SandboxId, SessionId, State, Write, session};
+use workit_core::{Refused, SandboxId, SessionId, State, session};
 use sandbox::{Programs, Sandboxes};
-use store::Store;
+use store::{Store, changed};
 use terminal::Terminal;
 
 #[derive(Debug, thiserror::Error)]
@@ -24,8 +24,8 @@ pub enum Error {
     Sql(#[from] rusqlite::Error),
     #[error("stored {0:?} is not readable")]
     Unreadable(String),
-    #[error("the database does not match the state at {0:?}")]
-    Diverged(Write),
+    #[error("the database does not match the state: {0}")]
+    Diverged(String),
     #[error(transparent)]
     Io(#[from] std::io::Error),
     #[error("{0:?} is not valid UTF-8")]
@@ -55,7 +55,7 @@ impl Workit {
         let disk = Disk::new(home)?;
         let store = Store::open(disk.database().as_ref())?;
         let mut workit = Workit { limit, store, disk, sandboxes: Sandboxes::default(), programs };
-        workit.request(|state| Ok(session::host_dies(state)))?;
+        workit.request(session::host_dies)?;
         let state = workit.load()?;
         let waiting = state.sessions.iter().filter(|(_, session)| session.awaiting_restore);
         for id in waiting.map(|(id, _)| id).cloned().collect::<Vec<SessionId>>() {
@@ -75,31 +75,28 @@ impl Workit {
         Ok(self.disk.collect_garbage(&self.load()?))
     }
 
-    /// Handles one request. What it creates on disk, and the sandboxes it
-    /// opens, are made before the request commits, so a failure leaves the
-    /// database as it was and ends the programs it started; sandboxes it
-    /// closes end once it has committed.
-    pub fn request(&mut self, decide: impl FnOnce(&State) -> Result<Decision, Refused>) -> Result<(), Error> {
-        let pending = self.store.request(self.limit, decide)?;
+    /// Handles one request. The clones, worktrees and sandboxes it adds are
+    /// made before it commits, so a failure leaves the database as it was
+    /// and ends the programs it started; the sandboxes it closes end once it
+    /// has committed.
+    pub fn request(&mut self, action: impl FnOnce(&mut State) -> Result<(), Refused>) -> Result<(), Error> {
+        let pending = self.store.request(self.limit, action)?;
+        let (before, after) = (&pending.before, &pending.after);
+        for (&id, project) in after.projects.iter().filter(|(id, _)| !before.projects.contains_key(id)) {
+            self.disk.clone_project(id, &project.url)?;
+        }
+        for &work in after.workspaces.difference(&before.workspaces) {
+            self.disk.add_worktree(after.project_of(work)?, work)?;
+        }
         let mut started = Vec::new();
-        for effect in &pending.decision.effects {
-            match effect {
-                Effect::Clone { project, url } => self.disk.clone_project(*project, url)?,
-                Effect::AddWorktree { project, work } => self.disk.add_worktree(*project, *work)?,
-                Effect::Open { sandbox, work, project, program } => {
-                    let mounts = self.disk.mounts(*project, *work)?;
-                    started.push(self.sandboxes.start(sandbox, &mounts, &self.programs.command(program))?);
-                }
-                Effect::Close(_) => {}
-            }
+        for (sandbox, &work) in changed(&before.sandboxes, &after.sandboxes) {
+            let mounts = self.disk.mounts(after.project_of(work)?, work)?;
+            started.push(self.sandboxes.start(sandbox, &mounts, &self.programs.for_sandbox(before, after, sandbox))?);
         }
-        let decision = pending.commit()?;
+        let closed: Vec<SandboxId> = changed(&after.sandboxes, &before.sandboxes).map(|(sandbox, _)| sandbox.clone()).collect();
+        pending.commit()?;
         started.into_iter().for_each(|started| self.sandboxes.keep(started));
-        for effect in &decision.effects {
-            if let Effect::Close(sandbox) = effect {
-                self.sandboxes.end(sandbox);
-            }
-        }
+        closed.iter().for_each(|sandbox| self.sandboxes.end(sandbox));
         Ok(())
     }
 

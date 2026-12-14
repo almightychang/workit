@@ -8,7 +8,7 @@ use std::sync::mpsc::{self, Receiver, Sender};
 use portable_pty::CommandBuilder;
 
 use crate::Error;
-use workit_core::{Launch, Program, SandboxId};
+use workit_core::{SandboxId, State};
 use crate::terminal::Terminal;
 
 /// What sandboxes run: a person's shell, or the agent on a session.
@@ -18,12 +18,14 @@ pub struct Programs {
 }
 
 impl Programs {
-    pub fn command(&self, program: &Program) -> Vec<String> {
-        let (how, session) = match program {
-            Program::Shell => return self.shell.clone(),
-            Program::Agent(Launch::Start(session)) => ("--session-id", session),
-            Program::Agent(Launch::Resume(session)) => ("--resume", session),
+    /// The program for a sandbox a request opened: the agent when a session
+    /// runs in it, starting the session if the request made it and resuming
+    /// it otherwise; the shell when none does.
+    pub fn for_sandbox(&self, before: &State, after: &State, sandbox: &SandboxId) -> Vec<String> {
+        let Some((session, _)) = after.running.iter().find(|(_, runs_in)| *runs_in == sandbox) else {
+            return self.shell.clone();
         };
+        let how = if before.sessions.contains_key(session) { "--resume" } else { "--session-id" };
         [self.agent.as_slice(), &[how.into(), session.to_string()]].concat()
     }
 }

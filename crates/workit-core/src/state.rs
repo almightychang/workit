@@ -1,9 +1,10 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::{Project, ProjectId, ProjectName, Refused, SandboxId, SessionId, WorkId, Works, Write, refused};
+use crate::{Project, ProjectId, ProjectName, Refused, SandboxId, SessionId, WorkId, Works, refused};
 
-/// What the server knows, as a request finds it. The core only reads it;
-/// the shell changes it by storing the writes the core decides on.
+/// What the server knows. An action changes it, or refuses and is thrown
+/// away; the shell stores what changed and makes the disk and the sandboxes
+/// follow it.
 ///
 /// A Work is Active while it has a workspace. A sandbox runs one program in
 /// a workspace, an agent session or a person's shell, and closes when that
@@ -48,35 +49,5 @@ impl State {
     pub fn is_held(&self, id: WorkId) -> bool {
         self.sandboxes_of(id).next().is_some()
             || self.sessions.values().any(|session| session.work == id && session.awaiting_restore)
-    }
-
-    pub(crate) fn apply(&mut self, write: &Write) {
-        match write.clone() {
-            Write::PutProject(id, project) => {
-                self.projects.insert(id, project);
-            }
-            Write::PutWork(id, ticket) => self.works.insert(id, ticket),
-            Write::PutSession(id, session) => {
-                self.sessions.insert(id, session);
-            }
-            Write::PutWorkspace(id) => {
-                self.workspaces.insert(id);
-            }
-            Write::DeleteWorkspace(id) => {
-                self.workspaces.remove(&id);
-            }
-            Write::PutSandbox(sandbox, id) => {
-                self.sandboxes.insert(sandbox, id);
-            }
-            Write::DeleteSandbox(sandbox) => {
-                self.sandboxes.remove(&sandbox);
-            }
-            Write::PutRunning(session, sandbox) => {
-                self.running.insert(session, sandbox);
-            }
-            Write::DeleteRunning(session) => {
-                self.running.remove(&session);
-            }
-        }
     }
 }

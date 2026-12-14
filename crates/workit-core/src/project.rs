@@ -1,7 +1,7 @@
 use std::fmt;
 use std::str::FromStr;
 
-use crate::{Decision, Effect, ProjectId, Refused, State, Url, Write, refused};
+use crate::{ProjectId, Refused, State, Url, refused};
 
 /// A repository workit clones. Its id names it everywhere; its name is for
 /// people, who may change it at any time.
@@ -47,37 +47,31 @@ impl FromStr for ProjectName {
 serde_plain::derive_serialize_from_display!(ProjectName);
 serde_plain::derive_deserialize_from_fromstr!(ProjectName, "a project name");
 
-pub fn add(state: &State, id: ProjectId, project: Project) -> Result<Decision, Refused> {
+pub fn add(state: &mut State, id: ProjectId, project: Project) -> Result<(), Refused> {
     if state.projects.contains_key(&id) {
         return Err(refused!("project {id} already exists"));
     }
-    check_name_free(state, &project.name)?;
-    Ok(Decision {
-        effects: vec![Effect::Clone { project: id, url: project.url.clone() }],
-        writes: vec![Write::PutProject(id, project)],
-    })
+    if state.project_named(&project.name).is_some() {
+        return Err(refused!("another project is named {}", project.name));
+    }
+    state.projects.insert(id, project);
+    Ok(())
 }
 
-pub fn rename(state: &State, id: ProjectId, name: ProjectName) -> Result<Decision, Refused> {
-    let mut project = state.projects.get(&id).ok_or(refused!("no project {id}"))?.clone();
-    if project.name != name {
-        check_name_free(state, &name)?;
+pub fn rename(state: &mut State, id: ProjectId, name: ProjectName) -> Result<(), Refused> {
+    let taken = state.project_named(&name).is_some_and(|other| other != id);
+    let project = state.projects.get_mut(&id).ok_or(refused!("no project {id}"))?;
+    if taken {
+        return Err(refused!("another project is named {name}"));
     }
     project.name = name;
-    Ok(Decision { writes: vec![Write::PutProject(id, project)], effects: vec![] })
+    Ok(())
 }
 
 pub(crate) fn check_known(state: &State, project: Option<ProjectId>) -> Result<(), Refused> {
     match project {
         Some(id) if !state.projects.contains_key(&id) => Err(refused!("no project {id}")),
         _ => Ok(()),
-    }
-}
-
-fn check_name_free(state: &State, name: &ProjectName) -> Result<(), Refused> {
-    match state.project_named(name) {
-        Some(_) => Err(refused!("another project is named {name}")),
-        None => Ok(()),
     }
 }
 
@@ -89,23 +83,18 @@ mod tests {
         name.parse().unwrap()
     }
 
-    fn stored(mut state: State, decision: Decision) -> State {
-        decision.writes.iter().for_each(|write| state.apply(write));
-        state
-    }
-
     #[test]
     fn project_names_stay_unique_and_renaming_keeps_the_id() {
         let (first, second) = (ProjectId::new(), ProjectId::new());
         let project = |name: &str| Project { name: named(name), url: "url".into() };
-        let state = State::default();
-        let state = stored(state.clone(), add(&state, first, project("a")).unwrap());
+        let mut state = State::default();
+        add(&mut state, first, project("a")).unwrap();
 
-        assert!(add(&state, second, project("a")).is_err());
-        let state = stored(state.clone(), add(&state, second, project("b")).unwrap());
-        assert!(rename(&state, second, named("a")).is_err());
-        let state = stored(state.clone(), rename(&state, first, named("a")).unwrap());
-        let state = stored(state.clone(), rename(&state, first, named("c")).unwrap());
+        assert!(add(&mut state, second, project("a")).is_err());
+        add(&mut state, second, project("b")).unwrap();
+        assert!(rename(&mut state, second, named("a")).is_err());
+        rename(&mut state, first, named("a")).unwrap();
+        rename(&mut state, first, named("c")).unwrap();
 
         assert_eq!(state.project_named(&named("c")), Some(first));
         assert_eq!(state.project_named(&named("a")), None);

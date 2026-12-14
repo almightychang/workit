@@ -1,34 +1,26 @@
 //! Sandboxes in a workspace: a person's shell, or an agent on a session.
 
-use crate::{Decision, Draft, Effect, Program, Refused, SandboxId, State, WorkId, Write, refused, workspace};
+use crate::{Refused, SandboxId, State, WorkId, refused, workspace};
 
 /// Opens a shell for a person.
-pub fn open(state: &State, sandbox: SandboxId, id: WorkId) -> Result<Decision, Refused> {
+pub fn open(state: &mut State, sandbox: SandboxId, id: WorkId) -> Result<(), Refused> {
     check_closed(state, &sandbox)?;
     workspace::check_active(state, id)?;
-    let project = state.project_of(id)?;
-    Ok(Decision {
-        writes: vec![Write::PutSandbox(sandbox.clone(), id)],
-        effects: vec![Effect::Open { sandbox, work: id, project, program: Program::Shell }],
-    })
+    state.sandboxes.insert(sandbox, id);
+    Ok(())
 }
 
-pub fn close(state: &State, sandbox: &SandboxId) -> Result<Decision, Refused> {
+pub fn close(state: &mut State, sandbox: &SandboxId) -> Result<(), Refused> {
     let id = *state.sandboxes.get(sandbox).ok_or(refused!("no sandbox {sandbox}"))?;
-    let mut draft = Draft::new(state);
-    close_in(&mut draft, sandbox.clone());
-    workspace::settle(&mut draft, id);
-    Ok(draft.decision())
+    close_in(state, sandbox);
+    workspace::settle(state, id);
+    Ok(())
 }
 
 /// Closes the sandbox, ending the session running in it.
-pub(crate) fn close_in(draft: &mut Draft, sandbox: SandboxId) {
-    let session = draft.state.running.iter().find(|(_, runs_in)| **runs_in == sandbox).map(|(session, _)| session);
-    if let Some(session) = session.cloned() {
-        draft.write(Write::DeleteRunning(session));
-    }
-    draft.write(Write::DeleteSandbox(sandbox.clone()));
-    draft.effect(Effect::Close(sandbox));
+pub(crate) fn close_in(state: &mut State, sandbox: &SandboxId) {
+    state.running.retain(|_, runs_in| runs_in != sandbox);
+    state.sandboxes.remove(sandbox);
 }
 
 pub(crate) fn check_closed(state: &State, sandbox: &SandboxId) -> Result<(), Refused> {

@@ -1,8 +1,7 @@
-//! The functional core: what workit knows, and the rules that decide what
-//! each request does to it. It reads a `State` and answers with a
-//! `Decision`; the server stores the decision and carries out its effects.
+//! The functional core: what workit knows, and the rules for changing it.
+//! An action changes a `State` or refuses; it does no IO. The server stores
+//! what changed and makes the disk and the sandboxes follow.
 
-mod decision;
 mod id;
 mod refused;
 mod relation;
@@ -17,8 +16,6 @@ pub mod session;
 pub mod work;
 pub mod workspace;
 
-pub(crate) use decision::Draft;
-pub use decision::{Decision, Effect, Program, Write};
 pub use id::{InvalidId, ProjectId, SandboxId, SessionId, Url, WorkId};
 pub use project::{InvalidProjectName, Project, ProjectName};
 pub use refused::Refused;

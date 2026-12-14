@@ -1,28 +1,24 @@
 //! A Work's workspace: a worktree of its project, there while the Work is
 //! Active.
 
-use crate::{Decision, Draft, Effect, ProjectId, Refused, State, WorkId, Write, refused, sandbox};
+use crate::{Refused, State, WorkId, refused, sandbox};
 
-pub fn create(state: &State, id: WorkId) -> Result<Decision, Refused> {
-    let project = check_creatable(state, id)?;
-    Ok(Decision {
-        writes: vec![Write::PutWorkspace(id)],
-        effects: vec![Effect::AddWorktree { project, work: id }],
-    })
+pub fn create(state: &mut State, id: WorkId) -> Result<(), Refused> {
+    check_creatable(state, id)?;
+    state.workspaces.insert(id);
+    Ok(())
 }
 
 /// Closes the Work's sandboxes, ending their sessions, and ends its
 /// workspace.
-pub fn delete(state: &State, id: WorkId) -> Result<Decision, Refused> {
+pub fn delete(state: &mut State, id: WorkId) -> Result<(), Refused> {
     check_active(state, id)?;
-    let mut draft = Draft::new(state);
-    release(&mut draft, id);
-    Ok(draft.decision())
+    release(state, id);
+    Ok(())
 }
 
-/// The project the new workspace is cut from.
-pub(crate) fn check_creatable(state: &State, id: WorkId) -> Result<ProjectId, Refused> {
-    let project = state.project_of(id)?;
+pub(crate) fn check_creatable(state: &State, id: WorkId) -> Result<(), Refused> {
+    state.project_of(id)?;
     if state.works.is_finished(id) {
         return Err(refused!("{id} is finished; reopen it first"));
     }
@@ -32,7 +28,7 @@ pub(crate) fn check_creatable(state: &State, id: WorkId) -> Result<ProjectId, Re
     if state.workspaces.len() >= state.limit {
         return Err(refused!("{} Works are already active", state.limit));
     }
-    Ok(project)
+    Ok(())
 }
 
 pub(crate) fn check_active(state: &State, id: WorkId) -> Result<(), Refused> {
@@ -40,17 +36,16 @@ pub(crate) fn check_active(state: &State, id: WorkId) -> Result<(), Refused> {
 }
 
 /// Releases a finished Work that nothing holds.
-pub(crate) fn settle(draft: &mut Draft, id: WorkId) {
-    let state = &draft.state;
+pub(crate) fn settle(state: &mut State, id: WorkId) {
     if state.workspaces.contains(&id) && state.works.is_finished(id) && !state.is_held(id) {
-        release(draft, id);
+        release(state, id);
     }
 }
 
-fn release(draft: &mut Draft, id: WorkId) {
-    let inside: Vec<_> = draft.state.sandboxes_of(id).cloned().collect();
+fn release(state: &mut State, id: WorkId) {
+    let inside: Vec<_> = state.sandboxes_of(id).cloned().collect();
     for sandbox in inside {
-        sandbox::close_in(draft, sandbox);
+        sandbox::close_in(state, &sandbox);
     }
-    draft.write(Write::DeleteWorkspace(id));
+    state.workspaces.remove(&id);
 }

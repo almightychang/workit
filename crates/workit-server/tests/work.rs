@@ -9,7 +9,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use tempfile::TempDir;
 use workit_core::{
-    Actor, Decision, Launch, Project, ProjectId, Refused, SandboxId, SessionId, State, Ticket, project, sandbox, session,
+    Actor, Launch, Project, ProjectId, Refused, SandboxId, SessionId, State, Ticket, project, sandbox, session,
     work, workspace,
 };
 use workit_server::Error;
@@ -134,13 +134,13 @@ impl WorkDriver {
         Ok(self.store.load(LIMIT)?)
     }
 
-    fn request(&mut self, decide: impl FnOnce(&State) -> std::result::Result<Decision, Refused>) -> Result {
+    fn request(&mut self, decide: impl FnOnce(&mut State) -> std::result::Result<(), Refused>) -> Result {
         self.store.request(LIMIT, decide)?.commit()?;
         Ok(())
     }
 
-    fn refused(&mut self, decide: impl FnOnce(&State) -> std::result::Result<Decision, Refused>) -> Result {
-        let outcome = self.store.request(LIMIT, decide).map(|pending| pending.decision);
+    fn refused(&mut self, decide: impl FnOnce(&mut State) -> std::result::Result<(), Refused>) -> Result {
+        let outcome = self.store.request(LIMIT, decide).map(|_| ());
         anyhow::ensure!(
             matches!(outcome, Err(Error::Refused(_))),
             "the spec refuses this request but the server answered {outcome:?}",
@@ -253,7 +253,7 @@ impl Driver for WorkDriver {
                 let (pending, sandbox) = (session(&s), sandbox(&x));
                 self.request(|state| session::restore(state, &pending, sandbox))?
             },
-            hostDies => self.request(|state| Ok(session::host_dies(state)))?,
+            hostDies => self.request(session::host_dies)?,
         })
     }
 }
