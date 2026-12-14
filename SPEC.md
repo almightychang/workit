@@ -16,6 +16,10 @@ and the disk holds only the work that is active. The formal model is `spec/work.
   An agent in a sandbox learns its Work, sandbox and session from `workit me`.
   A person who wants a Work finished or dropped tells its agent.
 - Workspaces, sandboxes and sessions follow from these actions; people never manage them.
+- People use the TUI and later a GUI, and ask agents for everything else, adding a
+  project included. The CLI is the agents' interface: it is designed so agents do not
+  get it wrong, with stable plain output and help written to agents. People may run it,
+  but nothing in it is shaped for them. `workit` without arguments opens the TUI.
 
 ## Work
 
