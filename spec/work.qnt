@@ -18,8 +18,9 @@
 //              Active when it starts and before it makes a new one
 //   Sandbox    open, close: confinement that writes only to its Work's
 //              workspace and runs one program, an agent session or a shell
-//              for a person; it closes when that program ends. People attach
-//              to a sandbox as to a herdr pane
+//              for a person; it closes when that program ends. Only the
+//              server opens and closes sandboxes; people attach to one to
+//              watch and type, as to a herdr pane
 //   Session    start, stop, resume: an agent in a sandbox of its own. One
 //              runs in a workspace at a time; while it runs, only requests
 //              from inside the Work's sandboxes may change the ticket.
@@ -36,8 +37,8 @@
 //   restore    after a reboot, every session that was running resumes, or
 //              starts afresh when its transcript is gone
 //
-// The server tells a request's sandbox by the socket it arrives on, so a
-// request cannot claim to come from inside when it does not.
+// A request says which sandbox it comes from, if any, and the server believes
+// it: the lock guards against mistakes, not against an agent that lies.
 module work {
   type Id = str
   type ProjectName = str
@@ -78,7 +79,7 @@ module work {
   // What went wrong, recorded so the properties can name it.
   type Trail = {
     strayDisk: bool,                  // something written outside every workspace
-    intruded: Set[Id],                // Works changed from outside while a session ran
+    intruded: Set[Id],                // Works changed from outside while their session ran
     closedByRelease: Set[SandboxId],  // sandboxes a release closed under whoever worked in them
   }
 
@@ -224,14 +225,12 @@ module work {
     canApply(actor, w),
   }
 
-  // The server checks the sandbox a request `claims` to come from; under
-  // workit's socket per sandbox, that is always the `actual` one.
-  action apply(actual: Actor, claimed: Actor, w: Id, s: Status): bool = all {
+  action apply(actor: Actor, w: Id, s: Status): bool = all {
     w.in(db.works.keys()),
-    accepts(claimed, w, s),
+    accepts(actor, w, s),
     val d = { ...db, works: db.works.set(w, s) }
     val r = settled(d, host, w)
-    val intruder = not(isIdle(db, host, w)) and not(isInside(host, actual, w))
+    val intruder = not(isIdle(db, host, w)) and not(isInside(host, actor, w))
     all {
       db' = d,
       host' = r,
@@ -400,9 +399,6 @@ module work {
     trail' = { ...trail, strayDisk: true },
   }
 
-  // A request from outside claims a sandbox it does not come from.
-  action forgeInside(w: Id, x: SandboxId, s: Status): bool = apply(Outside, Inside(x), w, s)
-
   // ---- steps ----
 
   action workitStep = {
@@ -418,7 +414,7 @@ module work {
     any {
       addProject(name),
       createWork(w, project), createWorkRefused(w, project),
-      apply(actor, actor, w, status), applyRefused(actor, w, status),
+      apply(actor, w, status), applyRefused(actor, w, status),
       moveTo(actor, w, project), moveRefused(actor, w, project),
       createWorkspace(w), createWorkspaceRefused(w), deleteWorkspace(w),
       openSandbox(x, w), closeSandbox(x),
@@ -429,11 +425,8 @@ module work {
   }
 
   action bypassStep = {
-    nondet w = IDS.oneOf()
-    nondet x = SANDBOX_IDS.oneOf()
     nondet s = SESSION_IDS.oneOf()
-    nondet status = STATUSES.oneOf()
-    any { writeThroughDaemon(s), forgeInside(w, x, status) }
+    writeThroughDaemon(s)
   }
 
   action step = any { workitStep, bypassStep }
@@ -457,21 +450,21 @@ module work {
 
   run doneByTheAgentReleasesWhenItExitsTest =
     init.then(addProject("p")).then(createWork("a", In("p"))).then(launch("a", "x1", Start("s1")))
-      .then(apply(Inside("x1"), Inside("x1"), "a", Done))
+      .then(apply(Inside("x1"), "a", Done))
       .expect(active == Set("a"))
       .then(stop("s1"))
       .expect(host.sandboxes == Map() and active == Set() and db.sessions.keys() == Set("s1"))
 
   run releasedWorkResumesAfterReopenTest =
     init.then(addProject("p")).then(createWork("a", In("p"))).then(launch("a", "x1", Start("s1")))
-      .then(apply(Inside("x1"), Inside("x1"), "a", Done)).then(stop("s1"))
-      .then(apply(Outside, Outside, "a", InProgress))
+      .then(apply(Inside("x1"), "a", Done)).then(stop("s1"))
+      .then(apply(Outside, "a", InProgress))
       .then(launch("a", "x2", Resume("s1")))
       .expect(active == Set("a") and host.running.get("s1") == "x2")
 
   run personInASandboxHoldsTheReleaseTest =
     init.then(addProject("p")).then(createWork("a", In("p"))).then(createWorkspace("a")).then(openSandbox("x1", "a"))
-      .then(apply(Outside, Outside, "a", Done))
+      .then(apply(Outside, "a", Done))
       .expect(active == Set("a") and host.sandboxes.keys() == Set("x1"))
       .then(closeSandbox("x1"))
       .expect(active == Set())
@@ -486,7 +479,7 @@ module work {
 
   run rebootKeepsAFinishedWorkForItsSessionTest =
     init.then(addProject("p")).then(createWork("a", In("p"))).then(launch("a", "x1", Start("s1")))
-      .then(apply(Inside("x1"), Inside("x1"), "a", Done)).then(hostDies)
+      .then(apply(Inside("x1"), "a", Done)).then(hostDies)
       .expect(active == Set("a"))
       .then(restore("s1", "x2", "s2"))
       .expect(host.running.get("s1") == "x2")
@@ -497,11 +490,6 @@ module work {
       .then(restore("s1", "x2", "s2"))
       .expect(host.running.keys() == Set("s2") and db.sessions.get("s2") == "a" and db.toRestore == Set())
 
-  run forgedInsideBreaksTheLockTest =
-    init.then(addProject("p")).then(createWork("a", In("p"))).then(launch("a", "x1", Start("s1")))
-      .then(forgeInside("a", "x1", Closed))
-      .expect(trail.intruded == Set("a"))
-
   run workspaceNeedsAProjectTest =
     init.then(addProject("p")).then(createWork("a", NoProject))
       .expect(not(canCreateWorkspace("a")))
@@ -509,8 +497,8 @@ module work {
       .expect(not(canMove(Outside, "a", NoProject)) and not(canMove(Outside, "a", In("q"))))
 
   run finishedWorkTakesNoSlotTest =
-    init.then(addProject("p")).then(createWork("a", In("p"))).then(apply(Outside, Outside, "a", Done))
+    init.then(addProject("p")).then(createWork("a", In("p"))).then(apply(Outside, "a", Done))
       .expect(not(canCreateWorkspace("a")))
-      .then(apply(Outside, Outside, "a", ToDo)).then(createWorkspace("a"))
+      .then(apply(Outside, "a", ToDo)).then(createWorkspace("a"))
       .expect(active == Set("a"))
 }

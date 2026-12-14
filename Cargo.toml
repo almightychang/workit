@@ -19,3 +19,5 @@ thiserror = "2.0.21"
 tempfile = "3.27.0"
 quint-connect = "0.1.2"
 rusqlite = { version = "0.44.0", features = ["bundled"] }
+libghostty-vt = "0.2.2"
+portable-pty = "0.9.0"

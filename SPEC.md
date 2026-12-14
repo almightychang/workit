@@ -20,15 +20,28 @@ and the disk holds only the work that is active. The formal model is `spec/work.
 ## Server
 
 - One workit server per `$WORKIT_HOME` owns all state and handles one request at a time.
-- The CLI and the TUI are both clients of the server over a socket. Clients start the
-  server when it is not running. The shape of the IPC is still open.
+- The server owns the sandboxes: they are its child processes, and only it opens,
+  closes and restores them. Clients ask; attaching only watches and types, and a client
+  leaving changes nothing. When the server dies its sandboxes end with it.
+- The CLI and the TUI are both clients of the server over one socket,
+  `$WORKIT_HOME/workit.sock`, also bound into every sandbox. A client that finds no
+  server starts `workit server`, which holds a lock file so only one runs.
+- Each message is a length followed by a postcard body. A connection opens with the
+  client's version and then either runs one command or attaches to a sandbox:
+  - **Run** carries the command line, its directory, stdin when it is piped, and the
+    sandbox it comes from; the server runs the command and answers with its stdout,
+    stderr and exit code. Commands run one at a time.
+  - **Attach** stays open: the client sends keys, its size and its colors, and the
+    server sends the sandbox list and screen frames.
 - Tickets live in the server's SQLite database and change only through `apply`
   (edit-the-whole-ticket style); sandboxes see a read-only `work.md`.
 - The domain does no IO; the store owns persistence. There is no sharing across machines
   and no git backup of tickets. Protecting the database is ordinary file backup, perhaps
   a `VACUUM INTO` snapshot, decided when backup is built.
 - A running session locks its ticket: only requests from that Work's own sandboxes may
-  change it. The server tells sandboxes apart by a socket per sandbox.
+  change it. A sandbox's programs carry `WORKIT_SANDBOX`, and the server believes the
+  sandbox a request names: the lock guards against mistakes, not against an agent
+  that lies.
 
 ## Projects and disk
 
@@ -55,8 +68,9 @@ and the disk holds only the work that is active. The formal model is `spec/work.
 ## Sandboxes
 
 - Plain bwrap, disk isolation only: `--ro-bind / /`, bind the workspace, `~/.claude`,
-  `~/.claude.json`, `~/.codex` and the project clone's `.git`, `--unshare-pid`, and point
-  `TMPDIR` and `CARGO_TARGET_DIR` into the workspace.
+  `~/.claude.json`, `~/.codex` and the project clone's `.git`, give it a fresh `/tmp`,
+  `--unshare-pid`, `--die-with-parent`, and point `CARGO_TARGET_DIR` into the workspace.
+- A sandbox runs on a terminal the server keeps: a person's sandbox runs their shell.
 - Codex runs with `--no-daemon` (its daemon escapes the sandbox) and its own sandbox off.
 
 ## Sessions and restore

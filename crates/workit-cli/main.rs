@@ -72,7 +72,8 @@ fn main() -> ExitCode {
 
 fn open() -> Result<Workit, Box<dyn Error>> {
     let home = env::var_os(HOME).map(PathBuf::from).ok_or(format!("set {HOME} to workit's folder"))?;
-    let workit = Workit::open(home, ACTIVE_LIMIT)?;
+    let shell = env::var("SHELL").unwrap_or_else(|_| "/bin/sh".into());
+    let workit = Workit::start(home, ACTIVE_LIMIT, vec![shell])?;
     for (folder, error) in workit.collect_garbage()? {
         eprintln!("{BIN}: could not remove {folder}: {error}");
     }

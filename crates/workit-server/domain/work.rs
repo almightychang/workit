@@ -34,7 +34,7 @@ text_id!(SandboxId);
 text_id!(SessionId);
 text_id!(Url);
 
-/// Where a request comes from; the server tells by the socket it arrives on.
+/// Where a request comes from, as the request itself says.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Actor {
     Outside,

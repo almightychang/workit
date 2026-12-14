@@ -1,15 +1,21 @@
 //! The workit server: the domain decides, the store keeps what it decided,
-//! and the disk holds the clones and worktrees it decided on.
+//! the disk holds the clones and worktrees it decided on, and the sandboxes
+//! run the programs it opened them for.
 
 pub mod disk;
 pub mod domain;
+pub mod sandbox;
 pub mod store;
+pub mod terminal;
 
 use std::path::PathBuf;
+use std::time::Duration;
 
 use disk::Disk;
-use domain::{Change, Refused, Server};
+use domain::{Change, Refused, SandboxId, Server};
+use sandbox::Sandboxes;
 use store::Store;
+use terminal::Terminal;
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
@@ -27,19 +33,30 @@ pub enum Error {
     Path(PathBuf),
     #[error("git {args} failed: {stderr}")]
     Git { args: String, stderr: String },
+    #[error("terminal: {0}")]
+    Pty(String),
+    #[error("terminal screen: {0}")]
+    Screen(#[from] libghostty_vt::error::Error),
 }
 
 pub struct Workit {
     limit: usize,
     store: Store,
     disk: Disk,
+    sandboxes: Sandboxes,
+    shell: Vec<String>,
 }
 
 impl Workit {
-    pub fn open(home: PathBuf, limit: usize) -> Result<Workit, Error> {
+    /// Starts the server. Sandboxes end with the server that ran them, so
+    /// whatever the last one left open is recorded as gone.
+    pub fn start(home: PathBuf, limit: usize, shell: Vec<String>) -> Result<Workit, Error> {
         std::fs::create_dir_all(&home)?;
         let disk = Disk::new(home)?;
-        Ok(Workit { limit, store: Store::open(disk.database().as_ref())?, disk })
+        let store = Store::open(disk.database().as_ref())?;
+        let mut workit = Workit { limit, store, disk, sandboxes: Sandboxes::default(), shell };
+        workit.request(|server| Ok(server.host_dies()))?;
+        Ok(workit)
     }
 
     pub fn load(&self) -> Result<Server, Error> {
@@ -53,16 +70,45 @@ impl Workit {
         Ok(self.disk.collect_garbage(&self.load()?))
     }
 
-    /// Handles one request. What it creates on disk is made before the
-    /// request commits, so a failure leaves the database as it was.
+    /// Handles one request. What it creates on disk, and the sandboxes it
+    /// opens, are made before the request commits, so a failure leaves the
+    /// database as it was and ends the programs it started.
     pub fn request(
         &mut self,
         handle: impl FnOnce(&mut Server) -> Result<Vec<Change>, Refused>,
     ) -> Result<Vec<Change>, Error> {
         let pending = self.store.request(self.limit, handle)?;
+        let mut started = Vec::new();
         for change in &pending.changes {
             self.disk.create(&pending.server, change)?;
+            if let Change::OpenSandbox(sandbox, id) = change {
+                let mounts = self.disk.mounts(&pending.server, *id)?;
+                started.push(self.sandboxes.start(sandbox, &mounts, &self.shell)?);
+            }
         }
-        pending.commit()
+        let changes = pending.commit()?;
+        let mut started = started.into_iter();
+        for change in &changes {
+            match change {
+                Change::OpenSandbox(..) => self.sandboxes.keep(started.next().expect("one start per opened sandbox")),
+                Change::CloseSandbox(sandbox) => self.sandboxes.end(sandbox),
+                _ => {}
+            }
+        }
+        Ok(changes)
+    }
+
+    pub fn terminal(&self, sandbox: &SandboxId) -> Option<&Terminal> {
+        self.sandboxes.terminal(sandbox)
+    }
+
+    /// Waits up to `timeout` for a sandbox's program to end, and closes the
+    /// sandbox if the server has not already.
+    pub fn close_exited(&mut self, timeout: Duration) -> Result<Option<SandboxId>, Error> {
+        let Ok(exit) = self.sandboxes.exited().recv_timeout(timeout) else { return Ok(None) };
+        if self.sandboxes.is_current(&exit) {
+            self.request(|server| server.close_sandbox(&exit.sandbox))?;
+        }
+        Ok(Some(exit.sandbox))
     }
 }

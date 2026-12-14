@@ -9,6 +9,8 @@ path = "lib.rs"
 
 [dependencies]
 jiff.workspace = true
+libghostty-vt.workspace = true
+portable-pty.workspace = true
 rand.workspace = true
 rusqlite.workspace = true
 serde.workspace = true

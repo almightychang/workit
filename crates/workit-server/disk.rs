@@ -8,6 +8,7 @@ use std::process::Command;
 
 use crate::Error;
 use crate::domain::{Change, Project, Refused, Server, WorkId};
+use crate::sandbox::Mounts;
 
 pub struct Disk {
     home: String,
@@ -29,6 +30,16 @@ impl Disk {
 
     pub fn workspace(&self, id: WorkId) -> String {
         format!("{}/workspaces/{id}", self.home)
+    }
+
+    /// What a sandbox of the Work may write.
+    pub fn mounts(&self, server: &Server, id: WorkId) -> Result<Mounts, Error> {
+        let home = std::env::home_dir().ok_or_else(|| Error::Path("~".into()))?;
+        Ok(Mounts {
+            workspace: self.workspace(id),
+            git: format!("{}/.git", self.clone_of(&project_of(server, id)?)),
+            home: home.into_os_string().into_string().map_err(|home| Error::Path(home.into()))?,
+        })
     }
 
     /// Makes what a change creates, before the change is committed.
