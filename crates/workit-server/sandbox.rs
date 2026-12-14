@@ -8,8 +8,30 @@ use std::sync::mpsc::{self, Receiver, Sender};
 use portable_pty::CommandBuilder;
 
 use crate::Error;
-use crate::domain::SandboxId;
+use crate::domain::{Change, SandboxId};
 use crate::terminal::Terminal;
+
+/// What sandboxes run: a person's shell, or the agent on a session.
+pub struct Programs {
+    pub shell: Vec<String>,
+    pub agent: Vec<String>,
+}
+
+impl Programs {
+    /// The program for a sandbox a request opened: the agent when the
+    /// request runs a session in it, starting the session the request
+    /// recorded or resuming one it did not; otherwise the shell.
+    pub fn for_sandbox(&self, changes: &[Change], sandbox: &SandboxId) -> Vec<String> {
+        let session = changes.iter().find_map(|change| match change {
+            Change::Run(session, runs_in) if runs_in == sandbox => Some(session),
+            _ => None,
+        });
+        let Some(session) = session else { return self.shell.clone() };
+        let recorded = changes.iter().any(|change| matches!(change, Change::RecordSession(new, _) if new == session));
+        let how = if recorded { "--session-id" } else { "--resume" };
+        [self.agent.as_slice(), &[how.into(), session.to_string()]].concat()
+    }
+}
 
 /// What a sandbox may write besides its workspace: the project's git
 /// history, which commits go to, and the agents' own settings and

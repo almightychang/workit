@@ -1,6 +1,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
+use rand::RngExt;
+
 use crate::domain::{Project, Refused, Ticket, WorkId, Works};
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -33,6 +35,23 @@ pub struct Url(String);
 text_id!(SandboxId);
 text_id!(SessionId);
 text_id!(Url);
+
+impl SandboxId {
+    #[allow(clippy::new_without_default)]
+    pub fn new() -> SandboxId {
+        const ALPHABET: &[u8] = b"abcdefghijklmnopqrstuvwxyz0123456789";
+        let mut rng = rand::rng();
+        SandboxId((0..8).map(|_| char::from(ALPHABET[rng.random_range(..ALPHABET.len())])).collect())
+    }
+}
+
+impl SessionId {
+    /// A new conversation's id, in the form `claude --session-id` takes.
+    #[allow(clippy::new_without_default)]
+    pub fn new() -> SessionId {
+        SessionId(uuid::Uuid::new_v4().to_string())
+    }
+}
 
 /// Where a request comes from, as the request itself says.
 #[derive(Debug, Clone, PartialEq, Eq)]

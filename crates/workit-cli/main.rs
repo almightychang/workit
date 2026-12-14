@@ -11,6 +11,7 @@ use clap::{Parser, Subcommand};
 use jiff::ZonedDateTime;
 use query::Term;
 use workit_server::Workit;
+use workit_server::sandbox::Programs;
 use workit_server::domain::{Actor, Project, Status, Ticket, WorkId};
 
 const BIN: &str = env!("CARGO_BIN_NAME");
@@ -73,7 +74,8 @@ fn main() -> ExitCode {
 fn open() -> Result<Workit, Box<dyn Error>> {
     let home = env::var_os(HOME).map(PathBuf::from).ok_or(format!("set {HOME} to workit's folder"))?;
     let shell = env::var("SHELL").unwrap_or_else(|_| "/bin/sh".into());
-    let workit = Workit::start(home, ACTIVE_LIMIT, vec![shell])?;
+    let programs = Programs { shell: vec![shell], agent: vec!["claude".into(), "--dangerously-skip-permissions".into()] };
+    let workit = Workit::start(home, ACTIVE_LIMIT, programs)?;
     for (folder, error) in workit.collect_garbage()? {
         eprintln!("{BIN}: could not remove {folder}: {error}");
     }

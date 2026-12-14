@@ -72,6 +72,11 @@ and the disk holds only the work that is active. The formal model is `spec/work.
   `--unshare-pid`, `--die-with-parent`, and point `CARGO_TARGET_DIR` into the workspace.
 - A sandbox runs on a terminal the server keeps: a person's sandbox runs their shell.
 - Codex runs with `--no-daemon` (its daemon escapes the sandbox) and its own sandbox off.
+- The server sets the table before an agent starts: the worktree exists, and Claude runs
+  with `--dangerously-skip-permissions`, since the sandbox is what keeps it in bounds.
+  workit never edits the agent's own files. Claude cannot save anything to
+  `~/.claude.json` from inside a sandbox, but it reads what is there: a worktree follows
+  its clone's trust, so a person trusts each project's clone once, outside a sandbox.
 
 ## Sessions and restore
 

@@ -1,11 +1,14 @@
-//! A remote to clone from, and a Work with a workspace on it.
+//! A remote to clone from, a server whose agent only says how it was run,
+//! and a Work with a workspace on it.
 
+use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::process::Command;
 
 use tempfile::TempDir;
 use workit_server::Workit;
 use workit_server::domain::{Ticket, WorkId};
+use workit_server::sandbox::Programs;
 
 pub fn git(cwd: &Path, args: &[&str]) -> String {
     let output = Command::new("git")
@@ -26,10 +29,19 @@ pub fn remote(dir: &TempDir) -> String {
     remote.to_str().unwrap().to_owned()
 }
 
+/// Starts the server in `dir`, or starts it again.
+pub fn start(dir: &TempDir) -> Workit {
+    let agent = dir.path().join("agent");
+    std::fs::write(&agent, "#!/bin/sh\necho \"agent $*\"\nexec sh\n").unwrap();
+    std::fs::set_permissions(&agent, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let programs = Programs { shell: vec!["sh".into()], agent: vec![agent.to_str().unwrap().into()] };
+    Workit::start(dir.path().join("home"), 2, programs).unwrap()
+}
+
 /// A server with one project and one Active Work in it.
 pub fn active_work(dir: &TempDir) -> (Workit, WorkId) {
     let url = remote(dir);
-    let mut workit = Workit::start(dir.path().join("home"), 2, vec!["sh".into()]).unwrap();
+    let mut workit = start(dir);
     workit.request(|server| server.add_project("owner/repo".parse().unwrap(), url.as_str().into())).unwrap();
     let id = WorkId::new();
     let ticket = Ticket::new(Some("owner/repo".parse().unwrap()), "title".into(), jiff::civil::date(2026, 12, 14));

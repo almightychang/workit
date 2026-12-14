@@ -4,7 +4,7 @@
 
 mod fixture;
 
-use fixture::{active_work, git};
+use fixture::{active_work, git, start};
 use workit_server::domain::{Actor, Status, WorkId};
 use workit_server::{Error, Workit};
 
@@ -37,7 +37,7 @@ fn released_work_keeps_its_branch_and_resumes_from_it() {
 #[test]
 fn a_failed_clone_adds_no_project() {
     let dir = tempfile::tempdir().unwrap();
-    let mut workit = Workit::start(dir.path().join("home"), 2, vec!["sh".into()]).unwrap();
+    let mut workit = start(&dir);
     let missing = dir.path().join("missing");
     let project = "owner/repo".parse().unwrap();
     let outcome = workit.request(|server| server.add_project(project, missing.to_str().unwrap().into()));

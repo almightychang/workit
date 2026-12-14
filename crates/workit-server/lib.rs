@@ -12,8 +12,8 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use disk::Disk;
-use domain::{Change, Refused, SandboxId, Server};
-use sandbox::Sandboxes;
+use domain::{Change, Refused, SandboxId, Server, SessionId};
+use sandbox::{Programs, Sandboxes};
 use store::Store;
 use terminal::Terminal;
 
@@ -44,18 +44,23 @@ pub struct Workit {
     store: Store,
     disk: Disk,
     sandboxes: Sandboxes,
-    shell: Vec<String>,
+    programs: Programs,
 }
 
 impl Workit {
     /// Starts the server. Sandboxes end with the server that ran them, so
-    /// whatever the last one left open is recorded as gone.
-    pub fn start(home: PathBuf, limit: usize, shell: Vec<String>) -> Result<Workit, Error> {
+    /// whatever the last one left open is recorded as gone, and the
+    /// sessions that were running resume.
+    pub fn start(home: PathBuf, limit: usize, programs: Programs) -> Result<Workit, Error> {
         std::fs::create_dir_all(&home)?;
         let disk = Disk::new(home)?;
         let store = Store::open(disk.database().as_ref())?;
-        let mut workit = Workit { limit, store, disk, sandboxes: Sandboxes::default(), shell };
+        let mut workit = Workit { limit, store, disk, sandboxes: Sandboxes::default(), programs };
         workit.request(|server| Ok(server.host_dies()))?;
+        let pending: Vec<SessionId> = workit.load()?.db().to_restore.iter().cloned().collect();
+        for session in pending {
+            workit.request(|server| server.restore(&session, SandboxId::new()))?;
+        }
         Ok(workit)
     }
 
@@ -83,7 +88,8 @@ impl Workit {
             self.disk.create(&pending.server, change)?;
             if let Change::OpenSandbox(sandbox, id) = change {
                 let mounts = self.disk.mounts(&pending.server, *id)?;
-                started.push(self.sandboxes.start(sandbox, &mounts, &self.shell)?);
+                let program = self.programs.for_sandbox(&pending.changes, sandbox);
+                started.push(self.sandboxes.start(sandbox, &mounts, &program)?);
             }
         }
         let changes = pending.commit()?;
