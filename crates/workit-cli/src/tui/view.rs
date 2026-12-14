@@ -93,9 +93,9 @@ fn lineages(app: &App, focus: &str) -> Vec<Text<'static>> {
             let title = if node.again { format!("{} ↑", node.line.title) } else { node.line.title.clone() };
             lines.push(Text::from(vec![
                 Span::styled(format!("  {}", node.branches), DIM),
+                progress(&node.line.status),
                 Span::styled(if here { "▶ " } else { "" }, bold(Color::Cyan)),
                 Span::styled(title, if here { bold(Color::Cyan) } else { Style::new() }),
-                Span::styled(format!("  {}", node.line.status), Color::Blue),
             ]));
         }
         lines.push(Text::raw(""));
@@ -208,11 +208,11 @@ fn inbox_row(line: &Line, width: u16, tick: usize) -> Text<'static> {
         Some((status, seconds)) => (format!("{} {}", word(status), ago(seconds)), WAITING),
         None => ("starting".to_owned(), DIM),
     };
-    let title_width = usize::from(width).saturating_sub(ICON + 16 + 13 + 16);
+    let title_width = usize::from(width).saturating_sub(2 * ICON + 16 + 16);
     Text::from(vec![
         icon(line, tick),
+        progress(&line.status),
         Span::styled(format!("{:<16}", clip(project(line), 15)), Color::Magenta),
-        Span::raw(format!("{:<13}", line.status)),
         Span::raw(format!("{:<title_width$}", clip(&line.title, title_width.saturating_sub(1)))),
         Span::styled(format!("{state:>15} "), color),
     ])
@@ -222,7 +222,7 @@ fn inbox_row(line: &Line, width: u16, tick: usize) -> Text<'static> {
 const RESOURCES: usize = 9 + 4 + 6 + 6 + 7 + 7;
 
 fn resources_row(line: &Line, width: u16, tick: usize) -> Text<'static> {
-    let title_width = usize::from(width).saturating_sub(ICON + 16 + RESOURCES);
+    let title_width = usize::from(width).saturating_sub(2 * ICON + 16 + RESOURCES);
     let agent = line.agent.as_ref();
     let workspace = line.workspace.as_ref();
     let columns = [
@@ -235,6 +235,7 @@ fn resources_row(line: &Line, width: u16, tick: usize) -> Text<'static> {
     ];
     Text::from(vec![
         icon(line, tick),
+        progress(&line.status),
         Span::styled(format!("{:<16}", clip(project(line), 15)), Color::Magenta),
         Span::raw(format!("{:<title_width$}", clip(&line.title, title_width.saturating_sub(1)))),
         Span::raw(resource_columns(columns)),
@@ -259,20 +260,19 @@ fn work_row(line: &Line, tick: usize) -> Text<'static> {
     Text::from(vec![icon(line, tick), Span::styled(format!("{} ", project(line)), Color::Magenta), Span::raw(line.title.clone())])
 }
 
-/// The Work's agent at a glance, moving while it works; a Work without one
-/// shows whether it is blocked.
+/// The Work's agent at a glance, moving while it works; a paused one sleeps,
+/// and a Work without one shows nothing.
 fn icon(line: &Line, tick: usize) -> Span<'static> {
     const SPINNER: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
     let (symbol, style) = match (&line.agent, agent_status(line)) {
-        (None, _) if line.workspace.is_some() && line.conversation => ("◌", Style::new().fg(DIM)),
-        (None, _) if line.blocked => ("⊘", Style::new().fg(BLOCKED)),
+        (None, _) if line.workspace.is_some() && line.conversation => ("z", Style::new().fg(DIM)),
         (None, _) => (" ", Style::new()),
         (Some(_), None) => ("·", Style::new().fg(DIM)),
         (Some(_), Some((status, _))) => match status {
             ProgramStatus::Working => (SPINNER[tick % SPINNER.len()], Style::new().fg(WORKING)),
             ProgramStatus::Blocked => ("?", Style::new().fg(BLOCKED).add_modifier(Modifier::BOLD)),
             ProgramStatus::Done => ("✓", Style::new().fg(WAITING)),
-            ProgramStatus::Idle => ("○", Style::new().fg(WAITING)),
+            ProgramStatus::Idle => ("❯", Style::new().fg(WAITING)),
             ProgramStatus::Error => ("✗", Style::new().fg(BLOCKED)),
         },
     };
@@ -338,6 +338,19 @@ fn paint(screen: &mut Screen, frame: &Frame, area: Rect) {
 
 fn project(line: &Line) -> &str {
     line.project.as_deref().unwrap_or("-")
+}
+
+/// How far the Work has come, as a clock face filling up.
+fn progress(status: &str) -> Span<'static> {
+    let (symbol, color) = match status {
+        "backlog" => ("◌", DIM),
+        "to-do" => ("○", Color::Blue),
+        "in-progress" => ("◔", Color::Blue),
+        "in-review" => ("◕", Color::Blue),
+        "done" => ("●", WORKING),
+        _ => ("⊘", DIM),
+    };
+    Span::styled(format!("{symbol:<ICON$}"), color)
 }
 
 fn word(status: ProgramStatus) -> &'static str {

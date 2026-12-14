@@ -163,8 +163,12 @@ and the disk holds only the work that is active. The formal model is `spec/work.
   or the mouse:
   - **Inbox** lists the Works whose agent waits for a person (any reported status
     but working), longest waiting first.
-  - **Works** shows to-do, in-progress and in-review, one line per Work, marking a
-    running agent and a blocked Work. Backlog and finished Works are left to the CLI.
+  - **Works** shows to-do, in-progress and in-review, one line per Work, marking each
+    running agent. Backlog and finished Works are left to the CLI.
+  - Each row starts with its agent's state, when it has one: a spinner while it
+    works, ? while it waits for an answer, ✓ when its turn is done, ❯ when idle, ✗ on
+    error, z when paused. Outside Works, the Work's status follows as a clock face
+    filling up: ◌ backlog, ○ to-do, ◔ in-progress, ◕ in-review, ● done, ⊘ closed.
   - **Agents** lists every Work holding a workspace with what it takes: its agent
     program and uptime, its sandboxes, and their CPU, memory and disk. The top line
     totals workspaces, sandboxes, memory and disk. The server reads CPU and memory
@@ -174,7 +178,7 @@ and the disk holds only the work that is active. The formal model is `spec/work.
     none runs. Attached, the sandbox's screen fills the TUI and every key goes to it
     but Ctrl-], which detaches.
   - d pauses the selected Work's agent, asking first while it works: it stops, ending
-    its sandbox, while the workspace and conversation stay, and the Work shows ◌.
+    its sandbox, while the workspace and conversation stay, and the Work shows z.
     Enter resumes it.
   - Tab shows the selected Work over most of the screen: first two trees, History
     along derives-from and Dependencies along blocked-by, each holding every Work that
