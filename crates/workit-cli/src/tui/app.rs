@@ -9,6 +9,8 @@ use workit_protocol::{Frame, Line, ProgramStatus};
 const DOUBLE_CLICK: Duration = Duration::from_millis(400);
 /// The statuses the Works view shows; the rest are agents' business, through the CLI.
 pub const COLUMNS: [&str; 5] = ["backlog", "to-do", "in-progress", "in-review", "done"];
+/// How many Works columns open at once; the rest fold.
+pub const OPEN: usize = 3;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Tab {
@@ -70,12 +72,15 @@ pub struct App {
     pub pausing: Option<String>,
     /// The selected Work's details, shown over the list.
     pub details: Option<Details>,
+    /// The first of the open Works columns, moved only when the selection
+    /// leaves them.
+    pub first_open: usize,
     last_click: Option<(String, Instant)>,
 }
 
 impl App {
     pub fn new() -> App {
-        App { lines: Vec::new(), tab: Tab::Inbox, selected: None, attached: None, screen: None, notice: None, pausing: None, details: None, last_click: None }
+        App { lines: Vec::new(), tab: Tab::Inbox, selected: None, attached: None, screen: None, notice: None, pausing: None, details: None, first_open: 0, last_click: None }
     }
 
     /// Works whose agent waits for a person, longest waiting first.
@@ -141,7 +146,7 @@ impl App {
             Input::Quit => return vec![Effect::Quit],
             Input::Click { work, at } => {
                 let twice = self.last_click.as_ref().is_some_and(|(last, then)| last == &work && at - *then < DOUBLE_CLICK);
-                self.selected = Some(work.clone());
+                self.select(Some(work.clone()));
                 self.last_click = if twice { None } else { Some((work, at)) };
                 if twice {
                     return self.open();
@@ -190,7 +195,7 @@ impl App {
                 columns.into_iter().nth(at).unwrap_or_default()
             }
         };
-        self.selected = step(&list, self.selected.as_deref(), by);
+        self.select(step(&list, self.selected.as_deref(), by));
     }
 
     fn step_column(&mut self, by: isize) {
@@ -205,7 +210,15 @@ impl App {
             at += by;
         }
         if let Some(column) = usize::try_from(at).ok().and_then(|at| columns.get(at)) {
-            self.selected = column.get(row.min(column.len() - 1)).map(|line| line.id.clone());
+            self.select(column.get(row.min(column.len() - 1)).map(|line| line.id.clone()));
+        }
+    }
+
+    /// Selects the Work, sliding the open Works columns just enough to show it.
+    fn select(&mut self, work: Option<String>) {
+        self.selected = work;
+        if let Some(at) = self.active_column() {
+            self.first_open = self.first_open.clamp((at + 1).saturating_sub(OPEN), at);
         }
     }
 
@@ -261,6 +274,19 @@ mod tests {
         let app = app();
         let ids: Vec<&str> = app.inbox().iter().map(|line| line.id.as_str()).collect();
         assert_eq!(ids, ["long", "short"]);
+    }
+
+    #[test]
+    fn the_open_works_columns_slide_only_when_the_selection_leaves_them() {
+        let mut app = app();
+        app.lines = COLUMNS.iter().map(|status| line(status, status, None)).collect();
+        app.update(Input::Tab(Tab::Works));
+        let mut open = Vec::new();
+        for input in [Input::Right, Input::Right, Input::Right, Input::Right, Input::Left, Input::Left, Input::Left] {
+            app.update(input);
+            open.push(app.first_open);
+        }
+        assert_eq!(open, [0, 0, 1, 2, 2, 2, 1]);
     }
 
     #[test]

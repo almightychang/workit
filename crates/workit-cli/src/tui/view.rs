@@ -8,7 +8,7 @@ use ratatui::text::{Line as Text, Span};
 use ratatui::widgets::{Block, BorderType, Clear, Padding, Paragraph, Wrap};
 use workit_protocol::{Frame, Line, ProgramStatus, Workspace};
 
-use super::app::{App, COLUMNS, Details, Tab, agent_status};
+use super::app::{App, COLUMNS, Details, OPEN, Tab, agent_status};
 use super::tree::{Earlier, lineage};
 
 const WAITING: Color = Color::Yellow;
@@ -19,8 +19,7 @@ const DIM: Color = Color::DarkGray;
 /// each included.
 const AGENT: usize = 2;
 const STATUS: usize = 2;
-/// How many Works columns show their Works; the rest fold to their icon and count.
-const WIDE: usize = 3;
+/// The width of a folded Works column, which shows its icon and count.
 const FOLDED: u16 = 5;
 
 /// Where the headings and the Works' rows go, and how each row reads.
@@ -166,8 +165,7 @@ fn layout<'a>(app: &'a App, body: Rect) -> Layout<'a> {
         }
         Tab::Works => {
             let active = app.active_column();
-            let first_wide = active.unwrap_or(0).saturating_sub(1).min(COLUMNS.len() - WIDE);
-            let wide = |at: usize| (first_wide..first_wide + WIDE).contains(&at);
+            let wide = |at: usize| (app.first_open..app.first_open + OPEN).contains(&at);
             let widths = (0..COLUMNS.len()).map(|at| if wide(at) { Constraint::Fill(1) } else { Constraint::Length(FOLDED) });
             let areas = Split::horizontal(widths).spacing(1).split(body);
             for (at, ((column, status), area)) in app.columns().into_iter().zip(COLUMNS).zip(areas.iter()).enumerate() {
