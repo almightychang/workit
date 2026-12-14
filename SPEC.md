@@ -151,7 +151,7 @@ and the disk holds only the work that is active. The formal model is `spec/work.
   machine or over SSH from several machines.
 - The TUI has three views, switched with 1, 2, 3 or Tab, each one list driven by keys
   or the mouse:
-  - **Attention** lists the Works whose agent waits for a person (any reported status
+  - **Inbox** lists the Works whose agent waits for a person (any reported status
     but working), longest waiting first.
   - **Board** shows to-do, in-progress and in-review, one line per Work, marking a
     running agent and a blocked Work. Backlog and finished Works are left to the CLI.

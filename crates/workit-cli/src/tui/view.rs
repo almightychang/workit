@@ -36,7 +36,7 @@ pub fn draw(screen: &mut Screen, app: &App, tick: usize) {
     for (area, line) in &layout.rows {
         let selected = app.selected.as_ref() == Some(&line.id);
         let text = match app.tab {
-            Tab::Attention => attention_row(line, area.width, tick),
+            Tab::Inbox => inbox_row(line, area.width, tick),
             Tab::Board => board_row(line, tick),
             Tab::Agents => resources_row(line, area.width, tick),
         };
@@ -46,7 +46,7 @@ pub fn draw(screen: &mut Screen, app: &App, tick: usize) {
         }
     }
     if layout.rows.is_empty() && app.tab != Tab::Board {
-        let empty = if app.tab == Tab::Attention { "Nothing needs you." } else { "No Work has a workspace." };
+        let empty = if app.tab == Tab::Inbox { "Nothing needs you." } else { "No Work has a workspace." };
         screen.render_widget(Text::styled(empty, DIM), body);
     }
     screen.render_widget(footer(app), foot);
@@ -75,7 +75,7 @@ pub fn screen_size(area: Rect) -> (u16, u16) {
 fn layout<'a>(app: &'a App, body: Rect) -> Layout<'a> {
     let mut layout = Layout { headings: Vec::new(), rows: Vec::new() };
     match app.tab {
-        Tab::Attention => layout.rows = rows(app.attention(), body),
+        Tab::Inbox => layout.rows = rows(app.inbox(), body),
         Tab::Agents => {
             let labels = resource_columns(["agent", "sbx", "up", "cpu", "mem", "disk"].map(String::from));
             let indent = usize::from(body.width).saturating_sub(RESOURCES);
@@ -123,8 +123,8 @@ fn header(app: &App) -> Text<'static> {
     );
     Text::from(vec![
         Span::styled("workit  ", Style::new().add_modifier(Modifier::BOLD)),
-        tab("1", "Attention", app.tab == Tab::Attention),
-        Span::styled(format!(" {}   ", app.attention().len()), Style::new().fg(WAITING)),
+        tab("1", "Inbox", app.tab == Tab::Inbox),
+        Span::styled(format!(" {}   ", app.inbox().len()), Style::new().fg(WAITING)),
         tab("2", "Board", app.tab == Tab::Board),
         Span::raw("   "),
         tab("3", "Agents", app.tab == Tab::Agents),
@@ -132,7 +132,7 @@ fn header(app: &App) -> Text<'static> {
     ])
 }
 
-fn attention_row(line: &Line, width: u16, tick: usize) -> Text<'static> {
+fn inbox_row(line: &Line, width: u16, tick: usize) -> Text<'static> {
     let (state, color) = match agent_status(line) {
         Some((ProgramStatus::Working, _)) => ("working".to_owned(), WORKING),
         Some((status, seconds)) => (format!("{} {}", word(status), ago(seconds)), WAITING),

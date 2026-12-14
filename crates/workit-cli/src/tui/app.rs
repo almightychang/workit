@@ -12,7 +12,7 @@ pub const BOARD: [&str; 3] = ["to-do", "in-progress", "in-review"];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Tab {
-    Attention,
+    Inbox,
     Board,
     Agents,
 }
@@ -54,11 +54,11 @@ pub struct App {
 
 impl App {
     pub fn new() -> App {
-        App { lines: Vec::new(), tab: Tab::Attention, selected: None, attached: None, screen: None, notice: None, last_click: None }
+        App { lines: Vec::new(), tab: Tab::Inbox, selected: None, attached: None, screen: None, notice: None, last_click: None }
     }
 
     /// Works whose agent waits for a person, longest waiting first.
-    pub fn attention(&self) -> Vec<&Line> {
+    pub fn inbox(&self) -> Vec<&Line> {
         let mut waiting: Vec<&Line> = self.lines.iter().filter(|line| is_waiting(line)).collect();
         waiting.sort_by_key(|line| agent_status(line).map(|(_, seconds)| u64::MAX - seconds));
         waiting
@@ -94,9 +94,9 @@ impl App {
             Input::Right => self.step_column(1),
             Input::Tab(tab) => self.show_tab(tab),
             Input::NextTab => self.show_tab(match self.tab {
-                Tab::Attention => Tab::Board,
+                Tab::Inbox => Tab::Board,
                 Tab::Board => Tab::Agents,
-                Tab::Agents => Tab::Attention,
+                Tab::Agents => Tab::Inbox,
             }),
             Input::Open => return self.open(),
             Input::Quit => return vec![Effect::Quit],
@@ -141,7 +141,7 @@ impl App {
 
     fn step_vertical(&mut self, by: isize) {
         let list: Vec<&Line> = match self.tab {
-            Tab::Attention => self.attention(),
+            Tab::Inbox => self.inbox(),
             Tab::Agents => self.all(),
             Tab::Board => {
                 let columns = self.columns();
@@ -215,9 +215,9 @@ mod tests {
     }
 
     #[test]
-    fn attention_holds_only_agents_waiting_for_a_person_longest_first() {
+    fn the_inbox_holds_only_agents_waiting_for_a_person_longest_first() {
         let app = app();
-        let ids: Vec<&str> = app.attention().iter().map(|line| line.id.as_str()).collect();
+        let ids: Vec<&str> = app.inbox().iter().map(|line| line.id.as_str()).collect();
         assert_eq!(ids, ["long", "short"]);
     }
 
