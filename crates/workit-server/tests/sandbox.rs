@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 use fixture::{active_work, start};
 use tempfile::TempDir;
 use workit_server::Workit;
-use workit_core::{Launch, SandboxId, SessionId, sandbox, session};
+use workit_core::{Launch, SandboxId, SessionId, workspace};
 
 const PATIENCE: Duration = Duration::from_secs(10);
 
@@ -40,7 +40,7 @@ fn a_sandbox_writes_only_to_its_workspace() {
     let dir = workdir();
     let (mut workit, id) = active_work(&dir);
     let sandbox = SandboxId::from("x1");
-    workit.request(|state| sandbox::open(state, sandbox.clone(), id)).unwrap();
+    workit.request(|state| workspace::open(state, sandbox.clone(), id.clone())).unwrap();
 
     let outside = dir.path().join("outside");
     let command = format!("touch inside {}; echo done-in-$WORKIT_SANDBOX\r", outside.display());
@@ -57,7 +57,7 @@ fn a_sandbox_closes_when_its_program_ends() {
     let dir = workdir();
     let (mut workit, id) = active_work(&dir);
     let sandbox = SandboxId::from("x1");
-    workit.request(|state| sandbox::open(state, sandbox.clone(), id)).unwrap();
+    workit.request(|state| workspace::open(state, sandbox.clone(), id.clone())).unwrap();
 
     workit.terminal(&sandbox).unwrap().input(b"exit\r".to_vec());
 
@@ -70,7 +70,7 @@ fn a_sandbox_closes_when_its_program_ends() {
 fn a_restarted_server_finds_its_sandboxes_gone() {
     let dir = workdir();
     let (mut workit, id) = active_work(&dir);
-    workit.request(|state| sandbox::open(state, "x1".into(), id)).unwrap();
+    workit.request(|state| workspace::open(state, "x1".into(), id.clone())).unwrap();
     drop(workit);
 
     let workit = start(&dir);
@@ -85,12 +85,12 @@ fn launching_starts_the_agent_on_a_new_session_and_resumes_it_later() {
     let dir = workdir();
     let (mut workit, id) = active_work(&dir);
     let session = SessionId::new();
-    workit.request(|state| session::launch(state, id, "x1".into(), Launch::Start(session.clone()))).unwrap();
+    workit.request(|state| workspace::launch(state, id.clone(), "x1".into(), Launch::Start(session.clone()))).unwrap();
     let started = wait_for_screen(&workit, &"x1".into(), &format!("agent --session-id {session}"));
     assert!(started.contains(&format!("agent --session-id {session}")), "{started}");
 
-    workit.request(|state| session::stop(state, &session)).unwrap();
-    workit.request(|state| session::launch(state, id, "x2".into(), Launch::Resume(session.clone()))).unwrap();
+    workit.request(|state| workspace::stop(state, session.clone())).unwrap();
+    workit.request(|state| workspace::launch(state, id.clone(), "x2".into(), Launch::Resume(session.clone()))).unwrap();
 
     let resumed = wait_for_screen(&workit, &"x2".into(), &format!("agent --resume {session}"));
     assert!(resumed.contains(&format!("agent --resume {session}")), "{resumed}");
@@ -101,7 +101,7 @@ fn a_restarted_server_resumes_the_sessions_that_were_running() {
     let dir = workdir();
     let (mut workit, id) = active_work(&dir);
     let session = SessionId::new();
-    workit.request(|state| session::launch(state, id, "x1".into(), Launch::Start(session.clone()))).unwrap();
+    workit.request(|state| workspace::launch(state, id.clone(), "x1".into(), Launch::Start(session.clone()))).unwrap();
     drop(workit);
 
     let workit = start(&dir);

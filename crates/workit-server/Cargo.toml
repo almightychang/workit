@@ -6,6 +6,7 @@ publish = false
 
 [dependencies]
 workit-core.workspace = true
+jiff.workspace = true
 libghostty-vt.workspace = true
 portable-pty.workspace = true
 rusqlite.workspace = true
@@ -13,7 +14,6 @@ thiserror.workspace = true
 
 [dev-dependencies]
 anyhow.workspace = true
-jiff.workspace = true
 quint-connect.workspace = true
 serde.workspace = true
 tempfile.workspace = true

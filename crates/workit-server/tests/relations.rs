@@ -1,12 +1,12 @@
-//! Replays traces of spec/relations.qnt against Works: every ticket the spec
-//! accepts, Works accepts, every one it refuses, Works refuses, and the
-//! tickets match after every step.
+//! Replays traces of spec/relations.qnt against the core's rules for Works:
+//! every Work the spec accepts, the core accepts, every one it refuses, the
+//! core refuses, and the Works match after every step.
 
 mod spec;
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use workit_core::{Relation, RelationKind, Ticket, Works};
+use workit_core::{Actor, Relation, RelationKind, Work, work};
 use quint_connect::*;
 use serde::Deserialize;
 use spec::{Id, SpecStatus, spec_id, spec_status, status, work_id};
@@ -24,34 +24,46 @@ struct SpecTicket {
     derived_from: BTreeSet<Id>,
 }
 
-fn spec_ticket(ticket: &Ticket) -> SpecTicket {
-    let targets = |kind| ticket.relations.iter().filter(|r| r.kind() == kind).map(|r| spec_id(r.target())).collect();
+fn spec_ticket(work: &Work) -> SpecTicket {
+    let targets = |kind| work.relations.iter().filter(|r| r.kind() == kind).map(|r| spec_id(r.target())).collect();
     SpecTicket {
-        status: spec_status(ticket.status),
+        status: spec_status(work.status),
         blocked_by: targets(RelationKind::BlockedBy),
         derived_from: targets(RelationKind::DerivedFrom),
     }
 }
 
-fn ticket(spec: SpecStatus, blockers: BTreeSet<Id>, origins: BTreeSet<Id>) -> Ticket {
-    let mut ticket = Ticket::new(None, "title".into(), jiff::civil::date(2026, 12, 13));
-    ticket.status = status(spec);
-    ticket.relations = blockers
+fn work(spec: SpecStatus, blockers: BTreeSet<Id>, origins: BTreeSet<Id>) -> Work {
+    let relations = blockers
         .iter()
         .map(|b| Relation::BlockedBy(work_id(b)))
         .chain(origins.iter().map(|o| Relation::DerivedFrom(work_id(o))))
         .collect();
-    ticket
+    Work { status: status(spec), project: None, relations }
 }
 
 #[derive(Default)]
 struct WorksDriver {
-    works: Works,
+    state: workit_core::State,
+}
+
+impl WorksDriver {
+    /// Runs the action on a copy and keeps it only if the action succeeds,
+    /// as the server does.
+    fn request(
+        &mut self,
+        action: impl FnOnce(&mut workit_core::State) -> std::result::Result<(), workit_core::Refused>,
+    ) -> std::result::Result<(), workit_core::Refused> {
+        let mut next = self.state.clone();
+        action(&mut next)?;
+        self.state = next;
+        Ok(())
+    }
 }
 
 impl State<WorksDriver> for SpecState {
     fn from_driver(driver: &WorksDriver) -> Result<SpecState> {
-        let works = driver.works.tickets().iter().map(|(&id, t)| (spec_id(id), spec_ticket(t)));
+        let works = driver.state.works.iter().map(|(id, w)| (spec_id(id), spec_ticket(w)));
         Ok(SpecState { works: works.collect() })
     }
 }
@@ -63,14 +75,17 @@ impl Driver for WorksDriver {
         switch!(step {
             init => *self = WorksDriver::default(),
             create(i) => {
-                self.works.create(work_id(&i), ticket(SpecStatus::Backlog, BTreeSet::new(), BTreeSet::new()))?
+                let work = self::work(SpecStatus::Backlog, BTreeSet::new(), BTreeSet::new());
+                self.request(|state| work::create(state, work_id(&i), work))?
             },
             apply(i, status, blockers, origins) => {
-                self.works.apply(work_id(&i), ticket(status, blockers, origins))?
+                let work = self::work(status, blockers, origins);
+                self.request(|state| work::apply(state, &Actor::Outside, work_id(&i), work))?
             },
             applyRefused(i, status, blockers, origins) => {
-                let refused = self.works.apply(work_id(&i), ticket(status, blockers, origins));
-                anyhow::ensure!(refused.is_err(), "the spec refuses this ticket but Works took it");
+                let work = self::work(status, blockers, origins);
+                let refused = self.request(|state| work::apply(state, &Actor::Outside, work_id(&i), work));
+                anyhow::ensure!(refused.is_err(), "the spec refuses this Work but the core took it");
             },
         })
     }

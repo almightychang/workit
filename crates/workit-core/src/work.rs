@@ -1,6 +1,80 @@
-//! A Work's ticket: creating it and replacing it whole.
+//! A Work's facts the rules decide on: its status, its project and how it
+//! relates to other Works. Its title and body are for people, and the
+//! server keeps them.
 
-use crate::{Refused, SandboxId, State, Ticket, WorkId, project, refused, workspace};
+use std::collections::{BTreeMap, BTreeSet};
+
+use serde::{Deserialize, Serialize};
+
+use crate::{ProjectId, Refused, SandboxId, State, WorkId, project, refused, workspace};
+
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Work {
+    pub status: Status,
+    pub project: Option<ProjectId>,
+    pub relations: BTreeSet<Relation>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Default, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Status {
+    #[default]
+    Backlog,
+    ToDo,
+    InProgress,
+    InReview,
+    Done,
+    Closed,
+}
+
+impl Status {
+    pub const ALL: [Status; 6] =
+        [Status::Backlog, Status::ToDo, Status::InProgress, Status::InReview, Status::Done, Status::Closed];
+
+    pub fn is_finished(self) -> bool {
+        matches!(self, Status::Done | Status::Closed)
+    }
+}
+
+serde_plain::derive_display_from_serialize!(Status);
+serde_plain::derive_fromstr_from_deserialize!(Status);
+
+/// Relations are information: they are only kept well formed, and nothing
+/// else depends on them.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Relation {
+    BlockedBy(WorkId),
+    DerivedFrom(WorkId),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum RelationKind {
+    BlockedBy,
+    DerivedFrom,
+}
+
+serde_plain::derive_display_from_serialize!(RelationKind);
+
+impl RelationKind {
+    pub const ALL: [RelationKind; 2] = [RelationKind::BlockedBy, RelationKind::DerivedFrom];
+}
+
+impl Relation {
+    pub fn kind(&self) -> RelationKind {
+        match self {
+            Relation::BlockedBy(_) => RelationKind::BlockedBy,
+            Relation::DerivedFrom(_) => RelationKind::DerivedFrom,
+        }
+    }
+
+    pub fn target(&self) -> &WorkId {
+        match self {
+            Relation::BlockedBy(target) | Relation::DerivedFrom(target) => target,
+        }
+    }
+}
 
 /// Where a request comes from, as the request itself says.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -9,28 +83,78 @@ pub enum Actor {
     Inside(SandboxId),
 }
 
-pub fn create(state: &mut State, id: WorkId, ticket: Ticket) -> Result<(), Refused> {
-    project::check_known(state, ticket.project)?;
-    state.works.create(id, ticket)
+pub fn create(state: &mut State, id: WorkId, work: Work) -> Result<(), Refused> {
+    if state.works.contains_key(&id) {
+        return Err(refused!("Work {id} already exists"));
+    }
+    project::check_known(state, work.project.as_ref())?;
+    put(state, id, work)
 }
 
-/// While a session runs, only the Work's own sandboxes may change its
-/// ticket, and while it has a workspace it stays in its project.
+/// Takes the Work's facts in place of the current ones. While a session
+/// runs, only the Work's own sandboxes may change them; while it has a
+/// workspace it stays in its project; a finished Work only reopens.
 /// Finishing it releases the Work if nothing holds it.
-pub fn apply(state: &mut State, actor: &Actor, id: WorkId, ticket: Ticket) -> Result<(), Refused> {
-    let moves = state.works.ticket(id)?.project != ticket.project;
-    if !state.is_idle(id) && !is_inside(state, actor, id) {
+pub fn apply(state: &mut State, actor: &Actor, id: WorkId, work: Work) -> Result<(), Refused> {
+    let current = state.work(&id)?;
+    let moves = current.project != work.project;
+    if current.status.is_finished() && work.status.is_finished() {
+        return Err(refused!("{id} is finished; reopen it first"));
+    }
+    if !state.is_idle(&id) && !is_inside(state, actor, &id) {
         return Err(refused!("a session is running in {id}; change it from one of its sandboxes"));
     }
-    project::check_known(state, ticket.project)?;
+    project::check_known(state, work.project.as_ref())?;
     if moves && state.workspaces.contains(&id) {
         return Err(refused!("{id} has a workspace; it stays in its project until released"));
     }
-    state.works.apply(id, ticket)?;
-    workspace::settle(state, id);
+    put(state, id.clone(), work)?;
+    workspace::settle(state, &id);
     Ok(())
 }
 
-fn is_inside(state: &State, actor: &Actor, id: WorkId) -> bool {
-    matches!(actor, Actor::Inside(sandbox) if state.sandboxes.get(sandbox) == Some(&id))
+fn is_inside(state: &State, actor: &Actor, id: &WorkId) -> bool {
+    matches!(actor, Actor::Inside(sandbox) if state.sandboxes.get(sandbox) == Some(id))
+}
+
+/// Takes the Work as long as every relation leads to a Work and none leads
+/// back to where it started.
+fn put(state: &mut State, id: WorkId, work: Work) -> Result<(), Refused> {
+    state.works.insert(id, work);
+    let works = &state.works;
+    let mut problems = Vec::new();
+    for kind in RelationKind::ALL {
+        for from in works.keys() {
+            for target in targets(works, from, kind).filter(|target| !works.contains_key(*target)) {
+                problems.push(format!("{from}: {kind} {target}, which is not a Work"));
+            }
+            if leads_back(works, kind, from) {
+                problems.push(format!("{from}: {kind} leads back to itself"));
+            }
+        }
+    }
+    if problems.is_empty() { Ok(()) } else { Err(refused!("{}", problems.join("; "))) }
+}
+
+fn targets<'a>(
+    works: &'a BTreeMap<WorkId, Work>,
+    id: &WorkId,
+    kind: RelationKind,
+) -> impl Iterator<Item = &'a WorkId> {
+    let relations = works.get(id).into_iter().flat_map(|work| &work.relations);
+    relations.filter(move |relation| relation.kind() == kind).map(Relation::target)
+}
+
+fn leads_back(works: &BTreeMap<WorkId, Work>, kind: RelationKind, start: &WorkId) -> bool {
+    let mut seen = BTreeSet::new();
+    let mut pending: Vec<&WorkId> = targets(works, start, kind).collect();
+    while let Some(id) = pending.pop() {
+        if id == start {
+            return true;
+        }
+        if seen.insert(id) {
+            pending.extend(targets(works, id, kind));
+        }
+    }
+    false
 }

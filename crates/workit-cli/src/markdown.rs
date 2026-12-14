@@ -4,8 +4,9 @@
 
 use std::collections::BTreeSet;
 
-use workit_core::{State, ProjectName, Relation, Status, Ticket};
 use jiff::civil::Date;
+use workit_core::{ProjectName, Relation, State, Status, Work};
+use workit_server::store::Text;
 use serde::{Deserialize, Serialize};
 
 const FENCE: &str = "---\n";
@@ -21,19 +22,19 @@ struct Frontmatter {
     relations: BTreeSet<Relation>,
 }
 
-pub fn render(ticket: &Ticket, state: &State) -> String {
+pub fn render(work: &Work, text: &Text, state: &State) -> String {
     let frontmatter = Frontmatter {
-        status: ticket.status,
-        project: ticket.project.map(|id| state.projects[&id].name.clone()),
-        created: ticket.created,
-        relations: ticket.relations.clone(),
+        status: work.status,
+        project: work.project.as_ref().map(|id| state.projects[id].name.clone()),
+        created: text.created,
+        relations: work.relations.clone(),
     };
     let options = serde_saphyr::ser_options! { yaml_12: true, no_lang_directive: true };
     let yaml = serde_saphyr::to_string_with_options(&frontmatter, options).expect("frontmatter is plain data");
-    format!("{FENCE}{yaml}{FENCE}\n{TITLE}{}\n\n{}", ticket.title, ticket.body)
+    format!("{FENCE}{yaml}{FENCE}\n{TITLE}{}\n\n{}", text.title, text.body)
 }
 
-pub fn parse(text: &str, state: &State) -> Result<Ticket, String> {
+pub fn parse(text: &str, state: &State) -> Result<(Work, Text), String> {
     let (yaml, rest) = text
         .strip_prefix(FENCE)
         .and_then(|after| after.split_once(&format!("\n{FENCE}")))
@@ -48,32 +49,29 @@ pub fn parse(text: &str, state: &State) -> Result<Ticket, String> {
         .project
         .map(|name| state.project_named(&name).ok_or(format!("no project named {name}")))
         .transpose()?;
-    Ok(Ticket {
-        project,
-        title: title.to_owned(),
-        status: frontmatter.status,
-        created: frontmatter.created,
-        relations: frontmatter.relations,
-        body: body.strip_prefix('\n').unwrap_or(body).to_owned(),
-    })
+    let work = Work { status: frontmatter.status, project, relations: frontmatter.relations };
+    let body = body.strip_prefix('\n').unwrap_or(body);
+    Ok((work, Text { title: title.to_owned(), created: frontmatter.created, body: body.to_owned() }))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use workit_core::{Project, ProjectId, WorkId};
+    use workit_core::{Project, WorkId};
 
     fn state() -> State {
         let flashinfer = Project { name: "flashinfer-ai/flashinfer".parse().unwrap(), url: "url".into() };
         State { projects: [("f1a5h0".parse().unwrap(), flashinfer)].into(), ..State::default() }
     }
 
-    fn sample() -> Ticket {
-        let project: Option<ProjectId> = Some("f1a5h0".parse().unwrap());
-        let mut ticket = Ticket::new(project, "fix: \"quoted\" title".into(), jiff::civil::date(2026, 12, 1));
-        ticket.status = Status::InProgress;
-        ticket.body = "# Notes\n\nfirst line\n".into();
-        ticket
+    fn sample() -> (Work, Text) {
+        let work = Work { status: Status::InProgress, project: Some("f1a5h0".into()), ..Work::default() };
+        let title = "fix: \"quoted\" title".into();
+        (work, Text { title, created: jiff::civil::date(2026, 12, 1), body: "# Notes\n\nfirst line\n".into() })
+    }
+
+    fn render(ticket: &(Work, Text), state: &State) -> String {
+        super::render(&ticket.0, &ticket.1, state)
     }
 
     #[test]
@@ -90,7 +88,7 @@ mod tests {
         let mut ticket = sample();
         let blocker: WorkId = "m0jk70".parse().unwrap();
         let origin: WorkId = "k3x9p2".parse().unwrap();
-        ticket.relations = BTreeSet::from([Relation::DerivedFrom(origin), Relation::BlockedBy(blocker)]);
+        ticket.0.relations = BTreeSet::from([Relation::DerivedFrom(origin), Relation::BlockedBy(blocker)]);
         let text = render(&ticket, &state());
         assert_eq!(
             text,
@@ -104,7 +102,7 @@ mod tests {
     #[test]
     fn ticket_without_a_project_omits_the_field() {
         let mut ticket = sample();
-        ticket.project = None;
+        ticket.0.project = None;
         let text = render(&ticket, &state());
         assert!(!text.contains("project:"));
         assert_eq!(parse(&text, &state()).unwrap(), ticket);

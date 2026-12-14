@@ -8,10 +8,7 @@ mod spec;
 use std::collections::{BTreeMap, BTreeSet};
 
 use tempfile::TempDir;
-use workit_core::{
-    Actor, Launch, Project, ProjectId, Refused, SandboxId, SessionId, State, Ticket, project, sandbox, session,
-    work, workspace,
-};
+use workit_core::{Actor, Launch, Project, ProjectId, Refused, SandboxId, SessionId, State, Work, project, work, workspace};
 use workit_server::Error;
 use workit_server::store::Store;
 use quint_connect::*;
@@ -66,7 +63,7 @@ enum SpecLaunch {
 /// A spec project's name is its identity, so it maps to an id; the id
 /// repeats the name, which is one letter of the id alphabet.
 fn project(name: &Id) -> ProjectId {
-    name.repeat(6).parse().expect("spec project names are one id letter")
+    name.repeat(6).as_str().into()
 }
 
 fn spec_project_name(project: &ProjectId) -> Id {
@@ -84,8 +81,8 @@ fn spec_place(project: &Option<ProjectId>) -> SpecProject {
     project.as_ref().map_or(SpecProject::NoProject, |project| SpecProject::In(spec_project_name(project)))
 }
 
-fn new_ticket(spec: SpecProject) -> Ticket {
-    Ticket::new(place(spec), "title".into(), jiff::civil::date(2026, 12, 13))
+fn new_work(spec: SpecProject) -> Work {
+    Work { project: place(spec), ..Work::default() }
 }
 
 fn sandbox(x: &Id) -> SandboxId {
@@ -134,12 +131,12 @@ impl WorkDriver {
     }
 
     fn request(&mut self, decide: impl FnOnce(&mut State) -> std::result::Result<(), Refused>) -> Result {
-        self.store.request(decide)?.commit()?;
+        self.store.request(None, decide)?.commit()?;
         Ok(())
     }
 
     fn refused(&mut self, decide: impl FnOnce(&mut State) -> std::result::Result<(), Refused>) -> Result {
-        let outcome = self.store.request(decide).map(|_| ());
+        let outcome = self.store.request(None, decide).map(|_| ());
         anyhow::ensure!(
             matches!(outcome, Err(Error::Refused(_))),
             "the spec refuses this request but the server answered {outcome:?}",
@@ -147,34 +144,33 @@ impl WorkDriver {
         Ok(())
     }
 
-    fn ticket_with(&self, w: &Id, spec: SpecStatus) -> Result<Ticket> {
-        let mut ticket = self.state()?.works.ticket(work_id(w))?.clone();
-        ticket.status = status(spec);
-        Ok(ticket)
+    fn work_with(&self, w: &Id, spec: SpecStatus) -> Result<Work> {
+        let mut work = self.state()?.work(&work_id(w))?.clone();
+        work.status = status(spec);
+        Ok(work)
     }
 
-    fn ticket_in(&self, w: &Id, spec: SpecProject) -> Result<Ticket> {
-        let mut ticket = self.state()?.works.ticket(work_id(w))?.clone();
-        ticket.project = place(spec);
-        Ok(ticket)
+    fn work_in(&self, w: &Id, spec: SpecProject) -> Result<Work> {
+        let mut work = self.state()?.work(&work_id(w))?.clone();
+        work.project = place(spec);
+        Ok(work)
     }
 }
 
 impl quint_connect::State<WorkDriver> for SpecState {
     fn from_driver(driver: &WorkDriver) -> Result<SpecState> {
         let state = driver.state()?;
-        let tickets = state.works.tickets();
         Ok(SpecState {
             db: Db {
                 projects: state.projects.keys().map(spec_project_name).collect(),
-                project_of: tickets.iter().map(|(&id, t)| (spec_id(id), spec_place(&t.project))).collect(),
-                works: tickets.iter().map(|(&id, t)| (spec_id(id), spec_status(t.status))).collect(),
-                sessions: state.sessions.iter().map(|(s, session)| (s.to_string(), spec_id(session.work))).collect(),
+                project_of: state.works.iter().map(|(id, w)| (spec_id(id), spec_place(&w.project))).collect(),
+                works: state.works.iter().map(|(id, w)| (spec_id(id), spec_status(w.status))).collect(),
+                sessions: state.sessions.iter().map(|(s, session)| (s.to_string(), spec_id(&session.work))).collect(),
                 to_restore: names(state.sessions.iter().filter(|(_, s)| s.awaiting_restore).map(|(s, _)| s)),
             },
             host: Host {
-                workspaces: state.workspaces.iter().map(|&id| spec_id(id)).collect(),
-                sandboxes: state.sandboxes.iter().map(|(x, &id)| (x.to_string(), spec_id(id))).collect(),
+                workspaces: state.workspaces.iter().map(spec_id).collect(),
+                sandboxes: state.sandboxes.iter().map(|(x, id)| (x.to_string(), spec_id(id))).collect(),
                 running: state.running.iter().map(|(s, x)| (s.to_string(), x.to_string())).collect(),
             },
         })
@@ -193,28 +189,28 @@ impl Driver for WorkDriver {
                 self.request(|state| project::add(state, id, repo))?
             },
             createWork(w, project) => {
-                let (id, ticket) = (work_id(&w), new_ticket(project));
-                self.request(|state| work::create(state, id, ticket))?
+                let (id, work) = (work_id(&w), new_work(project));
+                self.request(|state| work::create(state, id, work))?
             },
             createWorkRefused(w, project) => {
-                let (id, ticket) = (work_id(&w), new_ticket(project));
-                self.refused(|state| work::create(state, id, ticket))?
+                let (id, work) = (work_id(&w), new_work(project));
+                self.refused(|state| work::create(state, id, work))?
             },
             moveTo(actor, w, project) => {
-                let (actor, id, ticket) = (self::actor(actor), work_id(&w), self.ticket_in(&w, project)?);
-                self.request(|state| work::apply(state, &actor, id, ticket))?
+                let (actor, id, work) = (self::actor(actor), work_id(&w), self.work_in(&w, project)?);
+                self.request(|state| work::apply(state, &actor, id, work))?
             },
             moveRefused(actor, w, project) => {
-                let (actor, id, ticket) = (self::actor(actor), work_id(&w), self.ticket_in(&w, project)?);
-                self.refused(|state| work::apply(state, &actor, id, ticket))?
+                let (actor, id, work) = (self::actor(actor), work_id(&w), self.work_in(&w, project)?);
+                self.refused(|state| work::apply(state, &actor, id, work))?
             },
             apply(actor, w, status) => {
-                let (actor, id, ticket) = (self::actor(actor), work_id(&w), self.ticket_with(&w, status)?);
-                self.request(|state| work::apply(state, &actor, id, ticket))?
+                let (actor, id, work) = (self::actor(actor), work_id(&w), self.work_with(&w, status)?);
+                self.request(|state| work::apply(state, &actor, id, work))?
             },
             applyRefused(actor, w, status) => {
-                let (actor, id, ticket) = (self::actor(actor), work_id(&w), self.ticket_with(&w, status)?);
-                self.refused(|state| work::apply(state, &actor, id, ticket))?
+                let (actor, id, work) = (self::actor(actor), work_id(&w), self.work_with(&w, status)?);
+                self.refused(|state| work::apply(state, &actor, id, work))?
             },
             createWorkspace(w) => {
                 let id = work_id(&w);
@@ -230,29 +226,29 @@ impl Driver for WorkDriver {
             },
             openSandbox(x, w) => {
                 let (sandbox, id) = (sandbox(&x), work_id(&w));
-                self.request(|state| sandbox::open(state, sandbox, id))?
+                self.request(|state| workspace::open(state, sandbox, id))?
             },
             closeSandbox(x) => {
                 let sandbox = sandbox(&x);
-                self.request(|state| sandbox::close(state, &sandbox))?
+                self.request(|state| workspace::close(state, sandbox))?
             },
             stop(s) => {
                 let session = session(&s);
-                self.request(|state| session::stop(state, &session))?
+                self.request(|state| workspace::stop(state, session))?
             },
             launch(w, x, choice) => {
                 let (id, sandbox, launch) = (work_id(&w), sandbox(&x), self::launch(choice));
-                self.request(|state| session::launch(state, id, sandbox, launch))?
+                self.request(|state| workspace::launch(state, id, sandbox, launch))?
             },
             launchRefused(w, x, choice) => {
                 let (id, sandbox, launch) = (work_id(&w), sandbox(&x), self::launch(choice));
-                self.refused(|state| session::launch(state, id, sandbox, launch))?
+                self.refused(|state| workspace::launch(state, id, sandbox, launch))?
             },
             restore(s, x) => {
                 let (pending, sandbox) = (session(&s), sandbox(&x));
-                self.request(|state| session::restore(state, &pending, sandbox))?
+                self.request(|state| workspace::restore(state, pending, sandbox))?
             },
-            hostDies => self.request(session::host_dies)?,
+            hostDies => self.request(workspace::host_dies)?,
         })
     }
 }

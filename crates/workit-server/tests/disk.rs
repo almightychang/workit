@@ -8,10 +8,10 @@ use fixture::{active_work, git, start};
 use workit_core::{Actor, Project, ProjectId, Status, WorkId, project, work, workspace};
 use workit_server::{Error, Workit};
 
-fn finish(workit: &mut Workit, id: WorkId, status: Status) {
-    let mut ticket = workit.load().unwrap().works.ticket(id).unwrap().clone();
-    ticket.status = status;
-    workit.request(|state| work::apply(state, &Actor::Outside, id, ticket)).unwrap();
+fn finish(workit: &mut Workit, id: &WorkId, status: Status) {
+    let mut work = workit.load().unwrap().works[id].clone();
+    work.status = status;
+    workit.request(|state| work::apply(state, &Actor::Outside, id.clone(), work)).unwrap();
 }
 
 #[test]
@@ -24,13 +24,13 @@ fn released_work_keeps_its_branch_and_resumes_from_it() {
     git(&workspace, &["commit", "--quiet", "--allow-empty", "-m", "work"]);
     assert!(workit.collect_garbage().unwrap().is_empty());
     assert!(workspace.exists());
-    finish(&mut workit, id, Status::Done);
+    finish(&mut workit, &id, Status::Done);
     assert!(workit.load().unwrap().workspaces.is_empty());
     assert!(workit.collect_garbage().unwrap().is_empty());
     assert!(!workspace.exists());
 
-    finish(&mut workit, id, Status::InProgress);
-    workit.request(|state| workspace::create(state, id)).unwrap();
+    finish(&mut workit, &id, Status::InProgress);
+    workit.request(|state| workspace::create(state, id.clone())).unwrap();
     assert_eq!(git(&workspace, &["log", "-1", "--format=%s"]), "work");
 }
 

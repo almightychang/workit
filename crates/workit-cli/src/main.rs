@@ -12,7 +12,8 @@ use jiff::ZonedDateTime;
 use query::Term;
 use workit_server::Workit;
 use workit_server::sandbox::Programs;
-use workit_core::{Actor, Project, ProjectId, ProjectName, Status, Ticket, WorkId, project, work};
+use workit_server::store::Text;
+use workit_core::{Actor, Project, ProjectId, ProjectName, Status, Work, WorkId, project, work};
 
 const BIN: &str = env!("CARGO_BIN_NAME");
 const TUTORIAL: &str = include_str!("tutorial.md");
@@ -97,35 +98,33 @@ fn run(command: Command) -> Result<(), Box<dyn Error>> {
                 None => None,
             };
             let id = WorkId::new();
-            let ticket = Ticket::new(project, title, ZonedDateTime::now().date());
-            workit.request(|state| work::create(state, id, ticket))?;
+            let text = Text { title, created: ZonedDateTime::now().date(), body: String::new() };
+            workit.request_with_text(&id, &text, |state| work::create(state, id.clone(), Work { project, ..Work::default() }))?;
             println!("{id}");
         }
         Command::List { query } => {
-            let state = open()?.load()?;
-            let project_of = |ticket: &Ticket| ticket.project.map(|id| &state.projects[&id].name);
-            let mut matching: Vec<(&WorkId, &Ticket)> = state
-                .works
-                .tickets()
-                .iter()
-                .filter(|(_, ticket)| query.iter().all(|term| term.matches(ticket, &state)))
-                .collect();
-            matching.sort_by_key(|(_, ticket)| (project_of(ticket), ticket.status, ticket.created));
-            for (id, ticket) in matching {
-                let project = project_of(ticket).map_or("-".to_owned(), ToString::to_string);
-                println!("{id}\t{project}\t{}\t{}", ticket.status, ticket.title);
+            let workit = open()?;
+            let (state, titles) = (workit.load()?, workit.titles()?);
+            let project_of = |work: &Work| work.project.as_ref().map(|id| &state.projects[id].name);
+            let mut matching: Vec<(&WorkId, &Work)> =
+                state.works.iter().filter(|(_, work)| query.iter().all(|term| term.matches(work, &state))).collect();
+            matching.sort_by_key(|(id, work)| (project_of(work), work.status, titles[*id].1));
+            for (id, work) in matching {
+                let project = project_of(work).map_or("-".to_owned(), ToString::to_string);
+                println!("{id}\t{project}\t{}\t{}", work.status, titles[id].0);
             }
         }
         Command::Show { id } => {
-            let state = open()?.load()?;
-            print!("{}", markdown::render(state.works.ticket(id)?, &state));
+            let workit = open()?;
+            let state = workit.load()?;
+            print!("{}", markdown::render(state.work(&id)?, &workit.text(&id)?, &state));
         }
         Command::Apply { id } => {
             let mut text = String::new();
             io::stdin().read_to_string(&mut text)?;
             let mut workit = open()?;
-            let ticket = markdown::parse(&text, &workit.load()?)?;
-            workit.request(|state| work::apply(state, &Actor::Outside, id, ticket))?;
+            let (work, text) = markdown::parse(&text, &workit.load()?)?;
+            workit.request_with_text(&id, &text, |state| work::apply(state, &Actor::Outside, id.clone(), work))?;
         }
         Command::Tutorial => print!("{TUTORIAL}"),
     }

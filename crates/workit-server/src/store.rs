@@ -1,15 +1,24 @@
 //! Keeps the state in SQLite. Tables follow the core's state, constraints
 //! hold what spec/work.qnt and spec/relations.qnt require of it, and a
-//! request writes only the rows its action changed.
+//! request writes only the rows its action changed. Works' texts sit beside
+//! the state: the core never reads them, so a request reads none and writes
+//! only the one it is given.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::path::Path;
 
 use crate::Error;
-use workit_core::{
-    Project, Refused, Relation, RelationKind, Session, SessionId, State, Status, Ticket, Url, WorkId, Works,
-};
-use rusqlite::{Connection, Row, Transaction, TransactionBehavior, params};
+use jiff::civil::Date;
+use rusqlite::{Connection, OptionalExtension, Row, Transaction, TransactionBehavior, params};
+use workit_core::{Project, Refused, Relation, RelationKind, Session, SessionId, State, Status, Url, Work, WorkId};
+
+/// What people write in a Work.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Text {
+    pub title: String,
+    pub created: Date,
+    pub body: String,
+}
 
 pub struct Store {
     connection: Connection,
@@ -27,11 +36,30 @@ impl Store {
         read(&self.connection)
     }
 
-    /// Runs an action on the state and writes what it changed. Others wait
-    /// until the request commits; a refused request, or one dropped before it
-    /// commits, writes nothing.
+    pub fn text(&self, id: &WorkId) -> Result<Text, Error> {
+        let found = self
+            .connection
+            .query_row("SELECT title, created, body FROM texts WHERE work = ?1", [id.to_string()], |row| {
+                Ok((row.get(0)?, row.get::<_, String>(1)?, row.get(2)?))
+            })
+            .optional()?;
+        let (title, created, body) = found.ok_or(Refused(format!("no Work {id}")))?;
+        Ok(Text { title, created: created.parse().map_err(|_| Error::Unreadable(created))?, body })
+    }
+
+    /// Every Work's title and the day it was created.
+    pub fn titles(&self) -> Result<BTreeMap<WorkId, (String, Date)>, Error> {
+        rows(&self.connection, "SELECT work, title, created FROM texts", |row| {
+            Ok((parsed(row, 0)?, (row.get(1)?, parsed(row, 2)?)))
+        })
+    }
+
+    /// Runs an action on the state and writes what it changed, and the
+    /// Work's text if it is given. Others wait until the request commits; a
+    /// refused request, or one dropped before it commits, writes nothing.
     pub fn request(
         &mut self,
+        text: Option<(&WorkId, &Text)>,
         action: impl FnOnce(&mut State) -> Result<(), Refused>,
     ) -> Result<Pending<'_>, Error> {
         let transaction = self.connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -39,6 +67,14 @@ impl Store {
         let mut after = before.clone();
         action(&mut after)?;
         write(&transaction, &before, &after)?;
+        if let Some((id, text)) = text {
+            transaction.execute(
+                "INSERT INTO texts (work, title, created, body) VALUES (?1, ?2, ?3, ?4)
+                 ON CONFLICT (work) DO UPDATE SET title = excluded.title, created = excluded.created,
+                     body = excluded.body",
+                params![id.to_string(), text.title, text.created.to_string(), text.body],
+            )?;
+        }
         Ok(Pending { transaction, before, after })
     }
 }
@@ -79,8 +115,12 @@ fn schema() -> String {
         CREATE TABLE IF NOT EXISTS works (
             id      TEXT PRIMARY KEY,
             project TEXT REFERENCES projects,  -- projectsAreKnown
+            status  TEXT NOT NULL CHECK (status IN ({statuses}))
+        ) STRICT;
+
+        CREATE TABLE IF NOT EXISTS texts (
+            work    TEXT PRIMARY KEY REFERENCES works,
             title   TEXT NOT NULL,
-            status  TEXT NOT NULL CHECK (status IN ({statuses})),
             created TEXT NOT NULL,
             body    TEXT NOT NULL
         ) STRICT;
@@ -123,20 +163,21 @@ fn schema() -> String {
 // ---- reading ----
 
 fn read(connection: &Connection) -> Result<State, Error> {
-    let mut tickets: BTreeMap<WorkId, Ticket> =
-        rows(connection, "SELECT id, project, title, status, created, body FROM works", |row| {
-            Ok((parsed(row, 0)?, ticket(row)?))
-        })?;
+    let mut works: BTreeMap<WorkId, Work> = rows(connection, "SELECT id, project, status FROM works", |row| {
+        let project: Option<String> = row.get(1)?;
+        let work = Work { status: parsed(row, 2)?, project: project.map(|id| id.as_str().into()), ..Work::default() };
+        Ok((parsed(row, 0)?, work))
+    })?;
     let relations: Vec<(WorkId, Relation)> =
         rows(connection, "SELECT work, kind, target FROM relations", |row| Ok((parsed(row, 0)?, relation(row)?)))?;
-    for (work, relation) in relations {
-        tickets.get_mut(&work).ok_or_else(|| Error::Unreadable(work.to_string()))?.relations.insert(relation);
+    for (id, relation) in relations {
+        works.get_mut(&id).ok_or_else(|| Error::Unreadable(id.to_string()))?.relations.insert(relation);
     }
     Ok(State {
         projects: rows(connection, "SELECT id, name, url FROM projects", |row| {
             Ok((parsed(row, 0)?, Project { name: parsed(row, 1)?, url: text::<Url>(row, 2)? }))
         })?,
-        works: Works::new(tickets),
+        works,
         sessions: rows(connection, "SELECT id, work, awaiting_restore FROM sessions", |row| {
             Ok((text::<SessionId>(row, 0)?, Session { work: parsed(row, 1)?, awaiting_restore: row.get(2)? }))
         })?,
@@ -167,18 +208,6 @@ fn parsed<T: std::str::FromStr>(row: &Row, column: usize) -> Result<T, Error> {
 
 fn text<T: for<'a> From<&'a str>>(row: &Row, column: usize) -> Result<T, Error> {
     Ok(T::from(row.get::<_, String>(column)?.as_str()))
-}
-
-fn ticket(row: &Row) -> Result<Ticket, Error> {
-    let project: Option<String> = row.get(1)?;
-    Ok(Ticket {
-        project: project.map(|id| id.parse().map_err(|_| Error::Unreadable(id))).transpose()?,
-        title: row.get(2)?,
-        status: parsed(row, 3)?,
-        created: parsed(row, 4)?,
-        relations: BTreeSet::new(),
-        body: row.get(5)?,
-    })
 }
 
 fn relation(row: &Row) -> Result<Relation, Error> {
@@ -220,18 +249,22 @@ fn write(transaction: &Transaction, before: &State, after: &State) -> Result<(),
             &[&id.to_string(), &project.name.to_string(), &project.url.to_string()],
         )?;
     }
-    let works: Vec<_> = changed(before.works.tickets(), after.works.tickets()).collect();
-    for &(&id, ticket) in &works {
+    let works: Vec<_> = changed(&before.works, &after.works).collect();
+    for (id, work) in &works {
         transaction.execute(
-            "INSERT INTO works (id, project, title, status, created, body) VALUES (?1, ?2, ?3, ?4, ?5, ?6)
-             ON CONFLICT (id) DO UPDATE SET project = excluded.project, title = excluded.title,
-                 status = excluded.status, created = excluded.created, body = excluded.body",
-            ticket_params(id, ticket),
+            "INSERT INTO works (id, project, status) VALUES (?1, ?2, ?3)
+             ON CONFLICT (id) DO UPDATE SET project = excluded.project, status = excluded.status",
+            params![id.to_string(), work.project.as_ref().map(ToString::to_string), work.status.to_string()],
         )?;
     }
-    for &(&id, ticket) in &works {
+    for (id, work) in &works {
         transaction.execute("DELETE FROM relations WHERE work = ?1", [id.to_string()])?;
-        insert_relations(transaction, id, ticket)?;
+        for relation in &work.relations {
+            transaction.execute(
+                "INSERT INTO relations (work, kind, target) VALUES (?1, ?2, ?3)",
+                params![id.to_string(), relation.kind().to_string(), relation.target().to_string()],
+            )?;
+        }
     }
     for (id, session) in changed(&before.sessions, &after.sessions) {
         transaction.execute(
@@ -250,27 +283,6 @@ fn write(transaction: &Transaction, before: &State, after: &State) -> Result<(),
         execute(
             "INSERT INTO running (session, sandbox, work) SELECT ?1, id, work FROM sandboxes WHERE id = ?2",
             &[&session.to_string(), &sandbox.to_string()],
-        )?;
-    }
-    Ok(())
-}
-
-fn ticket_params(id: WorkId, ticket: &Ticket) -> [Option<String>; 6] {
-    [
-        Some(id.to_string()),
-        ticket.project.as_ref().map(ToString::to_string),
-        Some(ticket.title.clone()),
-        Some(ticket.status.to_string()),
-        Some(ticket.created.to_string()),
-        Some(ticket.body.clone()),
-    ]
-}
-
-fn insert_relations(transaction: &Transaction, id: WorkId, ticket: &Ticket) -> Result<(), Error> {
-    for relation in &ticket.relations {
-        transaction.execute(
-            "INSERT INTO relations (work, kind, target) VALUES (?1, ?2, ?3)",
-            params![id.to_string(), relation.kind().to_string(), relation.target().to_string()],
         )?;
     }
     Ok(())

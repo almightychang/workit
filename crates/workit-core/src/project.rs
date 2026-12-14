@@ -58,19 +58,9 @@ pub fn add(state: &mut State, id: ProjectId, project: Project) -> Result<(), Ref
     Ok(())
 }
 
-pub fn rename(state: &mut State, id: ProjectId, name: ProjectName) -> Result<(), Refused> {
-    let taken = state.project_named(&name).is_some_and(|other| other != id);
-    let project = state.projects.get_mut(&id).ok_or(refused!("no project {id}"))?;
-    if taken {
-        return Err(refused!("another project is named {name}"));
-    }
-    project.name = name;
-    Ok(())
-}
-
-pub(crate) fn check_known(state: &State, project: Option<ProjectId>) -> Result<(), Refused> {
+pub(crate) fn check_known(state: &State, project: Option<&ProjectId>) -> Result<(), Refused> {
     match project {
-        Some(id) if !state.projects.contains_key(&id) => Err(refused!("no project {id}")),
+        Some(id) if !state.projects.contains_key(id) => Err(refused!("no project {id}")),
         _ => Ok(()),
     }
 }
@@ -79,24 +69,11 @@ pub(crate) fn check_known(state: &State, project: Option<ProjectId>) -> Result<(
 mod tests {
     use super::*;
 
-    fn named(name: &str) -> ProjectName {
-        name.parse().unwrap()
-    }
-
     #[test]
-    fn project_names_stay_unique_and_renaming_keeps_the_id() {
-        let (first, second) = (ProjectId::new(), ProjectId::new());
-        let project = |name: &str| Project { name: named(name), url: "url".into() };
+    fn a_name_belongs_to_one_project() {
+        let project = || Project { name: "repo".parse().unwrap(), url: "url".into() };
         let mut state = State::default();
-        add(&mut state, first, project("a")).unwrap();
-
-        assert!(add(&mut state, second, project("a")).is_err());
-        add(&mut state, second, project("b")).unwrap();
-        assert!(rename(&mut state, second, named("a")).is_err());
-        rename(&mut state, first, named("a")).unwrap();
-        rename(&mut state, first, named("c")).unwrap();
-
-        assert_eq!(state.project_named(&named("c")), Some(first));
-        assert_eq!(state.project_named(&named("a")), None);
+        add(&mut state, ProjectId::new(), project()).unwrap();
+        assert!(add(&mut state, ProjectId::new(), project()).is_err());
     }
 }

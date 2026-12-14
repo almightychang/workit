@@ -34,9 +34,9 @@ pub fn spec_status(status: Status) -> SpecStatus {
 }
 
 pub fn work_id(id: &Id) -> WorkId {
-    id.repeat(6).parse().expect("spec Work ids are single id characters")
+    id.repeat(6).as_str().into()
 }
 
-pub fn spec_id(id: WorkId) -> Id {
+pub fn spec_id(id: &WorkId) -> Id {
     id.to_string()[..1].to_owned()
 }

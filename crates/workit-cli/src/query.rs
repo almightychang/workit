@@ -1,6 +1,6 @@
 use std::str::FromStr;
 
-use workit_core::{State, InvalidProjectName, ProjectName, Status, Ticket};
+use workit_core::{InvalidProjectName, ProjectName, State, Status, Work};
 
 const NO_PROJECT: &str = "_";
 
@@ -11,10 +11,10 @@ pub enum Term {
 }
 
 impl Term {
-    pub fn matches(&self, ticket: &Ticket, state: &State) -> bool {
+    pub fn matches(&self, work: &Work, state: &State) -> bool {
         match self {
-            Term::Status(statuses) => statuses.contains(&ticket.status),
-            Term::Project(names) => names.contains(&ticket.project.map(|id| state.projects[&id].name.clone())),
+            Term::Status(statuses) => statuses.contains(&work.status),
+            Term::Project(names) => names.contains(&work.project.as_ref().map(|id| state.projects[id].name.clone())),
         }
     }
 }

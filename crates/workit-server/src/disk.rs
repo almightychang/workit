@@ -24,16 +24,16 @@ impl Disk {
         format!("{}/workit.db", self.home)
     }
 
-    pub fn clone_of(&self, project: ProjectId) -> String {
+    pub fn clone_of(&self, project: &ProjectId) -> String {
         format!("{}/projects/{project}", self.home)
     }
 
-    pub fn workspace(&self, id: WorkId) -> String {
+    pub fn workspace(&self, id: &WorkId) -> String {
         format!("{}/workspaces/{id}", self.home)
     }
 
     /// What a sandbox of the Work may write.
-    pub fn mounts(&self, project: ProjectId, id: WorkId) -> Result<Mounts, Error> {
+    pub fn mounts(&self, project: &ProjectId, id: &WorkId) -> Result<Mounts, Error> {
         let home = std::env::home_dir().ok_or_else(|| Error::Path("~".into()))?;
         Ok(Mounts {
             workspace: self.workspace(id),
@@ -42,7 +42,7 @@ impl Disk {
         })
     }
 
-    pub fn clone_project(&self, project: ProjectId, url: &Url) -> Result<(), Error> {
+    pub fn clone_project(&self, project: &ProjectId, url: &Url) -> Result<(), Error> {
         git(&self.home, &["clone", "--quiet", &url.to_string(), &self.clone_of(project)])
     }
 
@@ -59,7 +59,7 @@ impl Disk {
                 left.push((format!("{workspaces}/{name}"), error.into()));
             }
         }
-        for &project in state.projects.keys() {
+        for project in state.projects.keys() {
             if let Err(error) = git(&self.clone_of(project), &["worktree", "prune"]) {
                 left.push((self.clone_of(project), error));
             }
@@ -69,7 +69,7 @@ impl Disk {
 
     /// Starts a new Work from the remote's default branch, and a released
     /// one from where its branch left off.
-    pub fn add_worktree(&self, project: ProjectId, id: WorkId) -> Result<(), Error> {
+    pub fn add_worktree(&self, project: &ProjectId, id: &WorkId) -> Result<(), Error> {
         let (clone, workspace, branch) = (self.clone_of(project), self.workspace(id), format!("workit/{id}"));
         git(&clone, &["fetch", "--quiet", "origin"])?;
         if git(&clone, &["rev-parse", "--verify", "--quiet", &format!("refs/heads/{branch}")]).is_ok() {

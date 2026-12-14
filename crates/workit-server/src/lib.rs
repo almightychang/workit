@@ -11,9 +11,9 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use disk::Disk;
-use workit_core::{Refused, SandboxId, SessionId, State, session};
+use workit_core::{Refused, SandboxId, SessionId, State, WorkId, workspace};
 use sandbox::{Programs, Sandboxes};
-use store::{Store, changed};
+use store::{Store, Text, changed};
 use terminal::Terminal;
 
 #[derive(Debug, thiserror::Error)]
@@ -54,17 +54,25 @@ impl Workit {
         let disk = Disk::new(home)?;
         let store = Store::open(disk.database().as_ref())?;
         let mut workit = Workit { store, disk, sandboxes: Sandboxes::default(), programs };
-        workit.request(session::host_dies)?;
+        workit.request(workspace::host_dies)?;
         let state = workit.load()?;
         let waiting = state.sessions.iter().filter(|(_, session)| session.awaiting_restore);
         for id in waiting.map(|(id, _)| id).cloned().collect::<Vec<SessionId>>() {
-            workit.request(|state| session::restore(state, &id, SandboxId::new()))?;
+            workit.request(|state| workspace::restore(state, id, SandboxId::new()))?;
         }
         Ok(workit)
     }
 
     pub fn load(&self) -> Result<State, Error> {
         self.store.load()
+    }
+
+    pub fn text(&self, id: &WorkId) -> Result<Text, Error> {
+        self.store.text(id)
+    }
+
+    pub fn titles(&self) -> Result<std::collections::BTreeMap<WorkId, (String, jiff::civil::Date)>, Error> {
+        self.store.titles()
     }
 
     /// Removes what the disk holds for Works that are not Active, and
@@ -79,17 +87,36 @@ impl Workit {
     /// and ends the programs it started; the sandboxes it closes end once it
     /// has committed.
     pub fn request(&mut self, action: impl FnOnce(&mut State) -> Result<(), Refused>) -> Result<(), Error> {
-        let pending = self.store.request(action)?;
+        self.handle(None, action)
+    }
+
+    /// Handles a request that also writes a Work's text, kept only if the
+    /// request commits.
+    pub fn request_with_text(
+        &mut self,
+        id: &WorkId,
+        text: &Text,
+        action: impl FnOnce(&mut State) -> Result<(), Refused>,
+    ) -> Result<(), Error> {
+        self.handle(Some((id, text)), action)
+    }
+
+    fn handle(
+        &mut self,
+        text: Option<(&WorkId, &Text)>,
+        action: impl FnOnce(&mut State) -> Result<(), Refused>,
+    ) -> Result<(), Error> {
+        let pending = self.store.request(text, action)?;
         let (before, after) = (&pending.before, &pending.after);
-        for (&id, project) in after.projects.iter().filter(|(id, _)| !before.projects.contains_key(id)) {
+        for (id, project) in after.projects.iter().filter(|(id, _)| !before.projects.contains_key(id)) {
             self.disk.clone_project(id, &project.url)?;
         }
-        for &work in after.workspaces.difference(&before.workspaces) {
-            self.disk.add_worktree(after.project_of(work)?, work)?;
+        for work in after.workspaces.difference(&before.workspaces) {
+            self.disk.add_worktree(&after.project_of(work)?, work)?;
         }
         let mut started = Vec::new();
-        for (sandbox, &work) in changed(&before.sandboxes, &after.sandboxes) {
-            let mounts = self.disk.mounts(after.project_of(work)?, work)?;
+        for (sandbox, work) in changed(&before.sandboxes, &after.sandboxes) {
+            let mounts = self.disk.mounts(&after.project_of(work)?, work)?;
             started.push(self.sandboxes.start(sandbox, &mounts, &self.programs.for_sandbox(before, after, sandbox))?);
         }
         let closed: Vec<SandboxId> = changed(&after.sandboxes, &before.sandboxes).map(|(sandbox, _)| sandbox.clone()).collect();
@@ -108,7 +135,7 @@ impl Workit {
     pub fn close_exited(&mut self, timeout: Duration) -> Result<Option<SandboxId>, Error> {
         let Ok(exit) = self.sandboxes.exited().recv_timeout(timeout) else { return Ok(None) };
         if self.sandboxes.is_current(&exit) {
-            self.request(|state| workit_core::sandbox::close(state, &exit.sandbox))?;
+            self.request(|state| workspace::close(state, exit.sandbox.clone()))?;
         }
         Ok(Some(exit.sandbox))
     }

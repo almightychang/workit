@@ -112,13 +112,19 @@ and the disk holds only the work that is active. The formal model is `spec/work.
 - `workit-core` is the functional core: the state and the rules for changing it. It does
   no IO; its dependencies leave it no database, process or terminal, and ast-grep keeps
   it off `std`'s IO.
+  - The state holds only the facts rules decide on: a Work's status, project and
+    relations, and the workspaces, sandboxes and sessions. A Work's title, created date
+    and body are for people; no rule reads them, so they stay out of the core.
   - An action is a function in the module of what it changes (`project`, `work`,
-    `workspace`, `sandbox`, `session`): it changes a `&mut State` or refuses with a
-    message for a person.
+    `workspace`, which also holds sandboxes and sessions): it changes a `&mut State` or
+    refuses with a message for a person, and a refused state is thrown away.
 - `workit-server` is the shell around it. A request reads the state in an immediate
   transaction, runs the action on a copy, and writes only the rows that differ. The disk
   and the sandboxes follow the same difference: a new project is cloned, a new workspace
   gets a worktree, a new sandbox starts, before the commit; a closed sandbox ends after
   it. A refusal or a failure throws the copy away, rolls back and ends what it started.
+  - Works' texts sit in their own table beside the state. A request reads none of them;
+    `new` and `apply` write the one they carry in the same transaction, and `show` and
+    `list` read texts directly, since they decide nothing.
 - `workit-cli` is a client, split from the server at the process boundary. Rules between
   crates are checked by cargo-deny.
