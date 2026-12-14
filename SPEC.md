@@ -61,7 +61,8 @@ and the disk holds only the work that is active. The formal model is `spec/work.
     server sends the sandbox list and screen frames.
 - Tickets live in the server's SQLite database and change only through `edit`, which
   sets the fields it is given and keeps the rest. A field is set whole, relations of a
-  kind included; there is no adding or removing, and the later edit wins.
+  kind included, and `""` empties a project or a list; there is no adding or removing,
+  and the later edit wins.
 - Every `new` and `edit` adds a version of the Work, its facts and text whole, kept
   forever, so an overwritten change can still be read. `history` lists the versions and
   `show --at N` prints one; restoring is editing the fields back.

@@ -65,8 +65,9 @@ enum Command {
         id: WorkId,
         #[arg(long)]
         status: Option<Status>,
+        /// The project's name; "" for none
         #[arg(long)]
-        project: Option<ProjectName>,
+        project: Option<String>,
         #[arg(long)]
         title: Option<String>,
         /// The Works this one waits for, comma-separated; "" for none
@@ -235,7 +236,10 @@ fn execute(command: Command, workit: &mut Workit, run: &workit_protocol::Command
                 work.status = status;
             }
             if let Some(name) = project {
-                work.project = Some(state.project_named(&name).ok_or(format!("no project named {name}"))?);
+                work.project = match name.as_str() {
+                    "" => None,
+                    _ => Some(state.project_named(&name.parse()?).ok_or(format!("no project named {name}"))?),
+                };
             }
             if let Some(title) = title {
                 check_one_line(&title)?;
