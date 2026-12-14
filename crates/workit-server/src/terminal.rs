@@ -4,11 +4,13 @@
 //! dropped.
 
 use std::cell::RefCell;
+use std::collections::VecDeque;
 use std::fmt::Display;
 use std::io::{Read, Write};
 use std::rc::Rc;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread;
+use std::time::{Duration, Instant};
 
 use libghostty_vt::render::{CellIterator, RenderState, RowIterator};
 use libghostty_vt::screen::CellWide;
@@ -21,6 +23,10 @@ use crate::Error;
 const COLS: u16 = 80;
 const ROWS: u16 = 24;
 const SCROLLBACK: usize = 10_000;
+/// A working agent redraws its spinner several times a second; one that
+/// waits for a person writes nothing, but for a rare status line.
+const WORKING_WINDOW: Duration = Duration::from_secs(2);
+const WORKING_OUTPUTS: usize = 2;
 
 pub struct Terminal {
     inbox: Sender<Message>,
@@ -55,6 +61,7 @@ enum Message {
     Input(Vec<u8>),
     Resize { cols: u16, rows: u16 },
     Frame(Sender<Result<Frame, Error>>),
+    IsWorking(Sender<bool>),
 }
 
 impl Terminal {
@@ -101,6 +108,14 @@ impl Terminal {
         self.inbox.send(Message::Frame(reply)).map_err(|_| stopped())?;
         frame.recv().map_err(|_| stopped())?
     }
+
+    /// Whether the program keeps writing: an agent that stopped waits for a
+    /// person, whether its turn ended or it asked a question.
+    pub fn is_working(&self) -> Result<bool, Error> {
+        let (reply, working) = mpsc::channel();
+        self.inbox.send(Message::IsWorking(reply)).map_err(|_| stopped())?;
+        working.recv().map_err(|_| stopped())
+    }
 }
 
 impl Drop for Terminal {
@@ -137,9 +152,16 @@ fn own(
             return;
         }
     };
+    let mut outputs = VecDeque::new();
     for message in messages {
+        while outputs.front().is_some_and(|at: &Instant| at.elapsed() > WORKING_WINDOW) {
+            outputs.pop_front();
+        }
         match message {
-            Message::Output(bytes) => screen.vt_write(&bytes),
+            Message::Output(bytes) => {
+                outputs.push_back(Instant::now());
+                screen.vt_write(&bytes);
+            }
             Message::Input(bytes) => {
                 let _ = writer.borrow_mut().write_all(&bytes);
             }
@@ -150,6 +172,9 @@ fn own(
             }
             Message::Frame(reply) => {
                 let _ = reply.send(painter.frame(&screen));
+            }
+            Message::IsWorking(reply) => {
+                let _ = reply.send(outputs.len() >= WORKING_OUTPUTS);
             }
         }
     }

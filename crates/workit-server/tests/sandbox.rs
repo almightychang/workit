@@ -53,6 +53,24 @@ fn a_sandbox_writes_only_to_its_workspace() {
 }
 
 #[test]
+fn a_program_works_while_it_keeps_writing_and_waits_once_it_stops() {
+    let dir = workdir();
+    let (mut workit, id) = active_work(&dir);
+    let sandbox = SandboxId::from("x1");
+    workit.request(|state| workspace::open(state, sandbox.clone(), id.clone())).unwrap();
+    let terminal = workit.terminal(&sandbox).unwrap();
+
+    terminal.input(b"for i in 1 2 3 4 5 6 7 8 9 10 11 12; do echo tick; sleep 0.25; done; echo finished-$((40 + 2))\r".to_vec());
+    std::thread::sleep(Duration::from_secs(1));
+    assert!(terminal.is_working().unwrap());
+
+    let text = wait_for_screen(&workit, &sandbox, "finished-42");
+    assert!(text.contains("finished-42"), "{text}");
+    std::thread::sleep(Duration::from_secs(3));
+    assert!(!terminal.is_working().unwrap());
+}
+
+#[test]
 fn a_sandbox_closes_when_its_program_ends() {
     let dir = workdir();
     let (mut workit, id) = active_work(&dir);
