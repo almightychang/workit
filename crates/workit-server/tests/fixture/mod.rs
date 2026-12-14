@@ -9,6 +9,7 @@ use std::time::Duration;
 use tempfile::TempDir;
 use workit_server::Workit;
 use workit_core::{Project, ProjectId, Work, WorkId, project, work, workspace};
+use workit_server::claude::Claude;
 use workit_server::sandbox::Programs;
 
 pub fn git(cwd: &Path, args: &[&str]) -> String {
@@ -32,18 +33,27 @@ pub fn remote(dir: &TempDir) -> String {
 
 /// Starts the server in `dir`, or starts it again.
 pub fn start(dir: &TempDir) -> Workit {
+    start_with(dir, None)
+}
+
+/// Starts the server, its agent standing in for Claude Code with this home.
+pub fn start_with(dir: &TempDir, claude: Option<Claude>) -> Workit {
     let agent = dir.path().join("agent");
     std::fs::write(&agent, "#!/bin/sh\necho \"agent $*\"\nexec sh\n").unwrap();
     std::fs::set_permissions(&agent, std::fs::Permissions::from_mode(0o755)).unwrap();
-    let programs = Programs { shell: vec!["sh".into()], agent: vec![agent.to_str().unwrap().into()] };
+    let programs = Programs { shell: vec!["sh".into()], agent: vec![agent.to_str().unwrap().into()], claude };
     Workit::start(dir.path().join("home"), programs).unwrap()
 }
 
 /// A server with one project and one Active Work in it, the shell that
 /// made its workspace already ended.
 pub fn active_work(dir: &TempDir) -> (Workit, WorkId) {
+    active_work_with(dir, None)
+}
+
+pub fn active_work_with(dir: &TempDir, claude: Option<Claude>) -> (Workit, WorkId) {
     let url = remote(dir);
-    let mut workit = start(dir);
+    let mut workit = start_with(dir, claude);
     let project = ProjectId::new();
     let repo = Project { name: "repo".parse().unwrap(), url: url.as_str().into() };
     workit.request(|state| project::add(state, project.clone(), repo)).unwrap();

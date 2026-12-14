@@ -14,6 +14,7 @@ use jiff::ZonedDateTime;
 use query::Term;
 use workit_protocol::Output;
 use workit_server::Workit;
+use workit_server::claude::Claude;
 use workit_server::sandbox::Programs;
 use workit_server::store::Text;
 use workit_core::{
@@ -146,7 +147,8 @@ fn home() -> Result<PathBuf, Box<dyn Error>> {
 /// Runs the server, which carries out every client's commands.
 fn serve(home: PathBuf) -> Result<(), Box<dyn Error>> {
     let shell = env::var("SHELL").unwrap_or_else(|_| "/bin/sh".into());
-    let programs = Programs { shell: vec![shell], agent: vec!["claude".into(), "--dangerously-skip-permissions".into()] };
+    let claude = env::home_dir().map(|home| Claude { home });
+    let programs = Programs { shell: vec![shell], agent: vec!["claude".into(), "--dangerously-skip-permissions".into()], claude };
     Ok(workit_server::serve(home, programs, answer)?)
 }
 

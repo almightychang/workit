@@ -128,9 +128,14 @@ and the disk holds only the work that is active. The formal model is `spec/work.
 - Codex runs with `--no-daemon` (its daemon escapes the sandbox) and its own sandbox off.
 - The server sets the table before an agent starts: the worktree exists, and Claude runs
   with `--dangerously-skip-permissions`, since the sandbox is what keeps it in bounds.
-  workit never edits the agent's own files. Claude cannot save anything to
-  `~/.claude.json` from inside a sandbox, but it reads what is there: a worktree follows
-  its clone's trust, so a person trusts each project's clone once, outside a sandbox.
+  Claude cannot save anything to `~/.claude.json` from inside a sandbox: it writes a
+  new file beside it and renames it over, and the home is read-only there (seen with
+  strace on cc 2.1.346). So a trust answered in a sandbox is lost and asked again on
+  every launch. Instead the server records the project's clone as trusted in
+  `~/.claude.json` before a sandbox starts, taking Claude's own lock
+  (`~/.claude.json.lock`) and replacing the file the same way; a worktree follows its
+  clone's trust. This is the one place workit writes Claude's files, and it depends on
+  their layout. A failure to record it is logged and the launch goes on.
 
 ## Sessions and restart
 
@@ -138,9 +143,12 @@ and the disk holds only the work that is active. The formal model is `spec/work.
   person can also reach it from the phone or claude.ai.
 - Agent transcripts are not owned by workit. Resume by session id works from any
   directory, even after the workspace is deleted and recreated (checked with cc 2.1.346
-  and codex 0.162.1); only directory-filtered pickers need the same path. workit does
-  not check whether a transcript is still there: a resume that fails ends its sandbox,
-  and a person launches again.
+  and codex 0.162.1); only directory-filtered pickers need the same path. Claude saves
+  no transcript until a message is sent, and resuming one it never saved exits at once.
+  So a launch resumes only when the transcript is there
+  (`~/.claude/projects/<workspace path, non-alphanumerics as ->/<session>.jsonl`), and
+  otherwise starts the same session id afresh; an agent stopped before anyone spoke to
+  it loses nothing.
 - Terminals do not survive a server restart or a reboot. Sessions that were running come
   back on restart: every agent that was running runs again in a new sandbox, resuming
   its session by id, and every shell is gone.

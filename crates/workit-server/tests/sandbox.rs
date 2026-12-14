@@ -6,10 +6,11 @@ mod fixture;
 
 use std::time::{Duration, Instant};
 
-use fixture::{active_work, start};
+use fixture::{active_work, active_work_with, start};
 use tempfile::TempDir;
 use workit_protocol::Line;
 use workit_server::Workit;
+use workit_server::claude::Claude;
 use workit_server::status::Status;
 use workit_core::{SandboxId, SessionId, workspace};
 
@@ -155,6 +156,32 @@ fn launching_starts_the_works_conversation_and_resumes_it_later() {
 
     let resumed = wait_for_screen(&workit, &"x2".into(), &format!("agent --resume {session}"));
     assert!(resumed.contains(&format!("agent --resume {session}")), "{resumed}");
+}
+
+#[test]
+fn claude_code_trusts_the_project_and_resumes_only_a_conversation_it_saved() {
+    let dir = workdir();
+    let home = dir.path().join("claude-home");
+    std::fs::create_dir(&home).unwrap();
+    let (mut workit, id) = active_work_with(&dir, Some(Claude { home: home.clone() }));
+    let session = SessionId::new();
+    workit.request(|state| workspace::launch(state, id.clone(), "x1".into(), session.clone())).unwrap();
+    let config = std::fs::read_to_string(home.join(".claude.json")).unwrap();
+    assert!(config.contains("hasTrustDialogAccepted"), "{config}");
+
+    workit.request(|state| workspace::stop(state, id.clone())).unwrap();
+    workit.request(|state| workspace::launch(state, id.clone(), "x2".into(), SessionId::new())).unwrap();
+    let fresh = format!("agent --session-id {session}");
+    assert!(wait_for_screen(&workit, &"x2".into(), &fresh).contains(&fresh), "nothing was said, so nothing to resume");
+
+    let workspace: String = dir.path().join("home/workspaces").join(id.to_string()).to_str().unwrap().into();
+    let folder: String = workspace.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect();
+    std::fs::create_dir_all(home.join(".claude/projects").join(&folder)).unwrap();
+    std::fs::write(home.join(".claude/projects").join(&folder).join(format!("{session}.jsonl")), "").unwrap();
+    workit.request(|state| workspace::stop(state, id.clone())).unwrap();
+    workit.request(|state| workspace::launch(state, id.clone(), "x3".into(), SessionId::new())).unwrap();
+    let resumed = format!("agent --resume {session}");
+    assert!(wait_for_screen(&workit, &"x3".into(), &resumed).contains(&resumed));
 }
 
 #[test]

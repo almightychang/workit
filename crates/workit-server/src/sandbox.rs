@@ -8,6 +8,7 @@ use std::sync::mpsc::{self, Receiver, Sender};
 use portable_pty::CommandBuilder;
 
 use crate::Error;
+use crate::claude::Claude;
 use workit_core::{SandboxId, State};
 use crate::terminal::Terminal;
 
@@ -15,19 +16,23 @@ use crate::terminal::Terminal;
 pub struct Programs {
     pub shell: Vec<String>,
     pub agent: Vec<String>,
+    /// Where Claude Code keeps its files, when the agent is Claude Code.
+    pub claude: Option<Claude>,
 }
 
 impl Programs {
     /// The program for a sandbox a request opened: the Work's agent when it
-    /// runs there, starting the Work's conversation if the request started it
-    /// and resuming it otherwise, reachable by Remote Control under the
+    /// runs there, resuming the Work's conversation once there is one to
+    /// resume and starting it otherwise, reachable by Remote Control under the
     /// Work's id; the shell otherwise.
-    pub fn for_sandbox(&self, before: &State, after: &State, sandbox: &SandboxId) -> Vec<String> {
+    pub fn for_sandbox(&self, before: &State, after: &State, sandbox: &SandboxId, workspace: &str) -> Vec<String> {
         let Some((work, _)) = after.running.iter().find(|(_, runs_in)| *runs_in == sandbox) else {
             return self.shell.clone();
         };
-        let how = if before.sessions.contains_key(work) { "--resume" } else { "--session-id" };
-        let session = [how.into(), after.sessions[work].to_string(), "--remote-control".into(), work.to_string()];
+        let session = &after.sessions[work];
+        let saved = self.claude.as_ref().is_none_or(|claude| claude.has_conversation(workspace, session));
+        let how = if before.sessions.contains_key(work) && saved { "--resume" } else { "--session-id" };
+        let session = [how.into(), session.to_string(), "--remote-control".into(), work.to_string()];
         [self.agent.as_slice(), &session].concat()
     }
 }

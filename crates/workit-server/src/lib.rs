@@ -2,6 +2,7 @@
 //! state, the store keeps what changed, and the disk and the sandboxes
 //! follow it.
 
+pub mod claude;
 pub mod disk;
 pub mod sandbox;
 mod serve;
@@ -133,8 +134,15 @@ impl Workit {
         }
         let mut started = Vec::new();
         for (sandbox, work) in changed(&before.sandboxes, &after.sandboxes) {
-            let mounts = self.disk.mounts(&after.project_of(work)?, work)?;
-            started.push(self.sandboxes.start(sandbox, &mounts, &self.programs.for_sandbox(before, after, sandbox))?);
+            let project = after.project_of(work)?;
+            if let Some(claude) = &self.programs.claude
+                && let Err(error) = claude.trust(&self.disk.clone_of(&project))
+            {
+                eprintln!("workit server: trusting {project} for Claude Code: {error}");
+            }
+            let mounts = self.disk.mounts(&project, work)?;
+            let program = self.programs.for_sandbox(before, after, sandbox, &mounts.workspace);
+            started.push(self.sandboxes.start(sandbox, &mounts, &program)?);
         }
         let closed: Vec<SandboxId> = changed(&after.sandboxes, &before.sandboxes).map(|(sandbox, _)| sandbox.clone()).collect();
         pending.commit()?;
