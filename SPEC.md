@@ -32,8 +32,8 @@ and the disk holds only the work that is active. The formal model is `spec/work.
 - Each message is a length followed by a postcard body. A connection opens with the
   client's version, refused if it is not the server's, and then either runs one command
   or attaches to a sandbox; attach comes with the TUI:
-  - **Run** carries the command line, its directory, stdin when it is piped, and the
-    sandbox it comes from; the server runs the command and answers with its stdout,
+  - **Command** carries the command line, its directory, stdin when it is piped, and the
+    sandbox it comes from; the server runs it and answers with an **Output**: stdout,
     stderr and exit code. Commands run one at a time. A local project path is read from
     the client's directory.
   - **Attach** stays open: the client sends keys, its size and its colors, and the

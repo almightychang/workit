@@ -1,6 +1,6 @@
 //! What clients and the server say over `$WORKIT_HOME/workit.sock`. Each
 //! message is its length, four bytes little-endian, then its postcard body.
-//! A connection opens with a `Hello` and runs one command.
+//! A connection carries one command and its output.
 
 use std::io::{self, Read, Write};
 use std::path::PathBuf;
@@ -11,15 +11,10 @@ use serde::{Deserialize, Serialize};
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 pub const SOCKET: &str = "workit.sock";
 
+/// A command line, run as if from `dir` by the client's `version` of workit.
 #[derive(Debug, Serialize, Deserialize)]
-pub struct Hello {
+pub struct Command {
     pub version: String,
-    pub run: Run,
-}
-
-/// A command line, run as if from `dir`.
-#[derive(Debug, Serialize, Deserialize)]
-pub struct Run {
     pub args: Vec<String>,
     pub dir: PathBuf,
     /// What was piped in, if anything was.
@@ -29,7 +24,7 @@ pub struct Run {
 }
 
 #[derive(Debug, Default, Serialize, Deserialize)]
-pub struct Ran {
+pub struct Output {
     pub stdout: Vec<u8>,
     pub stderr: Vec<u8>,
     pub code: u8,

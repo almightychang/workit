@@ -11,7 +11,7 @@ mod query;
 use clap::{Parser, Subcommand};
 use jiff::ZonedDateTime;
 use query::Term;
-use workit_protocol::{Ran, Run};
+use workit_protocol::Output;
 use workit_server::Workit;
 use workit_server::sandbox::Programs;
 use workit_server::store::Text;
@@ -95,29 +95,29 @@ fn serve(home: PathBuf) -> Result<(), Box<dyn Error>> {
 }
 
 /// Carries out one client's command inside the server.
-fn answer(workit: &mut Workit, run: Run) -> Ran {
-    let mut ran = Ran::default();
+fn answer(workit: &mut Workit, run: workit_protocol::Command) -> Output {
+    let mut output = Output::default();
     match Command::try_parse_from(std::iter::once(BIN.to_owned()).chain(run.args.clone())) {
         Err(error) => {
             let text = error.render().to_string().into_bytes();
-            if error.use_stderr() { ran.stderr = text } else { ran.stdout = text }
-            ran.code = error.exit_code() as u8;
+            if error.use_stderr() { output.stderr = text } else { output.stdout = text }
+            output.code = error.exit_code() as u8;
         }
         Ok(command) => {
-            if let Err(error) = execute(command, workit, &run, &mut ran) {
-                writeln!(ran.stderr, "{BIN}: {error}").unwrap();
-                ran.code = 1;
+            if let Err(error) = execute(command, workit, &run, &mut output) {
+                writeln!(output.stderr, "{BIN}: {error}").unwrap();
+                output.code = 1;
             }
         }
     }
-    ran
+    output
 }
 
-fn execute(command: Command, workit: &mut Workit, run: &Run, ran: &mut Ran) -> Result<(), Box<dyn Error>> {
+fn execute(command: Command, workit: &mut Workit, run: &workit_protocol::Command, output: &mut Output) -> Result<(), Box<dyn Error>> {
     for (folder, error) in workit.collect_garbage()? {
-        writeln!(ran.stderr, "{BIN}: could not remove {folder}: {error}")?;
+        writeln!(output.stderr, "{BIN}: could not remove {folder}: {error}")?;
     }
-    let out = &mut ran.stdout;
+    let out = &mut output.stdout;
     match command {
         Command::Project(ProjectCommand::Add { name, url }) => {
             let local = run.dir.join(&url);

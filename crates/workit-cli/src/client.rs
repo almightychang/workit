@@ -12,18 +12,24 @@ use std::path::Path;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
-use workit_protocol::{Hello, Ran, Run, SOCKET, VERSION, receive, send};
+use workit_protocol::{Output, SOCKET, VERSION, receive, send};
 
 const STARTING: Duration = Duration::from_secs(5);
 
 pub fn run(home: &Path, args: Vec<String>) -> io::Result<u8> {
-    let run = Run { args, dir: env::current_dir()?, stdin: piped()?, sandbox: env::var("WORKIT_SANDBOX").ok() };
+    let command = workit_protocol::Command {
+        version: VERSION.into(),
+        args,
+        dir: env::current_dir()?,
+        stdin: piped()?,
+        sandbox: env::var("WORKIT_SANDBOX").ok(),
+    };
     let mut server = connect(home)?;
-    send(&mut server, &Hello { version: VERSION.into(), run })?;
-    let ran: Ran = receive(&mut server)?;
-    io::stdout().write_all(&ran.stdout)?;
-    io::stderr().write_all(&ran.stderr)?;
-    Ok(ran.code)
+    send(&mut server, &command)?;
+    let output: Output = receive(&mut server)?;
+    io::stdout().write_all(&output.stdout)?;
+    io::stderr().write_all(&output.stderr)?;
+    Ok(output.code)
 }
 
 /// What a pipe or a file on stdin holds; a terminal or `/dev/null` gives

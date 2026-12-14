@@ -12,7 +12,7 @@ use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{UnixListener, UnixStream};
 use tokio::sync::oneshot;
-use workit_protocol::{Hello, Ran, Run, SOCKET, VERSION, decode, encode};
+use workit_protocol::{Command, Output, SOCKET, VERSION, decode, encode};
 
 use crate::sandbox::Programs;
 use crate::{Error, Workit};
@@ -20,14 +20,14 @@ use crate::{Error, Workit};
 /// How long an ended sandbox may wait to be closed while no command comes.
 const EXITS_EVERY: Duration = Duration::from_millis(100);
 
-type Job = (Run, oneshot::Sender<Ran>);
+type Job = (Command, oneshot::Sender<Output>);
 
 /// Serves `home` until the process is killed; `run` carries out one command.
 /// Only one server runs per home: a second one finds the lock taken.
 pub fn serve(
     home: PathBuf,
     programs: Programs,
-    run: impl FnMut(&mut Workit, Run) -> Ran + Send + 'static,
+    run: impl FnMut(&mut Workit, Command) -> Output + Send + 'static,
 ) -> Result<(), Error> {
     std::fs::create_dir_all(&home)?;
     let lock = File::create(home.join("server.lock"))?;
@@ -60,7 +60,7 @@ fn own(
     home: PathBuf,
     programs: Programs,
     queue: Receiver<Job>,
-    mut run: impl FnMut(&mut Workit, Run) -> Ran,
+    mut run: impl FnMut(&mut Workit, Command) -> Output,
     started: Sender<Result<(), Error>>,
 ) {
     let mut workit = match Workit::start(home, programs) {
@@ -87,15 +87,15 @@ fn own(
 async fn answer(mut stream: UnixStream, jobs: Sender<Job>) -> io::Result<()> {
     let mut body = vec![0; stream.read_u32_le().await? as usize];
     stream.read_exact(&mut body).await?;
-    let hello: Hello = decode(&body)?;
-    let ran = if hello.version == VERSION {
-        let (reply, ran) = oneshot::channel();
+    let command: Command = decode(&body)?;
+    let output = if command.version == VERSION {
+        let (reply, output) = oneshot::channel();
         let stopped = || io::Error::other("the server stopped");
-        jobs.send((hello.run, reply)).map_err(|_| stopped())?;
-        ran.await.map_err(|_| stopped())?
+        jobs.send((command, reply)).map_err(|_| stopped())?;
+        output.await.map_err(|_| stopped())?
     } else {
-        let stderr = format!("the server runs workit {VERSION}, this is {}; end the server and try again\n", hello.version);
-        Ran { stderr: stderr.into_bytes(), code: 1, ..Ran::default() }
+        let stderr = format!("the server runs workit {VERSION}, this is {}; end the server and try again\n", command.version);
+        Output { stderr: stderr.into_bytes(), code: 1, ..Output::default() }
     };
-    stream.write_all(&encode(&ran)).await
+    stream.write_all(&encode(&output)).await
 }
