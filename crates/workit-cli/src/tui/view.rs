@@ -61,12 +61,12 @@ pub fn draw(screen: &mut Screen, app: &App, tick: usize) {
 /// Asks in the middle of the screen whether to pause a working agent.
 fn ask_to_pause(screen: &mut Screen, line: &Line) {
     let question = Text::from("It is still working. Pause it?");
-    let keys = Text::from(vec![Span::styled("[y] ", bold(WAITING)), Span::raw("pause    "), Span::styled("[n] ", bold(WAITING)), Span::raw("keep going")]);
+    let keys = Text::from(vec![Span::styled("[y] pause", bold(BLOCKED)), Span::raw("    "), Span::styled("[n] keep going", bold(WORKING))]);
     let title = format!(" {} ", clip(&line.title, 40));
-    let width = (title.chars().count().max(question.width()) + 6) as u16;
-    let area = screen.area().centered(Constraint::Length(width), Constraint::Length(6));
+    let width = (title.chars().count().max(question.width()) + 4) as u16;
+    let area = screen.area().centered(Constraint::Length(width), Constraint::Length(4));
     let block = Block::bordered().border_type(BorderType::Rounded).border_style(Style::new().fg(WAITING)).title(title);
-    let inside = block.inner(area).inner(Margin { horizontal: 2, vertical: 1 });
+    let inside = block.inner(area).inner(Margin { horizontal: 1, vertical: 0 });
     screen.render_widget(Clear, area);
     screen.render_widget(block, area);
     let [ask, answer] = Split::vertical([Constraint::Length(1), Constraint::Length(1)]).areas(inside);
