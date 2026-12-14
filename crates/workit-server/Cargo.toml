@@ -4,9 +4,6 @@ version.workspace = true
 edition.workspace = true
 publish = false
 
-[lib]
-path = "lib.rs"
-
 [dependencies]
 workit-core.workspace = true
 libghostty-vt.workspace = true

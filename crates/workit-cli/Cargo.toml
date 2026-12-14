@@ -6,7 +6,7 @@ publish = false
 
 [[bin]]
 name = "workit"
-path = "main.rs"
+path = "src/main.rs"
 
 [dependencies]
 workit-core.workspace = true
