@@ -5,6 +5,17 @@ sessions, together, so a person and their agents can find any work by what it is
 and the disk holds only the work that is active. The formal model is `spec/work.qnt` and
 `spec/relations.qnt`; this file records the decisions behind it.
 
+## Who does what
+
+- A person does three things, all in the TUI:
+  - **Delegate**: pick a Work on the board and start its agent.
+  - **Monitor**: see which sessions wait for them.
+  - **Interact**: attach to a session to talk or steer, and leave.
+- Agents do the rest through the CLI, from outside the server or inside a sandbox: they
+  add Works and their relations, keep a Work's status and body current, and finish it.
+  A person who wants a Work finished or dropped tells its agent.
+- Workspaces, sandboxes and sessions follow from these actions; people never manage them.
+
 ## Work
 
 - A **Work** is a ticket plus the workspace, sandboxes and sessions made for it.
