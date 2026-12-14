@@ -18,7 +18,8 @@ and the disk holds only the work that is active. The formal model is `spec/work.
   - **Interact**: attach to a session to talk or steer, and leave.
 - Agents do the rest through the CLI, from outside the server or inside a sandbox: they
   add Works and their relations, keep a Work's status and body current, and finish it.
-  An agent in a sandbox learns its Work, sandbox and session from `workit me`.
+  An agent in a sandbox learns its Work, sandbox and session from `workit me`; the
+  Desk learns that it is the Desk, with its guide.
   A person who wants a Work finished or dropped tells its agent.
 - Workspaces, sandboxes and sessions follow from these actions; people never manage them.
 - People use the TUI and later a GUI, and ask agents for everything else, adding a

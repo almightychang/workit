@@ -15,7 +15,7 @@ use query::Term;
 use workit_protocol::Output;
 use workit_server::Workit;
 use workit_server::claude::Claude;
-use workit_server::sandbox::Programs;
+use workit_server::sandbox::{DESK_GUIDE, Programs};
 use workit_server::store::Text;
 use workit_core::{
     Actor, Project, ProjectId, ProjectName, Relation, RelationKind, SandboxId, State, Status, Work, WorkId, project, work,
@@ -94,7 +94,8 @@ enum Command {
         #[arg(long)]
         force: bool,
     },
-    /// Print the Work, sandbox and session this command runs in, from inside a sandbox
+    /// Print the Work, sandbox and session this command runs in, from inside a sandbox;
+    /// in the Desk, that it is the Desk and how to use workit from it
     Me,
     /// Print the full guide for humans and agents
     Tutorial,
@@ -286,10 +287,15 @@ fn execute(command: Command, workit: &mut Workit, run: &workit_protocol::Command
         Command::Me => {
             let sandbox = SandboxId::from(run.sandbox.as_deref().ok_or("not in a sandbox")?);
             let state = workit.load()?;
-            let work = state.sandboxes.get(&sandbox).ok_or(format!("sandbox {sandbox} is not open"))?;
-            let session = (state.running.get(work) == Some(&sandbox)).then(|| &state.sessions[work]);
-            writeln!(out, "work\t{work}\nsandbox\t{sandbox}")?;
-            writeln!(out, "session\t{}", session.map_or("-".to_owned(), ToString::to_string))?;
+            if state.desk.sandbox.as_ref() == Some(&sandbox) {
+                let session = state.desk.session.as_ref().map_or("-".to_owned(), ToString::to_string);
+                write!(out, "desk\nsandbox\t{sandbox}\nsession\t{session}\n\n{DESK_GUIDE}")?;
+            } else {
+                let work = state.sandboxes.get(&sandbox).ok_or(format!("sandbox {sandbox} is not open"))?;
+                let session = (state.running.get(work) == Some(&sandbox)).then(|| &state.sessions[work]);
+                writeln!(out, "work\t{work}\nsandbox\t{sandbox}")?;
+                writeln!(out, "session\t{}", session.map_or("-".to_owned(), ToString::to_string))?;
+            }
         }
         Command::Tutorial => write!(out, "{TUTORIAL}")?,
     }

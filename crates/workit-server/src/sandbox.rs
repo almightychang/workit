@@ -14,8 +14,8 @@ use crate::terminal::Terminal;
 
 /// What a Work's agent is told about workit on every launch, for its Work `{work}`.
 const GUIDE: &str = include_str!("agent.md");
-/// What the Desk is told on every launch.
-const DESK_GUIDE: &str = include_str!("desk.md");
+/// What the Desk is told on every launch, and by `workit me`.
+pub const DESK_GUIDE: &str = include_str!("desk.md");
 
 /// What sandboxes run: a person's shell, or the agent on a session.
 pub struct Programs {
