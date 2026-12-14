@@ -38,7 +38,6 @@ struct Host {
     workspaces: BTreeSet<Id>,
     sandboxes: BTreeMap<Id, Id>,
     running: BTreeMap<Id, Id>,
-    transcripts: BTreeSet<Id>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -111,19 +110,17 @@ fn names<'a, T: ToString + 'a>(ids: impl IntoIterator<Item = &'a T>) -> BTreeSet
     ids.into_iter().map(ToString::to_string).collect()
 }
 
-/// The server in a fresh database, and the agent's transcripts, which
-/// workit does not own.
+/// The server in a new database.
 struct WorkDriver {
     _dir: TempDir,
     store: Store,
-    transcripts: BTreeSet<SessionId>,
 }
 
 impl Default for WorkDriver {
     fn default() -> WorkDriver {
         let dir = tempfile::tempdir().expect("a temporary directory");
         let store = Store::open(&dir.path().join("workit.db")).expect("a new database");
-        WorkDriver { _dir: dir, store, transcripts: BTreeSet::new() }
+        WorkDriver { _dir: dir, store }
     }
 }
 
@@ -157,32 +154,6 @@ impl WorkDriver {
         ticket.project = place(spec);
         Ok(ticket)
     }
-
-    fn launch(&mut self, w: &Id, x: &Id, choice: SpecLaunch) -> Result {
-        let launch = self::launch(choice);
-        let (id, sandbox) = (work_id(w), sandbox(x));
-        self.request(|server| server.launch(id, sandbox, launch.clone()))?;
-        if let Launch::Start(session) = launch {
-            self.transcripts.insert(session);
-        }
-        Ok(())
-    }
-
-    /// Resumes when the agent still has the transcript, else starts afresh.
-    fn restore(&mut self, s: &Id, x: &Id, fresh: &Id) -> Result {
-        let (pending, sandbox) = (session(s), sandbox(x));
-        let fresh = (!self.transcripts.contains(&pending)).then(|| session(fresh));
-        let started = fresh.clone();
-        self.request(|server| server.restore(&pending, sandbox, fresh))?;
-        if let Some(fresh) = started.filter(|fresh| self.running(fresh)) {
-            self.transcripts.insert(fresh);
-        }
-        Ok(())
-    }
-
-    fn running(&self, session: &SessionId) -> bool {
-        self.server().is_ok_and(|server| server.host().running.contains_key(session))
-    }
 }
 
 impl State<WorkDriver> for SpecState {
@@ -201,7 +172,6 @@ impl State<WorkDriver> for SpecState {
                 workspaces: host.workspaces.iter().map(|&id| spec_id(id)).collect(),
                 sandboxes: host.sandboxes.iter().map(|(x, &id)| (x.to_string(), spec_id(id))).collect(),
                 running: host.running.iter().map(|(s, x)| (s.to_string(), x.to_string())).collect(),
-                transcripts: names(&driver.transcripts),
             },
         })
     }
@@ -265,14 +235,19 @@ impl Driver for WorkDriver {
                 let session = session(&s);
                 self.request(|server| server.stop(&session))?
             },
-            launch(w, x, choice) => self.launch(&w, &x, choice)?,
+            launch(w, x, choice) => {
+                let (id, sandbox, launch) = (work_id(&w), sandbox(&x), self::launch(choice));
+                self.request(|server| server.launch(id, sandbox, launch))?
+            },
             launchRefused(w, x, choice) => {
                 let (id, sandbox, launch) = (work_id(&w), sandbox(&x), self::launch(choice));
                 self.refused(|server| server.launch(id, sandbox, launch))?
             },
-            restore(s, x, fresh) => self.restore(&s, &x, &fresh)?,
+            restore(s, x) => {
+                let (pending, sandbox) = (session(&s), sandbox(&x));
+                self.request(|server| server.restore(&pending, sandbox))?
+            },
             hostDies => self.request(|server| Ok(server.host_dies()))?,
-            transcriptExpires(s) => { self.transcripts.remove(&session(&s)); },
         })
     }
 }

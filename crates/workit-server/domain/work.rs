@@ -204,8 +204,7 @@ impl Server {
     // ---- what a person asks for ----
 
     /// Creates the workspace if needed, opens a sandbox and starts or
-    /// resumes a session in it. The caller has checked that a resumed
-    /// session's transcript still exists.
+    /// resumes a session in it.
     pub fn launch(&mut self, id: WorkId, sandbox: SandboxId, launch: Launch) -> Changes {
         let exists = self.host.workspaces.contains(&id);
         if !exists {
@@ -233,24 +232,20 @@ impl Server {
         Ok(changes)
     }
 
-    /// Resumes a session that was running when the host died, or starts
-    /// `fresh` in its place when its transcript is gone. A session whose
-    /// Work has no usable workspace, or is busy, stops waiting and is left
-    /// for a person to launch again.
-    pub fn restore(&mut self, session: &SessionId, sandbox: SandboxId, fresh: Option<SessionId>) -> Changes {
+    /// Resumes a session that was running when the host died. A session
+    /// whose Work has no usable workspace, or is busy, stops waiting and is
+    /// left for a person to launch again.
+    pub fn restore(&mut self, session: &SessionId, sandbox: SandboxId) -> Changes {
         if !self.db.to_restore.contains(session) {
             return Err(Refused::NotPending(session.clone()));
         }
         self.check_closed(&sandbox)?;
         let id = self.db.sessions[session];
         let resumable = self.host.workspaces.contains(&id) && self.is_idle(id);
-        if resumable && let Some(fresh) = &fresh {
-            self.check_new(fresh)?;
-        }
         let mut changes = Vec::new();
         self.record(&mut changes, Change::StopAwaiting(session.clone()));
         if resumable {
-            self.run(&mut changes, fresh.unwrap_or_else(|| session.clone()), sandbox, id);
+            self.run(&mut changes, session.clone(), sandbox, id);
         } else {
             self.settle(&mut changes, id);
         }

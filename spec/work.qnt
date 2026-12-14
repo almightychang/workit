@@ -24,8 +24,8 @@
 //   Session    start, stop, resume: an agent in a sandbox of its own. One
 //              runs in a workspace at a time; while it runs, only requests
 //              from inside the Work's sandboxes may change the ticket.
-//              Resuming needs the agent's transcript, which lives outside the
-//              workspace and which the agent may delete
+//              The agent keeps its own transcript outside the workspace;
+//              whether a resume finds it is the agent's business
 //
 // What a person asks for connects them:
 //
@@ -34,8 +34,7 @@
 //   release    a finished Work whose sandboxes are all closed loses its
 //              workspace; reopening and launching brings it back and resumes
 //              where it left off
-//   restore    after a reboot, every session that was running resumes, or
-//              starts afresh when its transcript is gone
+//   restore    after a reboot, every session that was running resumes
 //
 // A request says which sandbox it comes from, if any, and the server believes
 // it: the lock guards against mistakes, not against an agent that lies.
@@ -73,7 +72,6 @@ module work {
     workspaces: Set[Id],              // Active Works
     sandboxes: SandboxId -> Id,       // open sandboxes and the Work they belong to
     running: SessionId -> SandboxId,  // running sessions and the sandbox they run in
-    transcripts: Set[SessionId],      // sessions whose agent still keeps a transcript
   }
 
   // What went wrong, recorded so the properties can name it.
@@ -159,7 +157,6 @@ module work {
 
   // Every running session can be resumed later.
   val runningIsRecorded = host.running.keys().subseteq(db.sessions.keys())
-  val runningHasTranscript = host.running.keys().subseteq(host.transcripts)
 
   // A session runs in an open sandbox of its own Work.
   val sessionInsideSandbox = host.running.keys().forall(s =>
@@ -194,7 +191,7 @@ module work {
 
   action init = all {
     db' = { projects: Set(), works: Map(), projectOf: Map(), sessions: Map(), toRestore: Set() },
-    host' = { workspaces: Set(), sandboxes: Map(), running: Map(), transcripts: Set() },
+    host' = { workspaces: Set(), sandboxes: Map(), running: Map() },
     trail' = { strayDisk: false, intruded: Set(), closedByRelease: Set() },
   }
 
@@ -310,8 +307,6 @@ module work {
 
   // ---- what a person asks for ----
 
-  // What the server checks; whether a resumed session's transcript still
-  // exists is for the caller to check.
   def canLaunch(w: Id, x: SandboxId, choice: Launch): bool = and {
     w.in(active) or canCreateWorkspace(w),
     isIdle(db, host, w),
@@ -329,16 +324,8 @@ module work {
       sandboxes: host.sandboxes.put(x, w),
     }
     match choice {
-      | Start(s) => all {
-          become(
-            { ...db, sessions: db.sessions.put(s, w) },
-            { ...opened, running: host.running.put(s, x), transcripts: host.transcripts.union(Set(s)) },
-          ),
-        }
-      | Resume(s) => all {
-          s.in(host.transcripts),
-          become({ ...db, toRestore: db.toRestore.exclude(Set(s)) }, { ...opened, running: host.running.put(s, x) }),
-        }
+      | Start(s) => become({ ...db, sessions: db.sessions.put(s, w) }, { ...opened, running: host.running.put(s, x) })
+      | Resume(s) => become({ ...db, toRestore: db.toRestore.exclude(Set(s)) }, { ...opened, running: host.running.put(s, x) })
     },
   }
 
@@ -347,26 +334,16 @@ module work {
     become(db, host),
   }
 
-  // After a reboot, each session that was running resumes in a new sandbox,
-  // or a `fresh` session starts in its place when the transcript is gone.
+  // After a reboot, each session that was running resumes in a new sandbox.
   // One whose workspace is gone, or busy with a session a person resumed
   // meanwhile, stays recorded for a person to deal with.
-  action restore(s: SessionId, x: SandboxId, fresh: SessionId): bool = all {
+  action restore(s: SessionId, x: SandboxId): bool = all {
     s.in(db.toRestore),
     not(x.in(host.sandboxes.keys())),
     val w = ownerOf(db, s)
     val d = { ...db, toRestore: db.toRestore.exclude(Set(s)) }
-    val opened = { ...host, sandboxes: host.sandboxes.put(x, w) }
     if (w.in(active) and isIdle(db, host, w))
-      if (s.in(host.transcripts))
-        become(d, { ...opened, running: host.running.put(s, x) })
-      else all {
-        not(fresh.in(db.sessions.keys())),
-        become(
-          { ...d, sessions: d.sessions.put(fresh, w) },
-          { ...opened, running: host.running.put(fresh, x), transcripts: host.transcripts.union(Set(fresh)) },
-        ),
-      }
+      become(d, { ...host, sandboxes: host.sandboxes.put(x, w), running: host.running.put(s, x) })
     else
       becomeSettled(d, host, w),
   }
@@ -379,14 +356,6 @@ module work {
     val d = { ...db, toRestore: db.toRestore.union(host.running.keys()) }
     val h = { ...host, sandboxes: Map(), running: Map() }
     become(d, d.works.keys().fold(h, (acc, w) => settled(d, acc, w)))
-
-  // The agent deletes an old transcript, as Claude Code does after
-  // cleanupPeriodDays.
-  action transcriptExpires(s: SessionId): bool = all {
-    s.in(host.transcripts),
-    not(s.in(host.running.keys())),
-    become(db, { ...host, transcripts: host.transcripts.exclude(Set(s)) }),
-  }
 
   // ---- bypass paths ----
 
@@ -407,7 +376,6 @@ module work {
     nondet project = Set(NoProject, In(name)).oneOf()
     nondet x = SANDBOX_IDS.oneOf()
     nondet s = SESSION_IDS.oneOf()
-    nondet fresh = SESSION_IDS.oneOf()
     nondet status = STATUSES.oneOf()
     nondet actor = Set(Outside, Inside(x)).oneOf()
     nondet choice = Set(Start(s), Resume(s)).oneOf()
@@ -419,8 +387,8 @@ module work {
       createWorkspace(w), createWorkspaceRefused(w), deleteWorkspace(w),
       openSandbox(x, w), closeSandbox(x),
       stop(s),
-      launch(w, x, choice), launchRefused(w, x, choice), restore(s, x, fresh),
-      hostDies, transcriptExpires(s),
+      launch(w, x, choice), launchRefused(w, x, choice), restore(s, x),
+      hostDies,
     }
   }
 
@@ -474,21 +442,15 @@ module work {
       .then(launch("a", "x1", Start("s1"))).then(launch("b", "x2", Start("s2")))
       .then(stop("s2")).then(hostDies)
       .expect(db.toRestore == Set("s1") and host.running == Map())
-      .then(restore("s1", "x3", "s3"))
+      .then(restore("s1", "x3"))
       .expect(host.running.keys() == Set("s1") and db.toRestore == Set())
 
   run rebootKeepsAFinishedWorkForItsSessionTest =
     init.then(addProject("p")).then(createWork("a", In("p"))).then(launch("a", "x1", Start("s1")))
       .then(apply(Inside("x1"), "a", Done)).then(hostDies)
       .expect(active == Set("a"))
-      .then(restore("s1", "x2", "s2"))
+      .then(restore("s1", "x2"))
       .expect(host.running.get("s1") == "x2")
-
-  run rebootStartsAfreshWithoutTranscriptTest =
-    init.then(addProject("p")).then(createWork("a", In("p"))).then(launch("a", "x1", Start("s1")))
-      .then(hostDies).then(transcriptExpires("s1"))
-      .then(restore("s1", "x2", "s2"))
-      .expect(host.running.keys() == Set("s2") and db.sessions.get("s2") == "a" and db.toRestore == Set())
 
   run workspaceNeedsAProjectTest =
     init.then(addProject("p")).then(createWork("a", NoProject))

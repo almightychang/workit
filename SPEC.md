@@ -77,8 +77,9 @@ and the disk holds only the work that is active. The formal model is `spec/work.
 
 - Agent transcripts are not owned by workit. Resume by session id works from any
   directory, even after the workspace is deleted and recreated (checked with cc 2.1.346
-  and codex 0.162.1); only directory-filtered pickers need the same path. If a
-  transcript is gone, the agent starts fresh with the ticket as context.
+  and codex 0.162.1); only directory-filtered pickers need the same path. workit does
+  not check whether a transcript is still there: a resume that fails ends its sandbox,
+  and a person launches again.
 - Terminals do not survive a server restart or a reboot. Sessions that were running come
   back through restore, which resumes them by session id.
 
