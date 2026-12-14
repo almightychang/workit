@@ -31,6 +31,8 @@ pub enum Ask {
     /// Ends the Work's agent, keeping its workspace and conversation:
     /// `Reply::Done`.
     Stop { work: String },
+    /// The Works related to this one, either way: `Reply::Neighbors`.
+    Neighbors { work: String },
     /// A sandbox's screen at this size: `Reply::Screen`.
     Screen { sandbox: String, cols: u16, rows: u16 },
     /// Bytes typed into a sandbox: `Reply::Done`.
@@ -41,6 +43,7 @@ pub enum Ask {
 pub enum Reply {
     Output(Output),
     Overview(Vec<Line>),
+    Neighbors(Vec<Neighbor>),
     Opened { sandbox: String },
     Screen(Frame),
     Done,
@@ -115,6 +118,37 @@ pub enum ProgramStatus {
     /// Finished its turn.
     Done,
     Error,
+}
+
+/// A Work related to another, and how, read from that other Work.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Neighbor {
+    pub link: Link,
+    pub id: String,
+    pub status: String,
+    pub title: String,
+}
+
+/// How a Work relates to its neighbor: in its history, what it derives from
+/// came before and what derives into it after; in its dependencies, what it
+/// is blocked by comes before and what it blocks after.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub enum Link {
+    BlockedBy,
+    Blocks,
+    DerivesFrom,
+    DerivesInto,
+}
+
+impl Link {
+    pub fn name(self) -> &'static str {
+        match self {
+            Link::BlockedBy => "blocked-by",
+            Link::Blocks => "blocks",
+            Link::DerivesFrom => "derives-from",
+            Link::DerivesInto => "derives-into",
+        }
+    }
 }
 
 /// A sandbox's screen, row by row.

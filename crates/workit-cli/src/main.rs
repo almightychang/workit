@@ -206,16 +206,8 @@ fn execute(command: Command, workit: &mut Workit, run: &workit_protocol::Command
             }
         }
         Command::Graph { id } => {
-            let (state, titles) = (workit.load()?, workit.titles()?);
-            let outgoing = state.work(&id)?.relations.iter().map(|relation| (relation.kind().to_string(), relation.target()));
-            let incoming = state.works.iter().flat_map(|(other, work)| {
-                let pointing = work.relations.iter().filter(|relation| relation.target() == &id);
-                pointing.map(move |relation| (relation.kind().inverse().to_owned(), other))
-            });
-            let mut edges: Vec<(String, &WorkId)> = outgoing.chain(incoming).collect();
-            edges.sort();
-            for (relation, other) in edges {
-                writeln!(out, "{relation}\t{other}\t{}\t{}", state.works[other].status, titles[other].0)?;
+            for neighbor in workit.neighbors(&id)? {
+                writeln!(out, "{}\t{}\t{}\t{}", neighbor.link.name(), neighbor.id, neighbor.status, neighbor.title)?;
             }
         }
         Command::Show { id, at: None } => {

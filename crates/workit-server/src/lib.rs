@@ -18,7 +18,8 @@ use std::time::Duration;
 use disk::Disk;
 use workit_core::{Refused, SandboxId, SessionId, State, WorkId, refused, workspace};
 use usage::Meter;
-use workit_protocol::{Agent, Frame, Line, Workspace};
+use workit_core::Relation;
+use workit_protocol::{Agent, Frame, Line, Link, Neighbor, Workspace};
 use sandbox::{Programs, Sandboxes};
 use store::{Store, Text, Version, changed};
 use terminal::Terminal;
@@ -195,6 +196,31 @@ impl Workit {
             });
         }
         Ok(lines)
+    }
+
+    /// The Works related to this one either way, by link and then id.
+    pub fn neighbors(&self, id: &WorkId) -> Result<Vec<Neighbor>, Error> {
+        let (state, titles) = (self.load()?, self.titles()?);
+        let outgoing = state.work(id)?.relations.iter().map(|relation| match relation {
+            Relation::BlockedBy(other) => (Link::BlockedBy, other),
+            Relation::DerivesFrom(other) => (Link::DerivesFrom, other),
+        });
+        let incoming = state.works.iter().flat_map(|(other, work)| {
+            work.relations.iter().filter_map(move |relation| match relation {
+                Relation::BlockedBy(target) if target == id => Some((Link::Blocks, other)),
+                Relation::DerivesFrom(target) if target == id => Some((Link::DerivesInto, other)),
+                _ => None,
+            })
+        });
+        let mut links: Vec<(Link, &WorkId)> = outgoing.chain(incoming).collect();
+        links.sort();
+        let neighbor = |(link, other): (Link, &WorkId)| Neighbor {
+            link,
+            id: other.to_string(),
+            status: state.works[other].status.to_string(),
+            title: titles[other].0.clone(),
+        };
+        Ok(links.into_iter().map(neighbor).collect())
     }
 
     /// Runs the Work's agent in a new sandbox and names the sandbox.

@@ -59,15 +59,6 @@ serde_plain::derive_display_from_serialize!(RelationKind);
 
 impl RelationKind {
     pub const ALL: [RelationKind; 2] = [RelationKind::BlockedBy, RelationKind::DerivesFrom];
-
-    /// The name of the relation read from its target: X is blocked by Y, so
-    /// Y blocks X.
-    pub fn inverse(self) -> &'static str {
-        match self {
-            RelationKind::BlockedBy => "blocks",
-            RelationKind::DerivesFrom => "derives-into",
-        }
-    }
 }
 
 impl Relation {

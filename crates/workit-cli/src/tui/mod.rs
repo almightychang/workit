@@ -20,7 +20,7 @@ use terminput::Encoding;
 use workit_protocol::{Ask, Command, Reply};
 
 use crate::client::{Server, unexpected};
-use app::{App, Effect, Input, Tab};
+use app::{App, Details, Effect, Input, Tab};
 
 const OVERVIEW_EVERY: Duration = Duration::from_millis(500);
 const SCREEN_EVERY: Duration = Duration::from_millis(33);
@@ -75,15 +75,20 @@ fn drive(terminal: &mut DefaultTerminal, server: &mut Server) -> io::Result<()> 
                         other => return Err(unexpected(other)),
                     },
                     Effect::Show(work) => {
-                        let show = Command { args: vec!["show".into(), work], dir: env::current_dir()?, stdin: None, sandbox: None };
-                        match server.ask(Ask::Run(show))? {
-                            Reply::Output(output) if output.code == 0 => {
-                                app.details = Some((String::from_utf8_lossy(&output.stdout).into_owned(), 0));
+                        let show = Command { args: vec!["show".into(), work.clone()], dir: env::current_dir()?, stdin: None, sandbox: None };
+                        let ticket = match server.ask(Ask::Run(show))? {
+                            Reply::Output(output) if output.code == 0 => String::from_utf8_lossy(&output.stdout).into_owned(),
+                            Reply::Output(output) => {
+                                app.notice = Some(String::from_utf8_lossy(&output.stderr).trim().to_owned());
+                                continue;
                             }
-                            Reply::Output(output) => app.notice = Some(String::from_utf8_lossy(&output.stderr).trim().to_owned()),
-                            Reply::Refused(reason) => app.notice = Some(reason),
                             other => return Err(unexpected(other)),
-                        }
+                        };
+                        let neighbors = match server.ask(Ask::Neighbors { work })? {
+                            Reply::Neighbors(neighbors) => neighbors,
+                            other => return Err(unexpected(other)),
+                        };
+                        app.details = Some(Details { ticket, neighbors, scroll: 0 });
                     }
                     Effect::Stop(work) => match server.ask(Ask::Stop { work })? {
                         Reply::Done => {}

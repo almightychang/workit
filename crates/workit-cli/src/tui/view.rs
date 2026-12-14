@@ -6,9 +6,9 @@ use ratatui::layout::{Constraint, Layout as Split, Margin, Position, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line as Text, Span};
 use ratatui::widgets::{Block, BorderType, Clear, Padding, Paragraph, Wrap};
-use workit_protocol::{Frame, Line, ProgramStatus, Workspace};
+use workit_protocol::{Frame, Line, Link, Neighbor, ProgramStatus, Workspace};
 
-use super::app::{App, COLUMNS, Tab, agent_status};
+use super::app::{App, COLUMNS, Details, Tab, agent_status};
 
 const WAITING: Color = Color::Yellow;
 const WORKING: Color = Color::Green;
@@ -53,23 +53,57 @@ pub fn draw(screen: &mut Screen, app: &App, tick: usize) {
         screen.render_widget(Text::styled(empty, DIM), body);
     }
     screen.render_widget(footer(app), foot);
-    if let Some((ticket, scroll)) = &app.details {
-        show_details(screen, app, ticket, *scroll);
+    if let Some(details) = &app.details {
+        show_details(screen, app, details);
     }
     if let Some(line) = app.pausing.as_ref().and_then(|id| app.lines.iter().find(|line| &line.id == id)) {
         ask_to_pause(screen, line);
     }
 }
 
-/// The selected Work's ticket over most of the screen.
-fn show_details(screen: &mut Screen, app: &App, ticket: &str, scroll: u16) {
+/// The selected Work's history and dependencies, then its ticket, over most
+/// of the screen.
+fn show_details(screen: &mut Screen, app: &App, details: &Details) {
     let area = screen.area().centered(Constraint::Percentage(85), Constraint::Percentage(85));
     let title = app.selected_line().map(|line| format!(" {} ", line.title)).unwrap_or_default();
     let keys = Text::styled(" [j/k] scroll  [Tab] close ", DIM).right_aligned();
     let block = Block::bordered().border_type(BorderType::Rounded).border_style(Style::new().fg(Color::Blue)).title(title).title_bottom(keys);
-    let text = Paragraph::new(ticket).wrap(Wrap { trim: false }).scroll((scroll, 0)).block(block.padding(Padding::horizontal(1)));
+    let mut lines = relations(&details.neighbors);
+    lines.extend(details.ticket.lines().map(Text::raw));
+    let text = Paragraph::new(lines).wrap(Wrap { trim: false }).scroll((details.scroll, 0)).block(block.padding(Padding::horizontal(1)));
     screen.render_widget(Clear, area);
     screen.render_widget(text, area);
+}
+
+/// The related Works in two groups, each with what comes before this Work
+/// and what comes after it; a group with neither is left out.
+fn relations(neighbors: &[Neighbor]) -> Vec<Text<'static>> {
+    let groups = [
+        ("History", [(Link::DerivesFrom, "derives from"), (Link::DerivesInto, "derives into")]),
+        ("Dependencies", [(Link::BlockedBy, "blocked by"), (Link::Blocks, "blocks")]),
+    ];
+    let mut lines = Vec::new();
+    for (name, sides) in groups {
+        let rows: Vec<Text<'static>> = sides
+            .into_iter()
+            .zip(["←", "→"])
+            .flat_map(|((link, label), arrow)| {
+                neighbors.iter().filter(move |neighbor| neighbor.link == link).map(move |neighbor| {
+                    Text::from(vec![
+                        Span::styled(format!("  {arrow} {label:<13}"), DIM),
+                        Span::styled(format!("{:<12} ", neighbor.status), Color::Blue),
+                        Span::raw(neighbor.title.clone()),
+                    ])
+                })
+            })
+            .collect();
+        if !rows.is_empty() {
+            lines.push(Text::styled(name, bold(Color::Magenta)));
+            lines.extend(rows);
+            lines.push(Text::raw(""));
+        }
+    }
+    lines
 }
 
 /// Asks in the middle of the screen whether to pause a working agent.

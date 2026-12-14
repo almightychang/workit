@@ -3,7 +3,7 @@
 
 use std::time::{Duration, Instant};
 
-use workit_protocol::{Frame, Line, ProgramStatus};
+use workit_protocol::{Frame, Line, Neighbor, ProgramStatus};
 
 /// Two clicks on one Work this close together open it.
 const DOUBLE_CLICK: Duration = Duration::from_millis(400);
@@ -51,6 +51,15 @@ pub enum Effect {
     Quit,
 }
 
+/// A Work's ticket and its related Works, and how far down they are
+/// scrolled.
+#[derive(Debug, PartialEq)]
+pub struct Details {
+    pub ticket: String,
+    pub neighbors: Vec<Neighbor>,
+    pub scroll: u16,
+}
+
 pub struct App {
     pub lines: Vec<Line>,
     pub tab: Tab,
@@ -61,9 +70,8 @@ pub struct App {
     pub notice: Option<String>,
     /// The Work whose working agent waits for a yes before it is paused.
     pub pausing: Option<String>,
-    /// The selected Work's ticket, shown over the list, and how far down it
-    /// is scrolled.
-    pub details: Option<(String, u16)>,
+    /// The selected Work's details, shown over the list.
+    pub details: Option<Details>,
     last_click: Option<(String, Instant)>,
 }
 
@@ -110,8 +118,8 @@ impl App {
             Input::Tab(tab) => self.show_tab(tab),
             Input::Details => return self.selected_line().map(|line| Effect::Show(line.id.clone())).into_iter().collect(),
             Input::Scroll(by) => {
-                if let Some((_, scroll)) = &mut self.details {
-                    *scroll = scroll.saturating_add_signed(by);
+                if let Some(details) = &mut self.details {
+                    details.scroll = details.scroll.saturating_add_signed(by);
                 }
             }
             Input::Close => self.details = None,
@@ -283,10 +291,11 @@ mod tests {
         assert_eq!(app.update(Input::Details), []);
         app.selected = Some("todo".into());
         assert_eq!(app.update(Input::Details), [Effect::Show("todo".into())]);
-        app.details = Some(("ticket".into(), 0));
+        app.details = Some(Details { ticket: "ticket".into(), neighbors: Vec::new(), scroll: 0 });
         app.update(Input::Scroll(-3));
         app.update(Input::Scroll(2));
-        assert_eq!(app.details, Some(("ticket".into(), 2)));
+        assert_eq!(app.details.map(|details| details.scroll), Some(2));
+        app.details = Some(Details { ticket: "ticket".into(), neighbors: Vec::new(), scroll: 0 });
         app.update(Input::Close);
         assert_eq!(app.details, None);
     }

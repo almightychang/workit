@@ -64,6 +64,8 @@ and the disk holds only the work that is active. The formal model is `spec/work.
     code. A local project path is read from the client's directory.
   - **Overview** answers every Work as the screens show it: id, project, status, title,
     whether it is blocked, and its running agent's sandbox and last reported status.
+  - **Neighbors** answers the Works related to one either way, with how, their status
+    and title; `workit graph` prints the same.
   - **Launch** runs a Work's agent and **Open** a shell in its workspace; both name the
     new sandbox.
   - **Screen** answers a sandbox's screen frame at the client's size, resizing the
@@ -174,9 +176,11 @@ and the disk holds only the work that is active. The formal model is `spec/work.
   - d pauses the selected Work's agent, asking first while it works: it stops, ending
     its sandbox, while the workspace and conversation stay, and the Work shows ◌.
     Enter resumes it.
-  - Tab shows the selected Work's ticket, as `workit show` prints it, over most of the
-    screen; it scrolls and closes with Tab or Esc. It is read-only: agents change
-    tickets.
+  - Tab shows the selected Work over most of the screen: first its related Works in
+    two groups, each with what comes before it and after it (History: what it derives
+    from and what derives into it; Dependencies: what it is blocked by and what it
+    blocks), with their status and title, then its ticket as `workit show` prints it.
+    It scrolls and closes with Tab or Esc. It is read-only: agents change tickets.
 - The server owns each sandbox's screen: a PTY feeding a libghostty-vt terminal
   (crates.io `libghostty-vt`, built with Zig). Clients are thin: they draw the screen
   frames the server sends and forward keys, encoded as a terminal would send them.
