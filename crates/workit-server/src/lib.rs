@@ -18,8 +18,8 @@ use std::time::Duration;
 use disk::Disk;
 use workit_core::{Refused, SandboxId, SessionId, State, WorkId, refused, workspace};
 use usage::Meter;
-use workit_core::Relation;
-use workit_protocol::{Agent, Frame, Line, Link, Neighbor, Workspace};
+use workit_core::{Relation, RelationKind, Work};
+use workit_protocol::{Agent, Frame, Line, Workspace};
 use sandbox::{Programs, Sandboxes};
 use store::{Store, Text, Version, changed};
 use terminal::Terminal;
@@ -48,6 +48,37 @@ pub enum Error {
     Pty(String),
     #[error("terminal screen: {0}")]
     Screen(#[from] libghostty_vt::error::Error),
+}
+
+/// A Work related to another, and how, read from that other Work.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Neighbor {
+    pub link: Link,
+    pub id: String,
+    pub status: String,
+    pub title: String,
+}
+
+/// How a Work relates to its neighbor: in its history, what it derives from
+/// came before and what derives into it after; in its dependencies, what it
+/// is blocked by comes before and what it blocks after.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Link {
+    BlockedBy,
+    Blocks,
+    DerivesFrom,
+    DerivesInto,
+}
+
+impl Link {
+    pub fn name(self) -> &'static str {
+        match self {
+            Link::BlockedBy => "blocked-by",
+            Link::Blocks => "blocks",
+            Link::DerivesFrom => "derives-from",
+            Link::DerivesInto => "derives-into",
+        }
+    }
 }
 
 pub struct Workit {
@@ -190,6 +221,8 @@ impl Workit {
                 status: work.status.to_string(),
                 title: titles.get(id).map(|(title, _)| title.clone()).unwrap_or_default(),
                 blocked: state.is_blocked(work),
+                blocked_by: targets(work, RelationKind::BlockedBy),
+                derives_from: targets(work, RelationKind::DerivesFrom),
                 workspace,
                 conversation: state.sessions.contains_key(id),
                 agent,
@@ -261,4 +294,9 @@ impl Workit {
         }
         Ok(Some(exit.sandbox))
     }
+}
+
+/// The Works the Work points to with this kind of relation.
+fn targets(work: &Work, kind: RelationKind) -> Vec<String> {
+    work.relations.iter().filter(|relation| relation.kind() == kind).map(|relation| relation.target().to_string()).collect()
 }

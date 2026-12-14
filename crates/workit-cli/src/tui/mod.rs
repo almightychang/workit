@@ -3,6 +3,7 @@
 //! clicks into what `App` asks for.
 
 mod app;
+mod tree;
 mod view;
 
 use std::env;
@@ -75,7 +76,7 @@ fn drive(terminal: &mut DefaultTerminal, server: &mut Server) -> io::Result<()> 
                         other => return Err(unexpected(other)),
                     },
                     Effect::Show(work) => {
-                        let show = Command { args: vec!["show".into(), work.clone()], dir: env::current_dir()?, stdin: None, sandbox: None };
+                        let show = Command { args: vec!["show".into(), work], dir: env::current_dir()?, stdin: None, sandbox: None };
                         let ticket = match server.ask(Ask::Run(show))? {
                             Reply::Output(output) if output.code == 0 => String::from_utf8_lossy(&output.stdout).into_owned(),
                             Reply::Output(output) => {
@@ -84,11 +85,7 @@ fn drive(terminal: &mut DefaultTerminal, server: &mut Server) -> io::Result<()> 
                             }
                             other => return Err(unexpected(other)),
                         };
-                        let neighbors = match server.ask(Ask::Neighbors { work })? {
-                            Reply::Neighbors(neighbors) => neighbors,
-                            other => return Err(unexpected(other)),
-                        };
-                        app.details = Some(Details { ticket, neighbors, scroll: 0 });
+                        app.details = Some(Details { ticket, scroll: 0 });
                     }
                     Effect::Stop(work) => match server.ask(Ask::Stop { work })? {
                         Reply::Done => {}

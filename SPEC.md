@@ -63,9 +63,9 @@ and the disk holds only the work that is active. The formal model is `spec/work.
     sandbox it comes from; the server answers with an **Output**: stdout, stderr and exit
     code. A local project path is read from the client's directory.
   - **Overview** answers every Work as the screens show it: id, project, status, title,
-    whether it is blocked, and its running agent's sandbox and last reported status.
-  - **Neighbors** answers the Works related to one either way, with how, their status
-    and title; `workit graph` prints the same.
+    whether it is blocked, the Works it is blocked by and derives from, whether it has
+    a conversation to resume, what its workspace and sandboxes use, and its running
+    agent's program, uptime, sandbox and last reported status.
   - **Launch** runs a Work's agent, resuming its conversation, and names the new
     sandbox; **Stop** ends it, keeping the workspace and the conversation.
   - **Screen** answers a sandbox's screen frame at the client's size, resizing the
@@ -176,10 +176,13 @@ and the disk holds only the work that is active. The formal model is `spec/work.
   - d pauses the selected Work's agent, asking first while it works: it stops, ending
     its sandbox, while the workspace and conversation stay, and the Work shows ◌.
     Enter resumes it.
-  - Tab shows the selected Work over most of the screen: first its related Works in
-    two groups, each with what comes before it and after it (History: what it derives
-    from and what derives into it; Dependencies: what it is blocked by and what it
-    blocks), with their status and title, then its ticket as `workit show` prints it.
+  - Tab shows the selected Work over most of the screen: first two trees, History
+    along derives-from and Dependencies along blocked-by, each holding every Work that
+    comes before the selected one and every Work that comes after it, however far,
+    from the earliest down, with the selected Work marked; then its ticket as
+    `workit show` prints it. Relations can join again, so a Work met a second time is
+    marked ↑ and not followed. The TUI draws the trees from Overview, which carries
+    each Work's relations.
     It scrolls and closes with Tab or Esc. It is read-only: agents change tickets.
 - The server owns each sandbox's screen: a PTY feeding a libghostty-vt terminal
   (crates.io `libghostty-vt`, built with Zig). Clients are thin: they draw the screen

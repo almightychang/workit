@@ -3,7 +3,7 @@
 
 use std::time::{Duration, Instant};
 
-use workit_protocol::{Frame, Line, Neighbor, ProgramStatus};
+use workit_protocol::{Frame, Line, ProgramStatus};
 
 /// Two clicks on one Work this close together open it.
 const DOUBLE_CLICK: Duration = Duration::from_millis(400);
@@ -51,12 +51,10 @@ pub enum Effect {
     Quit,
 }
 
-/// A Work's ticket and its related Works, and how far down they are
-/// scrolled.
+/// A Work's ticket, and how far down its details are scrolled.
 #[derive(Debug, PartialEq)]
 pub struct Details {
     pub ticket: String,
-    pub neighbors: Vec<Neighbor>,
     pub scroll: u16,
 }
 
@@ -238,7 +236,7 @@ mod tests {
         let workspace = agent.map(|_| Workspace { sandboxes: 1, cpu: None, memory: None, disk: None });
         let conversation = agent.is_some();
         let agent = agent.map(|status| Agent { sandbox: format!("x-{id}"), program: "claude".into(), running: 0, status: Some(status) });
-        Line { id: id.into(), project: None, status: status.into(), title: id.into(), blocked: false, workspace, conversation, agent }
+        Line { id: id.into(), project: None, status: status.into(), title: id.into(), blocked: false, blocked_by: Vec::new(), derives_from: Vec::new(), workspace, conversation, agent }
     }
 
     fn app() -> App {
@@ -291,11 +289,11 @@ mod tests {
         assert_eq!(app.update(Input::Details), []);
         app.selected = Some("todo".into());
         assert_eq!(app.update(Input::Details), [Effect::Show("todo".into())]);
-        app.details = Some(Details { ticket: "ticket".into(), neighbors: Vec::new(), scroll: 0 });
+        app.details = Some(Details { ticket: "ticket".into(), scroll: 0 });
         app.update(Input::Scroll(-3));
         app.update(Input::Scroll(2));
         assert_eq!(app.details.map(|details| details.scroll), Some(2));
-        app.details = Some(Details { ticket: "ticket".into(), neighbors: Vec::new(), scroll: 0 });
+        app.details = Some(Details { ticket: "ticket".into(), scroll: 0 });
         app.update(Input::Close);
         assert_eq!(app.details, None);
     }

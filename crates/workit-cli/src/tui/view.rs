@@ -6,9 +6,10 @@ use ratatui::layout::{Constraint, Layout as Split, Margin, Position, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line as Text, Span};
 use ratatui::widgets::{Block, BorderType, Clear, Padding, Paragraph, Wrap};
-use workit_protocol::{Frame, Line, Link, Neighbor, ProgramStatus, Workspace};
+use workit_protocol::{Frame, Line, ProgramStatus, Workspace};
 
 use super::app::{App, COLUMNS, Details, Tab, agent_status};
+use super::tree::{Earlier, lineage};
 
 const WAITING: Color = Color::Yellow;
 const WORKING: Color = Color::Green;
@@ -68,40 +69,36 @@ fn show_details(screen: &mut Screen, app: &App, details: &Details) {
     let title = app.selected_line().map(|line| format!(" {} ", line.title)).unwrap_or_default();
     let keys = Text::styled(" [j/k] scroll  [Tab] close ", DIM).right_aligned();
     let block = Block::bordered().border_type(BorderType::Rounded).border_style(Style::new().fg(Color::Blue)).title(title).title_bottom(keys);
-    let mut lines = relations(&details.neighbors);
+    let mut lines = app.selected.as_deref().map_or(Vec::new(), |focus| lineages(app, focus));
     lines.extend(details.ticket.lines().map(Text::raw));
     let text = Paragraph::new(lines).wrap(Wrap { trim: false }).scroll((details.scroll, 0)).block(block.padding(Padding::horizontal(1)));
     screen.render_widget(Clear, area);
     screen.render_widget(text, area);
 }
 
-/// The related Works in two groups, each with what comes before this Work
-/// and what comes after it; a group with neither is left out.
-fn relations(neighbors: &[Neighbor]) -> Vec<Text<'static>> {
-    let groups = [
-        ("History", [(Link::DerivesFrom, "derives from"), (Link::DerivesInto, "derives into")]),
-        ("Dependencies", [(Link::BlockedBy, "blocked by"), (Link::Blocks, "blocks")]),
-    ];
+/// The selected Work's history and dependencies as trees, the Work marked;
+/// a tree with nothing but the Work is left out.
+fn lineages(app: &App, focus: &str) -> Vec<Text<'static>> {
+    let kinds: [(&str, Earlier); 2] =
+        [("History", |line| &line.derives_from), ("Dependencies", |line| &line.blocked_by)];
     let mut lines = Vec::new();
-    for (name, sides) in groups {
-        let rows: Vec<Text<'static>> = sides
-            .into_iter()
-            .zip(["←", "→"])
-            .flat_map(|((link, label), arrow)| {
-                neighbors.iter().filter(move |neighbor| neighbor.link == link).map(move |neighbor| {
-                    Text::from(vec![
-                        Span::styled(format!("  {arrow} {label:<13}"), DIM),
-                        Span::styled(format!("{:<12} ", neighbor.status), Color::Blue),
-                        Span::raw(neighbor.title.clone()),
-                    ])
-                })
-            })
-            .collect();
-        if !rows.is_empty() {
-            lines.push(Text::styled(name, bold(Color::Magenta)));
-            lines.extend(rows);
-            lines.push(Text::raw(""));
+    for (name, earlier) in kinds {
+        let nodes = lineage(&app.lines, focus, earlier);
+        if nodes.is_empty() {
+            continue;
         }
+        lines.push(Text::styled(name, bold(Color::Magenta)));
+        for node in nodes {
+            let here = node.line.id == focus;
+            let title = if node.again { format!("{} ↑", node.line.title) } else { node.line.title.clone() };
+            lines.push(Text::from(vec![
+                Span::styled(format!("  {}", node.branches), DIM),
+                Span::styled(if here { "▶ " } else { "" }, bold(Color::Cyan)),
+                Span::styled(title, if here { bold(Color::Cyan) } else { Style::new() }),
+                Span::styled(format!("  {}", node.line.status), Color::Blue),
+            ]));
+        }
+        lines.push(Text::raw(""));
     }
     lines
 }
