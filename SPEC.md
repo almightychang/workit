@@ -78,7 +78,8 @@ and the disk holds only the work that is active. The formal model is `spec/work.
 
 - A project is a git repository workit clones, from a URL or a local path:
   `workit project add <name> <url>`. Its id never changes and names it everywhere; its
-  name is any one line, unique, for people.
+  name is any one line, unique, for people. workit does not check that a repository is
+  added only once or that a name matches its repository; that is up to whoever adds it.
 - Layout under `$WORKIT_HOME` (its default location is still open):
 
   ```
