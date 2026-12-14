@@ -63,10 +63,10 @@ fn ask_to_pause(screen: &mut Screen, line: &Line) {
     let question = Text::from("It is still working. Pause it?");
     let keys = Text::from(vec![Span::styled("[y] pause", bold(BLOCKED)), Span::raw("    "), Span::styled("[n] keep going", bold(WORKING))]);
     let title = format!(" {} ", clip(&line.title, 40));
-    let width = (title.chars().count().max(question.width()) + 4) as u16;
-    let area = screen.area().centered(Constraint::Length(width), Constraint::Length(4));
+    let width = (title.chars().count().max(question.width()) + 6) as u16;
+    let area = screen.area().centered(Constraint::Length(width), Constraint::Length(6));
     let block = Block::bordered().border_type(BorderType::Rounded).border_style(Style::new().fg(WAITING)).title(title);
-    let inside = block.inner(area).inner(Margin { horizontal: 1, vertical: 0 });
+    let inside = block.inner(area).inner(Margin { horizontal: 2, vertical: 1 });
     screen.render_widget(Clear, area);
     screen.render_widget(block, area);
     let [ask, answer] = Split::vertical([Constraint::Length(1), Constraint::Length(1)]).areas(inside);
@@ -83,7 +83,7 @@ pub fn work_at(app: &App, area: Rect, column: u16, row: u16) -> Option<String> {
 
 /// The header, the list and the footer, with room around and between them.
 fn areas(screen: Rect) -> [Rect; 3] {
-    let inside = screen.inner(Margin { horizontal: 2, vertical: 1 });
+    let inside = screen.inner(Margin { horizontal: 1, vertical: 0 });
     let one = Constraint::Length(1);
     let [head, _, body, _, foot] = Split::vertical([one, one, Constraint::Fill(1), one, one]).areas(inside);
     [head, body, foot]
