@@ -182,6 +182,7 @@ impl Workit {
                 title: titles.get(id).map(|(title, _)| title.clone()).unwrap_or_default(),
                 blocked: state.is_blocked(work),
                 workspace,
+                conversation: state.sessions.contains_key(id),
                 agent,
             });
         }
@@ -193,6 +194,12 @@ impl Workit {
         let sandbox = SandboxId::new();
         self.request(|state| workspace::launch(state, id, sandbox.clone(), SessionId::new()))?;
         Ok(sandbox)
+    }
+
+    /// Ends the Work's agent; its workspace and conversation stay, so the
+    /// next launch resumes it.
+    pub fn stop(&mut self, id: WorkId) -> Result<(), Error> {
+        self.request(|state| workspace::stop(state, id))
     }
 
     /// The sandbox's screen, its terminal resized to the viewer's first.

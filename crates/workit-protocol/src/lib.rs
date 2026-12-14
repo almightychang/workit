@@ -26,8 +26,11 @@ pub enum Ask {
     Run(Command),
     /// Every Work for the screens: `Reply::Overview`.
     Overview,
-    /// Runs the Work's agent: `Reply::Opened`.
+    /// Runs the Work's agent, resuming its conversation: `Reply::Opened`.
     Launch { work: String },
+    /// Ends the Work's agent, keeping its workspace and conversation:
+    /// `Reply::Done`.
+    Stop { work: String },
     /// A sandbox's screen at this size: `Reply::Screen`.
     Screen { sandbox: String, cols: u16, rows: u16 },
     /// Bytes typed into a sandbox: `Reply::Done`.
@@ -72,6 +75,8 @@ pub struct Line {
     /// A Work it is blocked by is not finished.
     pub blocked: bool,
     pub workspace: Option<Workspace>,
+    /// An agent conversation was started, so launching resumes it.
+    pub conversation: bool,
     pub agent: Option<Agent>,
 }
 

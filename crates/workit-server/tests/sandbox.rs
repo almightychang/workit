@@ -105,6 +105,11 @@ fn the_screens_see_every_work_and_drive_its_sandboxes() {
     let workspace = line.workspace.unwrap();
     assert_eq!(workspace.sandboxes, 1);
     assert!(workspace.memory.is_some_and(|bytes| bytes > 0), "its shell holds memory");
+
+    workit.stop(id.clone()).unwrap();
+    let stopped = line_of(&mut workit);
+    assert_eq!((stopped.agent, stopped.conversation), (None, true), "a stopped agent's conversation stays to resume");
+    assert_eq!(stopped.workspace.map(|workspace| workspace.sandboxes), Some(0));
 }
 
 #[test]

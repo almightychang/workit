@@ -26,6 +26,7 @@ pub enum Input {
     Tab(Tab),
     NextTab,
     Open,
+    Pause,
     Quit,
     Click { work: String, at: Instant },
     /// A key or paste for the attached sandbox, already encoded.
@@ -37,6 +38,7 @@ pub enum Input {
 #[derive(Debug, PartialEq)]
 pub enum Effect {
     Launch(String),
+    Stop(String),
     Type { sandbox: String, bytes: Vec<u8> },
     Quit,
 }
@@ -99,6 +101,10 @@ impl App {
                 Tab::Agents => Tab::Inbox,
             }),
             Input::Open => return self.open(),
+            Input::Pause => {
+                let running = self.selected_line().filter(|line| line.agent.is_some());
+                return running.map(|line| Effect::Stop(line.id.clone())).into_iter().collect();
+            }
             Input::Quit => return vec![Effect::Quit],
             Input::Click { work, at } => {
                 let twice = self.last_click.as_ref().is_some_and(|(last, then)| last == &work && at - *then < DOUBLE_CLICK);
@@ -127,7 +133,8 @@ impl App {
         self.step_vertical(0);
     }
 
-    /// Attaches to the selected Work's agent, or delegates the Work.
+    /// Attaches to the selected Work's agent, or starts it: resuming its
+    /// conversation if it has one, or delegating the Work.
     fn open(&mut self) -> Vec<Effect> {
         let Some(line) = self.selected_line() else { return Vec::new() };
         match &line.agent {
@@ -145,7 +152,8 @@ impl App {
             Tab::Agents => self.all(),
             Tab::Works => {
                 let columns = self.columns();
-                let at = self.column_of_selected(&columns).unwrap_or(0);
+                let first = columns.iter().position(|column| !column.is_empty());
+                let at = self.column_of_selected(&columns).or(first).unwrap_or(0);
                 columns.into_iter().nth(at).unwrap_or_default()
             }
         };
@@ -198,8 +206,9 @@ mod tests {
 
     fn line(id: &str, status: &str, agent: Option<(ProgramStatus, u64)>) -> Line {
         let workspace = agent.map(|_| Workspace { sandboxes: 1, cpu: None, memory: None, disk: None });
+        let conversation = agent.is_some();
         let agent = agent.map(|status| Agent { sandbox: format!("x-{id}"), program: "claude".into(), running: 0, status: Some(status) });
-        Line { id: id.into(), project: None, status: status.into(), title: id.into(), blocked: false, workspace, agent }
+        Line { id: id.into(), project: None, status: status.into(), title: id.into(), blocked: false, workspace, conversation, agent }
     }
 
     fn app() -> App {
@@ -229,6 +238,10 @@ mod tests {
         app.selected = Some("todo".into());
         app.update(Input::Right);
         assert_eq!(app.selected.as_deref(), Some("short"));
+        app.lines.retain(|line| line.status != "to-do");
+        app.selected = None;
+        app.update(Input::Tab(Tab::Works));
+        assert_eq!(app.selected.as_deref(), Some("short"), "an empty first column does not leave nothing selected");
         assert!(app.columns().iter().flatten().all(|line| line.id != "later"));
     }
 
@@ -240,6 +253,15 @@ mod tests {
         app.selected = Some("long".into());
         assert_eq!(app.update(Input::Open), []);
         assert_eq!(app.attached.as_deref(), Some("x-long"));
+    }
+
+    #[test]
+    fn pausing_stops_a_running_agent_only() {
+        let mut app = app();
+        app.selected = Some("work".into());
+        assert_eq!(app.update(Input::Pause), [Effect::Stop("work".into())]);
+        app.selected = Some("todo".into());
+        assert_eq!(app.update(Input::Pause), []);
     }
 
     #[test]

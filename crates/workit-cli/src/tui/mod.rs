@@ -73,6 +73,11 @@ fn drive(terminal: &mut DefaultTerminal, server: &mut Server) -> io::Result<()> 
                         Reply::Refused(reason) => app.notice = Some(reason),
                         other => return Err(unexpected(other)),
                     },
+                    Effect::Stop(work) => match server.ask(Ask::Stop { work })? {
+                        Reply::Done => {}
+                        Reply::Refused(reason) => app.notice = Some(reason),
+                        other => return Err(unexpected(other)),
+                    },
                     Effect::Type { sandbox, bytes } => match server.ask(Ask::Input { sandbox, bytes })? {
                         Reply::Done | Reply::Refused(_) => {}
                         other => return Err(unexpected(other)),
@@ -116,6 +121,7 @@ fn input(app: &App, event: Event, area: ratatui::layout::Rect) -> Option<Input> 
             KeyCode::Left | KeyCode::Char('h') => Some(Input::Left),
             KeyCode::Right | KeyCode::Char('l') => Some(Input::Right),
             KeyCode::Enter => Some(Input::Open),
+            KeyCode::Char('p') => Some(Input::Pause),
             _ => None,
         },
         Event::Mouse(mouse) if mouse.kind == MouseEventKind::Down(MouseButton::Left) => {

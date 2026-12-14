@@ -77,10 +77,13 @@ fn layout<'a>(app: &'a App, body: Rect) -> Layout<'a> {
     match app.tab {
         Tab::Inbox => layout.rows = rows(app.inbox(), body),
         Tab::Agents => {
-            let labels = resource_columns(["agent", "sbx", "up", "cpu", "mem", "disk"].map(String::from));
-            let indent = usize::from(body.width).saturating_sub(RESOURCES);
-            layout.headings.push((Rect { height: 1, ..body }, Text::styled(format!("{:indent$}{labels}", ""), DIM)));
-            layout.rows = rows(app.all(), Rect { y: body.y + 1, height: body.height.saturating_sub(1), ..body });
+            let all = app.all();
+            if !all.is_empty() {
+                let labels = resource_columns(["agent", "sbx", "up", "cpu", "mem", "disk"].map(String::from));
+                let indent = usize::from(body.width).saturating_sub(RESOURCES);
+                layout.headings.push((Rect { height: 1, ..body }, Text::styled(format!("{:indent$}{labels}", ""), DIM)));
+            }
+            layout.rows = rows(all, Rect { y: body.y + 1, height: body.height.saturating_sub(1), ..body });
         }
         Tab::Works => {
             let areas = Split::horizontal([Constraint::Fill(1); COLUMNS.len()]).spacing(3).split(body);
@@ -194,6 +197,7 @@ fn work_row(line: &Line, tick: usize) -> Text<'static> {
 fn icon(line: &Line, tick: usize) -> Span<'static> {
     const SPINNER: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
     let (symbol, style) = match (&line.agent, agent_status(line)) {
+        (None, _) if line.workspace.is_some() && line.conversation => ("‖", Style::new().fg(DIM)),
         (None, _) if line.blocked => ("⊘", Style::new().fg(BLOCKED)),
         (None, _) => (" ", Style::new()),
         (Some(_), None) => ("·", Style::new().fg(DIM)),
@@ -213,11 +217,12 @@ fn footer(app: &App) -> Text<'static> {
         return Text::styled(notice.clone(), BLOCKED);
     }
     let selected = app.selected_line().map(|line| format!("{} {}  {}   ", line.id, project(line), line.title)).unwrap_or_default();
-    let open = if app.selected_line().is_some_and(|line| line.agent.is_some()) { "attach" } else { "delegate" };
-    Text::from(vec![
-        Span::raw(selected),
-        Span::styled(format!("[Enter] {open}  [Tab] switch  [q] quit"), DIM),
-    ])
+    let keys = match app.selected_line() {
+        Some(line) if line.agent.is_some() => "[Enter] attach  [p] pause",
+        Some(line) if line.workspace.is_some() && line.conversation => "[Enter] resume",
+        _ => "[Enter] delegate",
+    };
+    Text::from(vec![Span::raw(selected), Span::styled(format!("{keys}  [Tab] switch  [q] quit"), DIM)])
 }
 
 fn draw_attached(screen: &mut Screen, app: &App, body: Rect, foot: Rect) {
