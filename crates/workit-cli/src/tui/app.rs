@@ -24,7 +24,11 @@ pub enum Input {
     Left,
     Right,
     Tab(Tab),
-    NextTab,
+    /// Shows the selected Work's ticket.
+    Details,
+    /// Moves the ticket up or down by lines.
+    Scroll(i16),
+    Close,
     Open,
     Pause,
     /// The answer to a question the app asked.
@@ -40,6 +44,8 @@ pub enum Input {
 #[derive(Debug, PartialEq)]
 pub enum Effect {
     Launch(String),
+    /// Fetches the Work's ticket for the details.
+    Show(String),
     Stop(String),
     Type { sandbox: String, bytes: Vec<u8> },
     Quit,
@@ -55,12 +61,15 @@ pub struct App {
     pub notice: Option<String>,
     /// The Work whose working agent waits for a yes before it is paused.
     pub pausing: Option<String>,
+    /// The selected Work's ticket, shown over the list, and how far down it
+    /// is scrolled.
+    pub details: Option<(String, u16)>,
     last_click: Option<(String, Instant)>,
 }
 
 impl App {
     pub fn new() -> App {
-        App { lines: Vec::new(), tab: Tab::Inbox, selected: None, attached: None, screen: None, notice: None, pausing: None, last_click: None }
+        App { lines: Vec::new(), tab: Tab::Inbox, selected: None, attached: None, screen: None, notice: None, pausing: None, details: None, last_click: None }
     }
 
     /// Works whose agent waits for a person, longest waiting first.
@@ -99,11 +108,13 @@ impl App {
             Input::Left => self.step_column(-1),
             Input::Right => self.step_column(1),
             Input::Tab(tab) => self.show_tab(tab),
-            Input::NextTab => self.show_tab(match self.tab {
-                Tab::Inbox => Tab::Works,
-                Tab::Works => Tab::Agents,
-                Tab::Agents => Tab::Inbox,
-            }),
+            Input::Details => return self.selected_line().map(|line| Effect::Show(line.id.clone())).into_iter().collect(),
+            Input::Scroll(by) => {
+                if let Some((_, scroll)) = &mut self.details {
+                    *scroll = scroll.saturating_add_signed(by);
+                }
+            }
+            Input::Close => self.details = None,
             Input::Open => return self.open(),
             Input::Pause => match self.selected_line().filter(|line| line.agent.is_some()) {
                 Some(line) if agent_status(line).is_some_and(|(status, _)| status == ProgramStatus::Working) => {
@@ -264,6 +275,20 @@ mod tests {
         app.selected = Some("long".into());
         assert_eq!(app.update(Input::Open), []);
         assert_eq!(app.attached.as_deref(), Some("x-long"));
+    }
+
+    #[test]
+    fn details_ask_for_the_selected_ticket_and_scroll_no_higher_than_its_top() {
+        let mut app = app();
+        assert_eq!(app.update(Input::Details), []);
+        app.selected = Some("todo".into());
+        assert_eq!(app.update(Input::Details), [Effect::Show("todo".into())]);
+        app.details = Some(("ticket".into(), 0));
+        app.update(Input::Scroll(-3));
+        app.update(Input::Scroll(2));
+        assert_eq!(app.details, Some(("ticket".into(), 2)));
+        app.update(Input::Close);
+        assert_eq!(app.details, None);
     }
 
     #[test]

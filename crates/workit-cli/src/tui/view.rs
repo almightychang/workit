@@ -5,7 +5,7 @@ use ratatui::Frame as Screen;
 use ratatui::layout::{Constraint, Layout as Split, Margin, Position, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line as Text, Span};
-use ratatui::widgets::{Block, BorderType, Clear};
+use ratatui::widgets::{Block, BorderType, Clear, Padding, Paragraph, Wrap};
 use workit_protocol::{Frame, Line, ProgramStatus, Workspace};
 
 use super::app::{App, COLUMNS, Tab, agent_status};
@@ -53,9 +53,23 @@ pub fn draw(screen: &mut Screen, app: &App, tick: usize) {
         screen.render_widget(Text::styled(empty, DIM), body);
     }
     screen.render_widget(footer(app), foot);
+    if let Some((ticket, scroll)) = &app.details {
+        show_details(screen, app, ticket, *scroll);
+    }
     if let Some(line) = app.pausing.as_ref().and_then(|id| app.lines.iter().find(|line| &line.id == id)) {
         ask_to_pause(screen, line);
     }
+}
+
+/// The selected Work's ticket over most of the screen.
+fn show_details(screen: &mut Screen, app: &App, ticket: &str, scroll: u16) {
+    let area = screen.area().centered(Constraint::Percentage(85), Constraint::Percentage(85));
+    let title = app.selected_line().map(|line| format!(" {} ", line.title)).unwrap_or_default();
+    let keys = Text::styled(" [j/k] scroll  [Tab] close ", DIM).right_aligned();
+    let block = Block::bordered().border_type(BorderType::Rounded).border_style(Style::new().fg(Color::Blue)).title(title).title_bottom(keys);
+    let text = Paragraph::new(ticket).wrap(Wrap { trim: false }).scroll((scroll, 0)).block(block.padding(Padding::horizontal(1)));
+    screen.render_widget(Clear, area);
+    screen.render_widget(text, area);
 }
 
 /// Asks in the middle of the screen whether to pause a working agent.
@@ -244,7 +258,7 @@ fn footer(app: &App) -> Text<'static> {
         Some(line) if line.workspace.is_some() && line.conversation => "[Enter] resume",
         _ => "[Enter] delegate",
     };
-    Text::from(vec![Span::raw(selected), Span::styled(format!("{keys}  [Tab] switch  [q] quit"), DIM)])
+    Text::from(vec![Span::raw(selected), Span::styled(format!("{keys}  [Tab] details  [q] quit"), DIM)])
 }
 
 fn draw_attached(screen: &mut Screen, app: &App, body: Rect, foot: Rect) {

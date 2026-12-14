@@ -5,6 +5,7 @@
 mod app;
 mod view;
 
+use std::env;
 use std::io;
 use std::path::Path;
 use std::time::{Duration, Instant};
@@ -16,7 +17,7 @@ use ratatui::crossterm::event::{
 };
 use ratatui::crossterm::execute;
 use terminput::Encoding;
-use workit_protocol::{Ask, Reply};
+use workit_protocol::{Ask, Command, Reply};
 
 use crate::client::{Server, unexpected};
 use app::{App, Effect, Input, Tab};
@@ -73,6 +74,17 @@ fn drive(terminal: &mut DefaultTerminal, server: &mut Server) -> io::Result<()> 
                         Reply::Refused(reason) => app.notice = Some(reason),
                         other => return Err(unexpected(other)),
                     },
+                    Effect::Show(work) => {
+                        let show = Command { args: vec!["show".into(), work], dir: env::current_dir()?, stdin: None, sandbox: None };
+                        match server.ask(Ask::Run(show))? {
+                            Reply::Output(output) if output.code == 0 => {
+                                app.details = Some((String::from_utf8_lossy(&output.stdout).into_owned(), 0));
+                            }
+                            Reply::Output(output) => app.notice = Some(String::from_utf8_lossy(&output.stderr).trim().to_owned()),
+                            Reply::Refused(reason) => app.notice = Some(reason),
+                            other => return Err(unexpected(other)),
+                        }
+                    }
                     Effect::Stop(work) => match server.ask(Ask::Stop { work })? {
                         Reply::Done => {}
                         Reply::Refused(reason) => app.notice = Some(reason),
@@ -108,6 +120,25 @@ fn input(app: &App, event: Event, area: ratatui::layout::Rect) -> Option<Input> 
             _ => None,
         };
     }
+    if app.details.is_some() {
+        return match event {
+            Event::Key(key) if key.kind == KeyEventKind::Release => None,
+            Event::Key(key) => match key.code {
+                KeyCode::Up | KeyCode::Char('k') => Some(Input::Scroll(-1)),
+                KeyCode::Down | KeyCode::Char('j') => Some(Input::Scroll(1)),
+                KeyCode::PageUp => Some(Input::Scroll(-10)),
+                KeyCode::PageDown | KeyCode::Char(' ') => Some(Input::Scroll(10)),
+                KeyCode::Tab | KeyCode::Esc | KeyCode::Char('q') => Some(Input::Close),
+                _ => None,
+            },
+            Event::Mouse(mouse) => match mouse.kind {
+                MouseEventKind::ScrollUp => Some(Input::Scroll(-3)),
+                MouseEventKind::ScrollDown => Some(Input::Scroll(3)),
+                _ => None,
+            },
+            _ => None,
+        };
+    }
     if app.pausing.is_some() {
         return match event {
             Event::Key(key) if key.kind == KeyEventKind::Release => None,
@@ -122,7 +153,7 @@ fn input(app: &App, event: Event, area: ratatui::layout::Rect) -> Option<Input> 
             KeyCode::Char('1') => Some(Input::Tab(Tab::Inbox)),
             KeyCode::Char('2') => Some(Input::Tab(Tab::Works)),
             KeyCode::Char('3') => Some(Input::Tab(Tab::Agents)),
-            KeyCode::Tab => Some(Input::NextTab),
+            KeyCode::Tab => Some(Input::Details),
             KeyCode::Up | KeyCode::Char('k') => Some(Input::Up),
             KeyCode::Down | KeyCode::Char('j') => Some(Input::Down),
             KeyCode::Left | KeyCode::Char('h') => Some(Input::Left),

@@ -157,7 +157,7 @@ and the disk holds only the work that is active. The formal model is `spec/work.
 
 - Goal: click any running agent and talk to it with a full terminal, from the local
   machine or over SSH from several machines.
-- The TUI has three views, switched with 1, 2, 3 or Tab, each one list driven by keys
+- The TUI has three views, switched with 1, 2 or 3, each one list driven by keys
   or the mouse:
   - **Inbox** lists the Works whose agent waits for a person (any reported status
     but working), longest waiting first.
@@ -174,6 +174,9 @@ and the disk holds only the work that is active. The formal model is `spec/work.
   - d pauses the selected Work's agent, asking first while it works: it stops, ending
     its sandbox, while the workspace and conversation stay, and the Work shows ◌.
     Enter resumes it.
+  - Tab shows the selected Work's ticket, as `workit show` prints it, over most of the
+    screen; it scrolls and closes with Tab or Esc. It is read-only: agents change
+    tickets.
 - The server owns each sandbox's screen: a PTY feeding a libghostty-vt terminal
   (crates.io `libghostty-vt`, built with Zig). Clients are thin: they draw the screen
   frames the server sends and forward keys, encoded as a terminal would send them.
