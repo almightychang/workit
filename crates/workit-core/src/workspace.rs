@@ -6,7 +6,7 @@ use crate::{Refused, SandboxId, SessionId, State, WorkId, refused};
 
 /// Opens a shell for a person, making the workspace if needed.
 pub fn open(state: &mut State, sandbox: SandboxId, id: WorkId) -> Result<(), Refused> {
-    check_closed(state, &sandbox)?;
+    state.check_free(&sandbox)?;
     create(state, &id)?;
     state.sandboxes.insert(sandbox, id);
     Ok(())
@@ -27,11 +27,9 @@ pub fn launch(state: &mut State, id: WorkId, sandbox: SandboxId, fresh: SessionI
     if !state.is_idle(&id) {
         return Err(refused!("{id}'s agent is already running"));
     }
-    check_closed(state, &sandbox)?;
+    state.check_free(&sandbox)?;
     if !state.sessions.contains_key(&id) {
-        if state.sessions.values().any(|session| session == &fresh) {
-            return Err(refused!("session {fresh} belongs to another Work"));
-        }
+        state.check_unused(&fresh)?;
         state.sessions.insert(id.clone(), fresh);
     }
     run(state, sandbox, id);
@@ -44,13 +42,16 @@ pub fn stop(state: &mut State, id: WorkId) -> Result<(), Refused> {
     close(state, sandbox)
 }
 
-/// The host died and the server came back: every agent that was running
-/// runs again in a sandbox of its own, resuming its conversation, every shell is
-/// gone, and what can be released now is.
+/// The host died and the server came back: every agent that was running,
+/// the Desk included, runs again in a sandbox of its own, resuming its
+/// conversation, every shell is gone, and what can be released now is.
 pub fn restart(state: &mut State, mut new_sandbox: impl FnMut() -> SandboxId) -> Result<(), Refused> {
     state.sandboxes.clear();
     for id in std::mem::take(&mut state.running).into_keys() {
         run(state, new_sandbox(), id);
+    }
+    if state.desk.sandbox.is_some() {
+        state.desk.sandbox = Some(new_sandbox());
     }
     for id in state.workspaces.clone() {
         settle(state, &id);
@@ -102,8 +103,4 @@ fn create(state: &mut State, id: &WorkId) -> Result<(), Refused> {
     }
     state.workspaces.insert(id.clone());
     Ok(())
-}
-
-fn check_closed(state: &State, sandbox: &SandboxId) -> Result<(), Refused> {
-    if state.sandboxes.contains_key(sandbox) { Err(refused!("sandbox {sandbox} is already open")) } else { Ok(()) }
 }

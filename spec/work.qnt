@@ -27,6 +27,10 @@
 //              Work's sandboxes may change the ticket.
 //              The agent keeps its own transcript outside the workspace;
 //              whether a resume finds it is the agent's business
+//   Desk       the one session that belongs to no Work: a person's agent for
+//              creating, moving and delegating Works. Its sandbox is no
+//              Work's, so its requests count as from outside; like a Work's
+//              session it resumes on every later launch and after a restart
 //
 // What a person asks for connects them:
 //
@@ -64,6 +68,7 @@ module work {
     works: Id -> Status,
     projectOf: Id -> Project,
     sessions: Id -> SessionId,        // each Work's agent conversation, once started
+    desk: Set[SessionId],             // the Desk's conversation, once started: at most one
   }
 
   // What exists on disk and in the host.
@@ -71,6 +76,7 @@ module work {
     workspaces: Set[Id],              // Active Works
     sandboxes: SandboxId -> Id,       // open sandboxes and the Work they belong to
     running: Id -> SandboxId,         // Works whose agent runs, and the sandbox it runs in
+    desk: Set[SandboxId],             // the Desk's sandbox while it runs: at most one
   }
 
   var db: Db
@@ -133,9 +139,17 @@ module work {
   val agentInsideSandbox = host.running.keys().forall(w =>
     host.running.get(w).in(host.sandboxes.keys()) and host.sandboxes.get(host.running.get(w)) == w)
 
-  // No two Works resume the same conversation.
-  val sessionsAreTheirOwn = db.sessions.keys().forall(v => db.sessions.keys().forall(w =>
-    db.sessions.get(v) == db.sessions.get(w) implies v == w))
+  // No two Works, nor a Work and the Desk, resume the same conversation.
+  val sessionsAreTheirOwn = and {
+    db.sessions.keys().forall(v => db.sessions.keys().forall(w => db.sessions.get(v) == db.sessions.get(w) implies v == w)),
+    db.sessions.keys().forall(w => not(db.sessions.get(w).in(db.desk))),
+  }
+
+  // The Desk is one: one conversation, one sandbox, recorded while it runs,
+  // and that sandbox is no Work's.
+  val deskIsOne = db.desk.size() <= 1 and host.desk.size() <= 1
+  val deskIsRecorded = host.desk != Set() implies db.desk != Set()
+  val deskSandboxIsItsOwn = host.desk.intersect(host.sandboxes.keys()) == Set()
 
   // A finished Work keeps its workspace only while a sandbox is open in it.
   val finishedIsReleased = active.forall(w => isFinished(db.works.get(w)) implies isHeld(host, w))
@@ -148,8 +162,8 @@ module work {
   val sandboxInsideWorkspace = host.sandboxes.keys().forall(x => host.sandboxes.get(x).in(active))
 
   action init = all {
-    db' = { projects: Set(), works: Map(), projectOf: Map(), sessions: Map() },
-    host' = { workspaces: Set(), sandboxes: Map(), running: Map() },
+    db' = { projects: Set(), works: Map(), projectOf: Map(), sessions: Map(), desk: Set() },
+    host' = { workspaces: Set(), sandboxes: Map(), running: Map(), desk: Set() },
   }
 
   // ---- Project ----
@@ -230,9 +244,11 @@ module work {
   // ---- Sandbox ----
 
   // A shell for a person. Like launching, it makes the workspace if the Work has none.
+  def isFree(x: SandboxId): bool = not(x.in(host.sandboxes.keys())) and not(x.in(host.desk))
+
   def canOpen(w: Id, x: SandboxId): bool = and {
     w.in(active) or canCreateWorkspace(w),
-    not(x.in(host.sandboxes.keys())),
+    isFree(x),
   }
 
   action openSandbox(x: SandboxId, w: Id): bool = all {
@@ -264,9 +280,11 @@ module work {
   def canLaunch(w: Id, x: SandboxId, s: SessionId): bool = and {
     w.in(active) or canCreateWorkspace(w),
     isIdle(host, w),
-    not(x.in(host.sandboxes.keys())),
-    w.in(db.sessions.keys()) or db.sessions.keys().forall(v => db.sessions.get(v) != s),
+    isFree(x),
+    w.in(db.sessions.keys()) or isUnused(s),
   }
+
+  def isUnused(s: SessionId): bool = db.sessions.keys().forall(v => db.sessions.get(v) != s) and not(s.in(db.desk))
 
   action launch(w: Id, x: SandboxId, s: SessionId): bool = all {
     canLaunch(w, x, s),
@@ -284,10 +302,36 @@ module work {
     become(db, host),
   }
 
+  // ---- Desk ----
+
+  // Runs the Desk in sandbox x: it resumes its conversation, or starts one as
+  // s the first time.
+  def canLaunchDesk(x: SandboxId, s: SessionId): bool = and {
+    host.desk == Set(),
+    isFree(x),
+    db.desk != Set() or isUnused(s),
+  }
+
+  action launchDesk(x: SandboxId, s: SessionId): bool = all {
+    canLaunchDesk(x, s),
+    become({ ...db, desk: if (db.desk == Set()) Set(s) else db.desk }, { ...host, desk: Set(x) }),
+  }
+
+  action launchDeskRefused(x: SandboxId, s: SessionId): bool = all {
+    not(canLaunchDesk(x, s)),
+    become(db, host),
+  }
+
+  // The Desk exits or a person stops it.
+  action stopDesk: bool = all {
+    host.desk != Set(),
+    become(db, { ...host, desk: Set() }),
+  }
+
   // ---- what happens around the server ----
 
-  // The host dies and the server comes back: every agent that was running
-  // runs again, resuming its session, and every shell is gone. The spec keeps
+  // The host dies and the server comes back: every agent that was running,
+  // the Desk included, runs again, resuming its session, and every shell is gone. The spec keeps
   // each agent's sandbox id; the server may give it a new one.
   action restart =
     val agents = host.running.keys().map(w => host.running.get(w))
@@ -313,6 +357,7 @@ module work {
       openSandbox(x, w), openSandboxRefused(x, w), closeSandbox(x),
       stop(w),
       launch(w, x, s), launchRefused(w, x, s),
+      launchDesk(x, s), launchDeskRefused(x, s), stopDesk,
       restart,
     }
   }
@@ -387,4 +432,14 @@ module work {
       .expect(not(canCreateWorkspace("a")))
       .then(apply(Outside, "a", ToDo)).then(openSandbox("x1", "a"))
       .expect(active == Set("a"))
+
+  run deskResumesItsConversationAndActsFromOutsideTest =
+    init.then(addProject("p")).then(createWork("a", In("p"))).then(launchDesk("x1", "s1"))
+      .expect(not(canLaunch("a", "x1", "s2")) and not(canLaunch("a", "x2", "s1")))
+      .then(launch("a", "x2", "s2"))
+      .expect(not(canApply(Inside("x1"), "a")))
+      .then(stopDesk).then(launchDesk("x3", "s3"))
+      .expect(db.desk == Set("s1") and host.desk == Set("x3"))
+      .then(restart)
+      .expect(host.desk == Set("x3") and host.running.keys() == Set("a"))
 }

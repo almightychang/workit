@@ -32,7 +32,8 @@ and the disk holds only the work that is active. The formal model is `spec/work.
 - A **workspace** is the folder a Work's code lives in. A **sandbox** is one program
   (an agent or a shell) confined with bwrap inside that workspace; it closes when the
   program ends. A **session** is a Work's one agent conversation: the first launch
-  starts it and every later launch resumes it.
+  starts it and every later launch resumes it. The Desk's is the one session that
+  belongs to no Work.
 - One agent runs per Work at a time. Parallel work means separate Works.
 - People work inside sandboxes too, the same way agents do.
 - Relations are information only: edit refuses missing targets and cycles, and nothing
@@ -161,6 +162,20 @@ and the disk holds only the work that is active. The formal model is `spec/work.
 - Terminals do not survive a server restart or a reboot. Sessions that were running come
   back on restart: every agent that was running runs again in a new sandbox, resuming
   its session by id, and every shell is gone.
+
+## Desk
+
+- The Desk is one agent per home that belongs to no Work: a person talks to it to create
+  Works, set their status, body and relations, and delegate them. It is the one session
+  outside a Work.
+- It runs in a sandbox like any agent, in `desk/` in the home: it reads everything and
+  writes only there. Its sandbox is no Work's, so its requests count as from outside:
+  like a person, it cannot change a ticket while that Work's agent runs.
+- Its conversation is kept like a Work's: the first launch starts it, later ones resume
+  it, and a restart runs it again if it was running. Its guide says how to use workit
+  for all Works rather than one.
+- It delegates with `workit launch <id>`, which runs a Work's agent as the TUI's Enter
+  does; a person may run it too.
 
 ## Terminals
 

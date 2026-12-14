@@ -12,7 +12,7 @@ use crate::Error;
 use jiff::Timestamp;
 use jiff::civil::Date;
 use rusqlite::{Connection, OptionalExtension, Row, Transaction, TransactionBehavior, params};
-use workit_core::{Project, Refused, Relation, RelationKind, SessionId, State, Status, Url, Work, WorkId};
+use workit_core::{Desk, Project, Refused, Relation, RelationKind, SessionId, State, Status, Url, Work, WorkId};
 
 /// What people write in a Work.
 #[derive(Debug, Clone, PartialEq)]
@@ -207,6 +207,12 @@ fn schema() -> String {
             sandbox TEXT NOT NULL UNIQUE,
             FOREIGN KEY (sandbox, work) REFERENCES sandboxes (id, work)  -- agentInsideSandbox
         ) STRICT;
+
+        CREATE TABLE IF NOT EXISTS desk (
+            one     INTEGER PRIMARY KEY CHECK (one = 1),  -- deskIsOne
+            session TEXT NOT NULL,                        -- deskIsRecorded
+            sandbox TEXT
+        ) STRICT;
         "
     )
 }
@@ -235,6 +241,12 @@ fn read(connection: &Connection) -> Result<State, Error> {
         workspaces: rows(connection, "SELECT work FROM workspaces", |row| parsed(row, 0))?,
         sandboxes: rows(connection, "SELECT id, work FROM sandboxes", |row| Ok((text(row, 0)?, parsed(row, 1)?)))?,
         running: rows(connection, "SELECT work, sandbox FROM running", |row| Ok((parsed(row, 0)?, text(row, 1)?)))?,
+        desk: rows::<Vec<Desk>, _>(connection, "SELECT session, sandbox FROM desk", |row| {
+            let sandbox: Option<String> = row.get(1)?;
+            Ok(Desk { session: Some(text(row, 0)?), sandbox: sandbox.map(|id| id.as_str().into()) })
+        })?
+        .pop()
+        .unwrap_or_default(),
     })
 }
 
@@ -337,6 +349,15 @@ fn write(transaction: &Transaction, before: &State, after: &State) -> Result<(),
     }
     for (work, sandbox) in changed(&before.running, &after.running) {
         execute("INSERT INTO running (work, sandbox) VALUES (?1, ?2)", &[&work.to_string(), &sandbox.to_string()])?;
+    }
+    if before.desk != after.desk
+        && let Some(session) = &after.desk.session
+    {
+        transaction.execute(
+            "INSERT INTO desk (one, session, sandbox) VALUES (1, ?1, ?2)
+             ON CONFLICT (one) DO UPDATE SET session = excluded.session, sandbox = excluded.sandbox",
+            params![session.to_string(), after.desk.sandbox.as_ref().map(ToString::to_string)],
+        )?;
     }
     Ok(())
 }

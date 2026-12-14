@@ -2,6 +2,7 @@
 //! An action changes a `State` or refuses; it does no IO. The server stores
 //! what changed and makes the disk and the sandboxes follow.
 
+pub mod desk;
 mod id;
 pub mod project;
 pub mod work;
@@ -10,6 +11,7 @@ pub mod workspace;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
+pub use desk::Desk;
 pub use id::{ProjectId, SandboxId, SessionId, Url, WorkId};
 pub use project::{InvalidProjectName, Project, ProjectName};
 pub use work::{Actor, Relation, RelationKind, Status, Work};
@@ -31,6 +33,7 @@ pub struct State {
     pub sandboxes: BTreeMap<SandboxId, WorkId>,
     /// Works whose agent runs, and the sandbox it runs in.
     pub running: BTreeMap<WorkId, SandboxId>,
+    pub desk: Desk,
 }
 
 impl State {
@@ -64,6 +67,18 @@ impl State {
 
     pub fn sandboxes_of<'a>(&'a self, id: &'a WorkId) -> impl Iterator<Item = &'a SandboxId> {
         self.sandboxes.iter().filter(move |(_, work)| *work == id).map(|(sandbox, _)| sandbox)
+    }
+
+    /// Refuses a sandbox id already open, a Work's or the Desk's.
+    pub(crate) fn check_free(&self, sandbox: &SandboxId) -> Result<(), Refused> {
+        let open = self.sandboxes.contains_key(sandbox) || self.desk.sandbox.as_ref() == Some(sandbox);
+        if open { Err(refused!("sandbox {sandbox} is already open")) } else { Ok(()) }
+    }
+
+    /// Refuses a session id that is already a Work's or the Desk's conversation.
+    pub(crate) fn check_unused(&self, session: &SessionId) -> Result<(), Refused> {
+        let used = self.sessions.values().any(|used| used == session) || self.desk.session.as_ref() == Some(session);
+        if used { Err(refused!("session {session} is already another's")) } else { Ok(()) }
     }
 
     /// Kept from release by an open sandbox.

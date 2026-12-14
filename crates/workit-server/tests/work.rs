@@ -8,7 +8,7 @@ mod spec;
 use std::collections::{BTreeMap, BTreeSet};
 
 use tempfile::TempDir;
-use workit_core::{Actor, Project, ProjectId, Refused, SandboxId, SessionId, State, Work, project, work, workspace};
+use workit_core::{Actor, Project, ProjectId, Refused, SandboxId, SessionId, State, Work, desk, project, work, workspace};
 use workit_server::Error;
 use workit_server::store::Store;
 use quint_connect::*;
@@ -29,6 +29,7 @@ struct Db {
     works: BTreeMap<Id, SpecStatus>,
     project_of: BTreeMap<Id, SpecProject>,
     sessions: BTreeMap<Id, Id>,
+    desk: BTreeSet<Id>,
 }
 
 #[derive(Debug, PartialEq, Deserialize)]
@@ -36,6 +37,7 @@ struct Host {
     workspaces: BTreeSet<Id>,
     sandboxes: BTreeMap<Id, Id>,
     running: BTreeMap<Id, Id>,
+    desk: BTreeSet<Id>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -147,11 +149,13 @@ impl quint_connect::State<WorkDriver> for SpecState {
                 project_of: state.works.iter().map(|(id, w)| (spec_id(id), spec_place(&w.project))).collect(),
                 works: state.works.iter().map(|(id, w)| (spec_id(id), spec_status(w.status))).collect(),
                 sessions: state.sessions.iter().map(|(id, s)| (spec_id(id), s.to_string())).collect(),
+                desk: state.desk.session.iter().map(ToString::to_string).collect(),
             },
             host: Host {
                 workspaces: state.workspaces.iter().map(spec_id).collect(),
                 sandboxes: state.sandboxes.iter().map(|(x, id)| (x.to_string(), spec_id(id))).collect(),
                 running: state.running.iter().map(|(id, x)| (spec_id(id), x.to_string())).collect(),
+                desk: state.desk.sandbox.iter().map(ToString::to_string).collect(),
             },
         })
     }
@@ -224,8 +228,18 @@ impl Driver for WorkDriver {
                 let (id, sandbox, fresh) = (work_id(&w), sandbox(&x), session(&s));
                 self.refused(|state| workspace::launch(state, id, sandbox, fresh))?
             },
-restart => {
-                let mut sandboxes = self.state()?.running.into_values();
+            launchDesk(x, s) => {
+                let (sandbox, fresh) = (sandbox(&x), session(&s));
+                self.request(|state| desk::launch(state, sandbox, fresh))?
+            },
+            launchDeskRefused(x, s) => {
+                let (sandbox, fresh) = (sandbox(&x), session(&s));
+                self.refused(|state| desk::launch(state, sandbox, fresh))?
+            },
+            stopDesk => self.request(desk::stop)?,
+            restart => {
+                let state = self.state()?;
+                let mut sandboxes = state.running.into_values().chain(state.desk.sandbox);
                 self.request(|state| workspace::restart(state, || sandboxes.next().expect("one per running agent")))?
             },
         })
