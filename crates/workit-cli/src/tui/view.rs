@@ -292,7 +292,7 @@ fn work_row(line: &Line, tick: usize) -> Text<'static> {
 fn icon(line: &Line, tick: usize) -> Span<'static> {
     const SPINNER: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
     let (symbol, style) = match (&line.agent, agent_status(line)) {
-        (None, _) if line.workspace.is_some() && line.conversation => ("☾", Style::new().fg(WAITING)),
+        (None, _) if line.workspace.is_some() && line.conversation => ("☾", Style::new().fg(DIM)),
         (None, _) => ("", Style::new()),
         (Some(_), None | Some((ProgramStatus::Working, _))) => (SPINNER[tick % SPINNER.len()], Style::new().fg(WORKING)),
         (Some(_), Some(_)) => ("!", bold(BLOCKED)),
