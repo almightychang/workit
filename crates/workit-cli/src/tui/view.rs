@@ -14,7 +14,7 @@ const WORKING: Color = Color::Green;
 const BLOCKED: Color = Color::Red;
 const DIM: Color = Color::DarkGray;
 /// The cells an icon takes, a space after it included.
-const ICON: usize = 3;
+const ICON: usize = 2;
 
 /// Where the headings and the Works' rows go, and how each row reads.
 struct Layout<'a> {
@@ -199,7 +199,7 @@ fn work_row(line: &Line, tick: usize) -> Text<'static> {
 fn icon(line: &Line, tick: usize) -> Span<'static> {
     const SPINNER: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
     let (symbol, style) = match (&line.agent, agent_status(line)) {
-        (None, _) if line.workspace.is_some() && line.conversation => ("zᶻ", Style::new().fg(DIM)),
+        (None, _) if line.workspace.is_some() && line.conversation => ("◌", Style::new().fg(DIM)),
         (None, _) if line.blocked => ("⊘", Style::new().fg(BLOCKED)),
         (None, _) => (" ", Style::new()),
         (Some(_), None) => ("·", Style::new().fg(DIM)),
@@ -218,9 +218,12 @@ fn footer(app: &App) -> Text<'static> {
     if let Some(notice) = &app.notice {
         return Text::styled(notice.clone(), BLOCKED);
     }
+    if let Some(line) = app.pausing.as_ref().and_then(|id| app.lines.iter().find(|line| &line.id == id)) {
+        return Text::styled(format!("{} is working. Pause it?  [y] pause  [n] keep going", line.title), WAITING);
+    }
     let selected = app.selected_line().map(|line| format!("{} {}  {}   ", line.id, project(line), line.title)).unwrap_or_default();
     let keys = match app.selected_line() {
-        Some(line) if line.agent.is_some() => "[Enter] attach  [p] pause",
+        Some(line) if line.agent.is_some() => "[Enter] attach  [d] pause",
         Some(line) if line.workspace.is_some() && line.conversation => "[Enter] resume",
         _ => "[Enter] delegate",
     };

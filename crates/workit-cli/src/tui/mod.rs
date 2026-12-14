@@ -108,6 +108,13 @@ fn input(app: &App, event: Event, area: ratatui::layout::Rect) -> Option<Input> 
             _ => None,
         };
     }
+    if app.pausing.is_some() {
+        return match event {
+            Event::Key(key) if key.kind == KeyEventKind::Release => None,
+            Event::Key(key) => Some(Input::Answer(key.code == KeyCode::Char('y'))),
+            _ => None,
+        };
+    }
     match event {
         Event::Key(key) if key.kind != KeyEventKind::Release => match key.code {
             KeyCode::Char('q') => Some(Input::Quit),
@@ -121,7 +128,7 @@ fn input(app: &App, event: Event, area: ratatui::layout::Rect) -> Option<Input> 
             KeyCode::Left | KeyCode::Char('h') => Some(Input::Left),
             KeyCode::Right | KeyCode::Char('l') => Some(Input::Right),
             KeyCode::Enter => Some(Input::Open),
-            KeyCode::Char('p') => Some(Input::Pause),
+            KeyCode::Char('d') => Some(Input::Pause),
             _ => None,
         },
         Event::Mouse(mouse) if mouse.kind == MouseEventKind::Down(MouseButton::Left) => {

@@ -27,6 +27,8 @@ pub enum Input {
     NextTab,
     Open,
     Pause,
+    /// The answer to a question the app asked.
+    Answer(bool),
     Quit,
     Click { work: String, at: Instant },
     /// A key or paste for the attached sandbox, already encoded.
@@ -51,12 +53,14 @@ pub struct App {
     pub attached: Option<String>,
     pub screen: Option<Frame>,
     pub notice: Option<String>,
+    /// The Work whose working agent waits for a yes before it is paused.
+    pub pausing: Option<String>,
     last_click: Option<(String, Instant)>,
 }
 
 impl App {
     pub fn new() -> App {
-        App { lines: Vec::new(), tab: Tab::Inbox, selected: None, attached: None, screen: None, notice: None, last_click: None }
+        App { lines: Vec::new(), tab: Tab::Inbox, selected: None, attached: None, screen: None, notice: None, pausing: None, last_click: None }
     }
 
     /// Works whose agent waits for a person, longest waiting first.
@@ -101,9 +105,16 @@ impl App {
                 Tab::Agents => Tab::Inbox,
             }),
             Input::Open => return self.open(),
-            Input::Pause => {
-                let running = self.selected_line().filter(|line| line.agent.is_some());
-                return running.map(|line| Effect::Stop(line.id.clone())).into_iter().collect();
+            Input::Pause => match self.selected_line().filter(|line| line.agent.is_some()) {
+                Some(line) if agent_status(line).is_some_and(|(status, _)| status == ProgramStatus::Working) => {
+                    self.pausing = Some(line.id.clone());
+                }
+                Some(line) => return vec![Effect::Stop(line.id.clone())],
+                None => {}
+            },
+            Input::Answer(yes) => {
+                let pausing = self.pausing.take();
+                return pausing.filter(|_| yes).map(Effect::Stop).into_iter().collect();
             }
             Input::Quit => return vec![Effect::Quit],
             Input::Click { work, at } => {
@@ -256,12 +267,19 @@ mod tests {
     }
 
     #[test]
-    fn pausing_stops_a_running_agent_only() {
+    fn pausing_asks_first_only_while_the_agent_works() {
         let mut app = app();
-        app.selected = Some("work".into());
-        assert_eq!(app.update(Input::Pause), [Effect::Stop("work".into())]);
+        app.selected = Some("short".into());
+        assert_eq!(app.update(Input::Pause), [Effect::Stop("short".into())]);
         app.selected = Some("todo".into());
         assert_eq!(app.update(Input::Pause), []);
+
+        app.selected = Some("work".into());
+        assert_eq!(app.update(Input::Pause), []);
+        assert_eq!(app.update(Input::Answer(false)), []);
+        assert_eq!(app.update(Input::Pause), []);
+        assert_eq!(app.update(Input::Answer(true)), [Effect::Stop("work".into())]);
+        assert_eq!(app.pausing, None);
     }
 
     #[test]
