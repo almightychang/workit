@@ -7,7 +7,7 @@ use std::path::PathBuf;
 use std::process::Command;
 
 use crate::Error;
-use workit_core::{Change, ProjectId, Refused, Server, WorkId};
+use workit_core::{Change, ProjectId, Server, WorkId, refused};
 use crate::sandbox::Mounts;
 
 pub struct Disk {
@@ -88,7 +88,7 @@ impl Disk {
 }
 
 fn project_of(server: &Server, id: WorkId) -> Result<ProjectId, Error> {
-    server.db().works.ticket(id)?.project.ok_or(Error::Refused(Refused::NoProject(id)))
+    server.db().works.ticket(id)?.project.ok_or(Error::from(refused!("{id} has no project to make a workspace from")))
 }
 
 fn git(cwd: &str, args: &[&str]) -> Result<(), Error> {

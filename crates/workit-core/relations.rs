@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::{Refused, RelationKind, Ticket, WorkId};
+use crate::{Refused, RelationKind, Ticket, WorkId, refused};
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum Problem {
@@ -27,7 +27,7 @@ impl Works {
     }
 
     pub fn ticket(&self, id: WorkId) -> Result<&Ticket, Refused> {
-        self.tickets.get(&id).ok_or(Refused::UnknownWork(id))
+        self.tickets.get(&id).ok_or(refused!("no Work {id}"))
     }
 
     pub fn create(&mut self, id: WorkId, ticket: Ticket) -> Result<(), Refused> {
@@ -45,7 +45,7 @@ impl Works {
 
     pub fn accepts_new(&self, id: WorkId, ticket: &Ticket) -> Result<(), Refused> {
         if self.tickets.contains_key(&id) {
-            return Err(Refused::WorkExists(id));
+            return Err(refused!("Work {id} already exists"));
         }
         self.keeps_shape(id, ticket)
     }
@@ -53,7 +53,7 @@ impl Works {
     /// A finished Work only reopens, and relations stay well formed.
     pub fn accepts(&self, id: WorkId, ticket: &Ticket) -> Result<(), Refused> {
         if self.ticket(id)?.status.is_finished() && ticket.status.is_finished() {
-            return Err(Refused::Finished(id));
+            return Err(refused!("{id} is finished; reopen it first"));
         }
         self.keeps_shape(id, ticket)
     }
@@ -66,7 +66,7 @@ impl Works {
         let mut candidate = self.clone();
         candidate.insert(id, ticket.clone());
         let problems = candidate.problems();
-        if problems.is_empty() { Ok(()) } else { Err(Refused::Malformed(problems)) }
+        if problems.is_empty() { Ok(()) } else { Err(refused!("{}", problems.iter().map(ToString::to_string).collect::<Vec<_>>().join("; "))) }
     }
 
     pub fn is_finished(&self, id: WorkId) -> bool {

@@ -3,7 +3,7 @@ use std::fmt;
 
 use rand::RngExt;
 
-use crate::{Project, ProjectId, ProjectName, Refused, Ticket, WorkId, Works};
+use crate::{Project, ProjectId, ProjectName, Refused, Ticket, WorkId, Works, refused};
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct SandboxId(String);
@@ -146,7 +146,7 @@ impl Server {
 
     pub fn add_project(&mut self, id: ProjectId, project: Project) -> Changes {
         if self.db.projects.contains_key(&id) {
-            return Err(Refused::ProjectExists(id));
+            return Err(refused!("project {id} already exists"));
         }
         self.check_name_free(&project.name)?;
         let mut changes = Vec::new();
@@ -180,11 +180,11 @@ impl Server {
     pub fn apply(&mut self, actor: &Actor, id: WorkId, ticket: Ticket) -> Changes {
         let moves = self.db.works.ticket(id)?.project != ticket.project;
         if !self.is_idle(id) && !self.is_inside(actor, id) {
-            return Err(Refused::Locked(id));
+            return Err(refused!("a session is running in {id}; change it from one of its sandboxes"));
         }
         self.check_known(&ticket.project)?;
         if moves && self.host.workspaces.contains(&id) {
-            return Err(Refused::ProjectFixed(id));
+            return Err(refused!("{id} has a workspace; it stays in its project until released"));
         }
         self.db.works.accepts(id, &ticket)?;
         let mut changes = Vec::new();
@@ -223,7 +223,7 @@ impl Server {
     }
 
     pub fn close_sandbox(&mut self, sandbox: &SandboxId) -> Changes {
-        let id = *self.host.sandboxes.get(sandbox).ok_or_else(|| Refused::UnknownSandbox(sandbox.clone()))?;
+        let id = *self.host.sandboxes.get(sandbox).ok_or_else(|| refused!("no sandbox {sandbox}"))?;
         let mut changes = Vec::new();
         self.record(&mut changes, Change::CloseSandbox(sandbox.clone()));
         self.settle(&mut changes, id);
@@ -234,7 +234,7 @@ impl Server {
 
     /// The agent exits or a person stops it; its sandbox closes with it.
     pub fn stop(&mut self, session: &SessionId) -> Changes {
-        let sandbox = self.host.running.get(session).ok_or_else(|| Refused::NotRunning(session.clone()))?;
+        let sandbox = self.host.running.get(session).ok_or_else(|| refused!("session {session} is not running"))?;
         self.close_sandbox(&sandbox.clone())
     }
 
@@ -252,9 +252,9 @@ impl Server {
         match &launch {
             Launch::Start(session) => self.check_new(session)?,
             Launch::Resume(session) => {
-                let owner = *self.db.sessions.get(session).ok_or_else(|| Refused::UnknownSession(session.clone()))?;
+                let owner = *self.db.sessions.get(session).ok_or_else(|| refused!("no session {session}"))?;
                 if owner != id {
-                    return Err(Refused::OtherWork { session: session.clone(), work: owner });
+                    return Err(refused!("session {session} belongs to {owner}"));
                 }
             }
         }
@@ -274,7 +274,7 @@ impl Server {
     /// left for a person to launch again.
     pub fn restore(&mut self, session: &SessionId, sandbox: SandboxId) -> Changes {
         if !self.db.to_restore.contains(session) {
-            return Err(Refused::NotPending(session.clone()));
+            return Err(refused!("session {session} is not waiting to be restored"));
         }
         self.check_closed(&sandbox)?;
         let id = self.db.sessions[session];
@@ -327,14 +327,14 @@ impl Server {
 
     fn check_known(&self, project: &Option<ProjectId>) -> Result<(), Refused> {
         match project {
-            Some(id) if !self.db.projects.contains_key(id) => Err(Refused::UnknownProject(*id)),
+            Some(id) if !self.db.projects.contains_key(id) => Err(refused!("no project {id}")),
             _ => Ok(()),
         }
     }
 
     fn check_name_free(&self, name: &ProjectName) -> Result<(), Refused> {
         match self.db.project_named(name) {
-            Some(_) => Err(Refused::NameTaken(name.clone())),
+            Some(_) => Err(refused!("another project is named {name}")),
             None => Ok(()),
         }
     }
@@ -342,34 +342,34 @@ impl Server {
     fn check_creatable(&self, id: WorkId) -> Result<(), Refused> {
         let ticket = self.db.works.ticket(id)?;
         if ticket.project.is_none() {
-            return Err(Refused::NoProject(id));
+            return Err(refused!("{id} has no project to make a workspace from"));
         }
         if ticket.status.is_finished() {
-            return Err(Refused::Finished(id));
+            return Err(refused!("{id} is finished; reopen it first"));
         }
         if self.host.workspaces.contains(&id) {
-            return Err(Refused::WorkspaceExists(id));
+            return Err(refused!("{id} already has a workspace"));
         }
         if self.host.workspaces.len() >= self.limit {
-            return Err(Refused::LimitReached { limit: self.limit });
+            return Err(refused!("{} Works are already active", self.limit));
         }
         Ok(())
     }
 
     fn check_active(&self, id: WorkId) -> Result<(), Refused> {
-        if self.host.workspaces.contains(&id) { Ok(()) } else { Err(Refused::NoWorkspace(id)) }
+        if self.host.workspaces.contains(&id) { Ok(()) } else { Err(refused!("{id} has no workspace")) }
     }
 
     fn check_idle(&self, id: WorkId) -> Result<(), Refused> {
-        if self.is_idle(id) { Ok(()) } else { Err(Refused::Busy(id)) }
+        if self.is_idle(id) { Ok(()) } else { Err(refused!("a session is already running in {id}")) }
     }
 
     fn check_closed(&self, sandbox: &SandboxId) -> Result<(), Refused> {
-        if self.host.sandboxes.contains_key(sandbox) { Err(Refused::SandboxExists(sandbox.clone())) } else { Ok(()) }
+        if self.host.sandboxes.contains_key(sandbox) { Err(refused!("sandbox {sandbox} is already open")) } else { Ok(()) }
     }
 
     fn check_new(&self, session: &SessionId) -> Result<(), Refused> {
-        if self.db.sessions.contains_key(session) { Err(Refused::SessionExists(session.clone())) } else { Ok(()) }
+        if self.db.sessions.contains_key(session) { Err(refused!("session {session} already exists")) } else { Ok(()) }
     }
 
     // ---- changes ----
@@ -465,9 +465,9 @@ mod tests {
         let project = |name: &str| Project { name: named(name), url: "url".into() };
         server.add_project(first, project("a")).unwrap();
 
-        assert_eq!(server.add_project(second, project("a")), Err(Refused::NameTaken(named("a"))));
+        assert_eq!(server.add_project(second, project("a")), Err(refused!("another project is named {}", named("a"))));
         server.add_project(second, project("b")).unwrap();
-        assert_eq!(server.rename_project(second, named("a")), Err(Refused::NameTaken(named("a"))));
+        assert_eq!(server.rename_project(second, named("a")), Err(refused!("another project is named {}", named("a"))));
         server.rename_project(first, named("a")).unwrap();
         server.rename_project(first, named("c")).unwrap();
 
