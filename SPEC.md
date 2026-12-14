@@ -186,7 +186,8 @@ and the disk holds only the work that is active. The formal model is `spec/work.
   or the mouse:
   - **Inbox** lists the Works whose agent waits for a person (any reported status
     but working): those no one has looked at since first, then longest waiting.
-    The Desk's screen fills the right of it. The TUI starts the Desk whenever it
+    It shares the screen in halves with the Desk's screen, each in a box, the one
+    the keys go to lit. The TUI starts the Desk whenever it
     finds it stopped; → or a click on it gives it the keys, and Ctrl-] takes them
     back.
   - **Works** shows backlog, to-do, in-progress, in-review and done, each in a box,

@@ -53,6 +53,9 @@ pub fn draw(screen: &mut Screen, app: &App, tick: usize) {
     }
     let [head, body, foot] = areas(screen.area());
     screen.render_widget(header(app), head);
+    if app.tab == Tab::Inbox {
+        draw_inbox_boxes(screen, app, body);
+    }
     let layout = layout(app, body);
     for (area, text) in &layout.headings {
         screen.render_widget(text.clone(), *area);
@@ -82,9 +85,6 @@ pub fn draw(screen: &mut Screen, app: &App, tick: usize) {
     if layout.rows.is_empty() && app.tab != Tab::Works {
         let empty = if app.tab == Tab::Inbox { "Nothing needs you." } else { "No Work has a workspace." };
         screen.render_widget(Text::styled(empty, DIM), layout.list);
-    }
-    if app.tab == Tab::Inbox {
-        draw_desk(screen, app, body);
     }
     screen.render_widget(footer(app), foot);
     if let Some(details) = &app.details {
@@ -178,9 +178,9 @@ pub fn screen_area(app: &App, area: Rect) -> Option<(String, Rect)> {
     }
 }
 
-/// The Inbox list on the left, the Desk's box on the right.
+/// The Inbox's box on the left, the Desk's on the right, halves apart.
 fn inbox_split(body: Rect) -> [Rect; 2] {
-    let [list, _, desk] = Split::horizontal([Constraint::Percentage(40), Constraint::Length(1), Constraint::Fill(1)]).areas(body);
+    let [list, _, desk] = Split::horizontal([Constraint::Fill(1), Constraint::Length(1), Constraint::Fill(1)]).areas(body);
     [list, desk]
 }
 
@@ -188,11 +188,16 @@ fn desk_box(body: Rect) -> Rect {
     inbox_split(body)[1]
 }
 
-/// The Desk's screen in its box, lit while the keys go to it.
-fn draw_desk(screen: &mut Screen, app: &App, body: Rect) {
-    let area = desk_box(body);
-    let border = Style::new().fg(if app.desk_focused() { Color::Cyan } else { DIM });
-    screen.render_widget(Block::bordered().border_type(BorderType::Rounded).border_style(border).title(" Desk "), area);
+/// The Inbox's and the Desk's boxes, the one the keys go to lit, and the
+/// Desk's screen in its box.
+fn draw_inbox_boxes(screen: &mut Screen, app: &App, body: Rect) {
+    let [list, area] = inbox_split(body);
+    let boxed = |title: &'static str, lit: bool| {
+        let border = Style::new().fg(if lit { Color::Cyan } else { DIM });
+        Block::bordered().border_type(BorderType::Rounded).border_style(border).title(title)
+    };
+    screen.render_widget(boxed(" Inbox ", !app.desk_focused()), list);
+    screen.render_widget(boxed(" Desk ", app.desk_focused()), area);
     let inside = area.inner(Margin::new(1, 1));
     match (&app.desk, &app.screen) {
         (Some(_), Some(frame)) => paint(screen, frame, inside),
@@ -209,7 +214,7 @@ fn layout<'a>(app: &'a App, body: Rect) -> Layout<'a> {
     let mut layout = Layout { list: body, headings: Vec::new(), boxes: Vec::new(), folds: Vec::new(), rows: Vec::new() };
     match app.tab {
         Tab::Inbox => {
-            layout.list = inbox_split(body)[0];
+            layout.list = inbox_split(body)[0].inner(Margin::new(1, 1));
             layout.rows = rows(app.inbox(), layout.list);
         }
         Tab::Agents => {
