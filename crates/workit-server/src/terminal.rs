@@ -9,6 +9,7 @@ use std::io::{Read, Write};
 use std::rc::Rc;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread;
+use std::time::{Duration, Instant};
 
 use libghostty_vt::render::{CellIterator, RenderState, RowIterator};
 use libghostty_vt::screen::CellWide;
@@ -28,35 +29,14 @@ pub struct Terminal {
     killer: Box<dyn ChildKiller + Send + Sync>,
 }
 
-/// The screen as it is now, row by row.
-#[derive(Debug, Clone, PartialEq)]
-pub struct Frame {
-    pub cols: u16,
-    pub rows: u16,
-    pub cells: Vec<Cell>,
-    pub cursor: Option<(u16, u16)>,
-}
-
-#[derive(Debug, Clone, Default, PartialEq)]
-pub struct Cell {
-    pub text: String,
-    pub fg: Option<[u8; 3]>,
-    pub bg: Option<[u8; 3]>,
-    pub bold: bool,
-    pub italic: bool,
-    pub faint: bool,
-    pub underline: bool,
-    pub inverse: bool,
-    /// The right half of a wide character, drawn by its left half.
-    pub spacer: bool,
-}
+pub use workit_protocol::{Cell, Frame};
 
 enum Message {
     Output(Vec<u8>),
     Input(Vec<u8>),
     Resize { cols: u16, rows: u16 },
     Frame(Sender<Result<Frame, Error>>),
-    Status(Sender<Option<Status>>),
+    Status(Sender<Option<(Status, Duration)>>),
 }
 
 impl Terminal {
@@ -104,8 +84,9 @@ impl Terminal {
         frame.recv().map_err(|_| stopped())?
     }
 
-    /// The status the program last reported about itself, if any.
-    pub fn status(&self) -> Result<Option<Status>, Error> {
+    /// The status the program last reported about itself, if any, and how
+    /// long ago it changed to it.
+    pub fn status(&self) -> Result<Option<(Status, Duration)>, Error> {
         let (reply, status) = mpsc::channel();
         self.inbox.send(Message::Status(reply)).map_err(|_| stopped())?;
         status.recv().map_err(|_| stopped())
@@ -146,7 +127,8 @@ fn own(
             return;
         }
     };
-    let (mut reader, mut status) = (Reader::default(), None);
+    let (mut reader, mut status) = (Reader::default(), None::<(Status, Instant)>);
+    let mut current = (COLS, ROWS);
     for message in messages {
         match message {
             Message::Output(bytes) => {
@@ -155,7 +137,10 @@ fn own(
                         Heard::Query(answer) => {
                             let _ = writer.borrow_mut().write_all(&answer);
                         }
-                        Heard::Report(reported) => status = reported,
+                        Heard::Report(reported) if reported != status.map(|(was, _)| was) => {
+                            status = reported.map(|now| (now, Instant::now()));
+                        }
+                        Heard::Report(_) => {}
                     }
                 }
                 screen.vt_write(&bytes);
@@ -163,16 +148,18 @@ fn own(
             Message::Input(bytes) => {
                 let _ = writer.borrow_mut().write_all(&bytes);
             }
-            Message::Resize { cols, rows } => {
+            Message::Resize { cols, rows } if (cols, rows) != current => {
                 if screen.resize(cols, rows, 8, 16).is_err() || master.resize(size(cols, rows)).is_err() {
                     return;
                 }
+                current = (cols, rows);
             }
+            Message::Resize { .. } => {}
             Message::Frame(reply) => {
                 let _ = reply.send(painter.frame(&screen));
             }
             Message::Status(reply) => {
-                let _ = reply.send(status);
+                let _ = reply.send(status.map(|(now, since)| (now, since.elapsed())));
             }
         }
     }

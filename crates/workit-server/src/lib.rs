@@ -13,7 +13,8 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use disk::Disk;
-use workit_core::{Refused, SandboxId, State, WorkId, workspace};
+use workit_core::{Refused, SandboxId, SessionId, State, WorkId, refused, workspace};
+use workit_protocol::{Agent, Frame, Line};
 use sandbox::{Programs, Sandboxes};
 use store::{Store, Text, Version, changed};
 use terminal::Terminal;
@@ -135,6 +136,55 @@ impl Workit {
         pending.commit()?;
         started.into_iter().for_each(|started| self.sandboxes.keep(started));
         closed.iter().for_each(|sandbox| self.sandboxes.end(sandbox));
+        Ok(())
+    }
+
+    /// Every Work as the screens show it, with its agent's last status.
+    pub fn overview(&self) -> Result<Vec<Line>, Error> {
+        let (state, titles) = (self.load()?, self.titles()?);
+        let line = |(id, work): (&WorkId, &workit_core::Work)| -> Result<Line, Error> {
+            let agent = match state.running.get(id) {
+                Some(sandbox) => {
+                    let status = self.terminal(sandbox).map(Terminal::status).transpose()?.flatten();
+                    Some(Agent { sandbox: sandbox.to_string(), status: status.map(|(now, since)| (now, since.as_secs())) })
+                }
+                None => None,
+            };
+            Ok(Line {
+                id: id.to_string(),
+                project: work.project.as_ref().map(|project| state.projects[project].name.to_string()),
+                status: work.status.to_string(),
+                title: titles.get(id).map(|(title, _)| title.clone()).unwrap_or_default(),
+                blocked: state.is_blocked(work),
+                agent,
+            })
+        };
+        state.works.iter().map(line).collect()
+    }
+
+    /// Runs the Work's agent in a new sandbox and names the sandbox.
+    pub fn launch(&mut self, id: WorkId) -> Result<SandboxId, Error> {
+        let sandbox = SandboxId::new();
+        self.request(|state| workspace::launch(state, id, sandbox.clone(), SessionId::new()))?;
+        Ok(sandbox)
+    }
+
+    /// Opens a shell in the Work's workspace and names its sandbox.
+    pub fn open(&mut self, id: WorkId) -> Result<SandboxId, Error> {
+        let sandbox = SandboxId::new();
+        self.request(|state| workspace::open(state, sandbox.clone(), id))?;
+        Ok(sandbox)
+    }
+
+    /// The sandbox's screen, its terminal resized to the viewer's first.
+    pub fn screen(&self, sandbox: &SandboxId, cols: u16, rows: u16) -> Result<Frame, Error> {
+        let terminal = self.terminal(sandbox).ok_or(refused!("sandbox {sandbox} is not open"))?;
+        terminal.resize(cols, rows);
+        terminal.frame()
+    }
+
+    pub fn input(&self, sandbox: &SandboxId, bytes: Vec<u8>) -> Result<(), Error> {
+        self.terminal(sandbox).ok_or(refused!("sandbox {sandbox} is not open"))?.input(bytes);
         Ok(())
     }
 

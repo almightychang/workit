@@ -66,12 +66,41 @@ fn a_program_reports_its_status_and_has_its_question_answered() {
     while terminal.status().unwrap().is_none() && Instant::now() < deadline {
         std::thread::sleep(Duration::from_millis(50));
     }
-    assert_eq!(terminal.status().unwrap(), Some(Status::Blocked));
+    assert_eq!(terminal.status().unwrap().map(|(status, _)| status), Some(Status::Blocked));
 
     let ask = "stty raw -echo; printf '\\033]7501;?\\007'; dd bs=1 count=11 2>/dev/null | od -An -c; stty sane\r";
     terminal.input(ask.as_bytes().to_vec());
     let answered = wait_for_screen(&workit, &sandbox, "?   :   s   t");
     assert!(answered.contains("?   :   s   t"), "{answered}");
+}
+
+/// Polls until `done` holds or patience runs out.
+fn eventually(mut done: impl FnMut() -> bool) -> bool {
+    let deadline = Instant::now() + PATIENCE;
+    while !done() && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    done()
+}
+
+#[test]
+fn the_screens_see_every_work_and_drive_its_sandboxes() {
+    let dir = workdir();
+    let (mut workit, id) = active_work(&dir);
+    let agent_of = |workit: &Workit| workit.overview().unwrap().into_iter().find(|line| line.id == id.to_string()).unwrap().agent;
+    assert_eq!(agent_of(&workit), None);
+
+    let shell = workit.open(id.clone()).unwrap();
+    workit.input(&shell, b"echo hi-$((40 + 2))\r".to_vec()).unwrap();
+    let wide = |frame: &workit_protocol::Frame| frame.cols == 100 && frame.cells.iter().map(|cell| cell.text.as_str()).collect::<String>().contains("hi-42");
+    assert!(eventually(|| wide(&workit.screen(&shell, 100, 30).unwrap())));
+    assert_eq!(agent_of(&workit), None, "a shell is not an agent");
+
+    let agent = workit.launch(id.clone()).unwrap();
+    workit.input(&agent, b"printf '\\033]7501;state=blocked\\007'\r".to_vec()).unwrap();
+    let blocked = |agent: Option<workit_protocol::Agent>| agent.and_then(|agent| agent.status).map(|(status, _)| status);
+    assert!(eventually(|| blocked(agent_of(&workit)) == Some(Status::Blocked)));
+    assert_eq!(agent_of(&workit).unwrap().sandbox, agent.to_string());
 }
 
 #[test]

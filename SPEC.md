@@ -55,15 +55,19 @@ and the disk holds only the work that is active. The formal model is `spec/work.
   errors to `server.log`.
 - Connections are answered on a tokio runtime. The state lives on one owner thread, which
   runs commands one at a time and, between them, closes sandboxes whose programs ended.
-- Each message is a length followed by a postcard body. A connection opens with the
-  client's version, refused if it is not the server's, and then either runs one command
-  or attaches to a sandbox; attach comes with the TUI:
-  - **Command** carries the command line, its directory, stdin when it is piped, and the
-    sandbox it comes from; the server runs it and answers with an **Output**: stdout,
-    stderr and exit code. Commands run one at a time. A local project path is read from
-    the client's directory.
-  - **Attach** stays open: the client sends keys, its size and its colors, and the
-    server sends the sandbox list and screen frames.
+- Each message is a length followed by a postcard body. A connection carries requests
+  one after another, each with the client's version, refused if it is not the server's,
+  and each answered before the next. The CLI sends one; the TUI keeps asking, so the
+  server keeps no subscriptions:
+  - **Run** carries a command line, its directory, stdin when it is piped, and the
+    sandbox it comes from; the server answers with an **Output**: stdout, stderr and exit
+    code. A local project path is read from the client's directory.
+  - **Overview** answers every Work as the screens show it: id, project, status, title,
+    whether it is blocked, and its running agent's sandbox and last reported status.
+  - **Launch** runs a Work's agent and **Open** a shell in its workspace; both name the
+    new sandbox.
+  - **Screen** answers a sandbox's screen frame at the client's size, resizing the
+    sandbox's terminal to it; **Input** types bytes into a sandbox.
 - Tickets live in the server's SQLite database and change only through `edit`, which
   sets the fields it is given and keeps the rest. A field is set whole, relations of a
   kind included, and `""` empties a project or a list; there is no adding or removing,

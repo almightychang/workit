@@ -12,24 +12,31 @@ use std::path::Path;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
-use workit_protocol::{Output, SOCKET, VERSION, receive, send};
+use workit_protocol::{Ask, Reply, Request, SOCKET, VERSION, receive, send};
 
 const STARTING: Duration = Duration::from_secs(5);
 
 pub fn run(home: &Path, args: Vec<String>) -> io::Result<u8> {
     let command = workit_protocol::Command {
-        version: VERSION.into(),
         args,
         dir: env::current_dir()?,
         stdin: piped()?,
         sandbox: env::var("WORKIT_SANDBOX").ok(),
     };
     let mut server = connect(home, command.sandbox.is_some())?;
-    send(&mut server, &command)?;
-    let output: Output = receive(&mut server)?;
-    io::stdout().write_all(&output.stdout)?;
-    io::stderr().write_all(&output.stderr)?;
-    Ok(output.code)
+    send(&mut server, &Request { version: VERSION.into(), ask: Ask::Run(command) })?;
+    match receive(&mut server)? {
+        Reply::Output(output) => {
+            io::stdout().write_all(&output.stdout)?;
+            io::stderr().write_all(&output.stderr)?;
+            Ok(output.code)
+        }
+        Reply::Refused(reason) => {
+            eprintln!("workit: {reason}");
+            Ok(1)
+        }
+        other => Err(io::Error::new(io::ErrorKind::InvalidData, format!("the server answered {other:?}"))),
+    }
 }
 
 /// What a pipe or a file on stdin holds; a terminal or `/dev/null` gives

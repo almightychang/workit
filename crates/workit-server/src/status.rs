@@ -9,16 +9,7 @@ const ANSWER: &[u8] = b"\x1b]7501;?:states=idle,working,done,blocked,error:kinds
 /// The protocol caps a whole sequence at 4096 bytes.
 const MAX_SEQUENCE: usize = 4096;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Status {
-    Idle,
-    Working,
-    /// Waits for a person to answer a question or grant something.
-    Blocked,
-    /// Finished its turn.
-    Done,
-    Error,
-}
+pub use workit_protocol::ProgramStatus as Status;
 
 /// Finds the protocol's sequences in a program's output, which may split
 /// one across reads.

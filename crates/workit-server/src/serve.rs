@@ -1,5 +1,5 @@
 //! The server process. Connections are answered on a tokio runtime; the
-//! `Workit` lives on one owner thread, which runs their commands one at a
+//! `Workit` lives on one owner thread, which answers their requests one at a
 //! time and closes sandboxes whose programs ended in between.
 
 use std::fs::File;
@@ -12,7 +12,9 @@ use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{UnixListener, UnixStream};
 use tokio::sync::oneshot;
-use workit_protocol::{Command, Output, SOCKET, VERSION, decode, encode};
+use workit_protocol::{Ask, Command, Output, Reply, Request, SOCKET, VERSION, decode, encode};
+
+use workit_core::SandboxId;
 
 use crate::sandbox::Programs;
 use crate::{Error, Workit};
@@ -20,7 +22,7 @@ use crate::{Error, Workit};
 /// How long an ended sandbox may wait to be closed while no command comes.
 const EXITS_EVERY: Duration = Duration::from_millis(100);
 
-type Job = (Command, oneshot::Sender<Output>);
+type Job = (Ask, oneshot::Sender<Reply>);
 
 /// Serves `home` until the process is killed; `run` carries out one command.
 /// Only one server runs per home: a second one finds the lock taken.
@@ -70,7 +72,7 @@ fn own(
     started.send(Ok(())).unwrap_or(());
     loop {
         match queue.recv_timeout(EXITS_EVERY) {
-            Ok((command, reply)) => reply.send(run(&mut workit, command)).unwrap_or(()),
+            Ok((ask, reply)) => reply.send(answer_ask(&mut workit, &mut run, ask)).unwrap_or(()),
             Err(RecvTimeoutError::Timeout) => {}
             Err(RecvTimeoutError::Disconnected) => return,
         }
@@ -84,18 +86,52 @@ fn own(
     }
 }
 
-async fn answer(mut stream: UnixStream, jobs: Sender<Job>) -> io::Result<()> {
-    let mut body = vec![0; stream.read_u32_le().await? as usize];
-    stream.read_exact(&mut body).await?;
-    let command: Command = decode(&body)?;
-    let output = if command.version == VERSION {
-        let (reply, output) = oneshot::channel();
-        let stopped = || io::Error::other("the server stopped");
-        jobs.send((command, reply)).map_err(|_| stopped())?;
-        output.await.map_err(|_| stopped())?
-    } else {
-        let stderr = format!("the server runs workit {VERSION}, this is {}; end the server and try again\n", command.version);
-        Output { stderr: stderr.into_bytes(), code: 1, ..Output::default() }
+/// Answers one request; a command line is the CLI's to run.
+fn answer_ask(workit: &mut Workit, run: &mut impl FnMut(&mut Workit, Command) -> Output, ask: Ask) -> Reply {
+    let replied = match ask {
+        Ask::Run(command) => return Reply::Output(run(workit, command)),
+        Ask::Overview => workit.overview().map(Reply::Overview),
+        Ask::Launch { work } => collect_garbage(workit).and_then(|()| workit.launch(work.as_str().into())).map(opened),
+        Ask::Open { work } => collect_garbage(workit).and_then(|()| workit.open(work.as_str().into())).map(opened),
+        Ask::Screen { sandbox, cols, rows } => workit.screen(&sandbox.as_str().into(), cols, rows).map(Reply::Screen),
+        Ask::Input { sandbox, bytes } => workit.input(&sandbox.as_str().into(), bytes).map(|()| Reply::Done),
     };
-    stream.write_all(&encode(&output)).await
+    replied.unwrap_or_else(|error| Reply::Refused(error.to_string()))
+}
+
+fn opened(sandbox: SandboxId) -> Reply {
+    Reply::Opened { sandbox: sandbox.to_string() }
+}
+
+/// Clears stale folders before a request makes a workspace, logging those
+/// it could not remove.
+fn collect_garbage(workit: &Workit) -> Result<(), Error> {
+    for (folder, error) in workit.collect_garbage()? {
+        eprintln!("workit server: could not remove {folder}: {error}");
+    }
+    Ok(())
+}
+
+/// Answers the connection's requests until the client closes it.
+async fn answer(mut stream: UnixStream, jobs: Sender<Job>) -> io::Result<()> {
+    loop {
+        let length = match stream.read_u32_le().await {
+            Ok(length) => length,
+            Err(error) if error.kind() == io::ErrorKind::UnexpectedEof => return Ok(()),
+            Err(error) => return Err(error),
+        };
+        let mut body = vec![0; length as usize];
+        stream.read_exact(&mut body).await?;
+        let request: Request = decode(&body)?;
+        let reply = if request.version == VERSION {
+            let (reply, replied) = oneshot::channel();
+            let stopped = || io::Error::other("the server stopped");
+            jobs.send((request.ask, reply)).map_err(|_| stopped())?;
+            replied.await.map_err(|_| stopped())?
+        } else {
+            let version = request.version;
+            Reply::Refused(format!("the server runs workit {VERSION}, this is {version}; end the server and try again"))
+        };
+        stream.write_all(&encode(&reply)).await?;
+    }
 }
