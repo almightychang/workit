@@ -15,7 +15,7 @@ use workit_protocol::Output;
 use workit_server::Workit;
 use workit_server::sandbox::Programs;
 use workit_server::store::Text;
-use workit_core::{Actor, Project, ProjectId, ProjectName, SandboxId, Status, Work, WorkId, project, work, workspace};
+use workit_core::{Actor, Project, ProjectId, ProjectName, SandboxId, State, Status, Work, WorkId, project, work, workspace};
 
 const SERVER: &str = "server";
 
@@ -47,11 +47,22 @@ enum Command {
     Graph { id: WorkId },
     /// Print a Work's ticket as text
     Show { id: WorkId },
-    /// Replace a Work's ticket with the text read from stdin
-    Apply { id: WorkId },
-    /// Free the disk of a Work that is not finished; commit first, as its folder is deleted.
-    /// Refused while a sandbox is open in it. Opening it again resumes from its branch
-    Release { id: WorkId },
+    /// Replace a Work's ticket with the text read from stdin. Finishing a Work (done or
+    /// closed) deletes its workspace once no sandbox is open in it, so it is refused while
+    /// the workspace has uncommitted changes, unless --force drops them
+    Apply {
+        id: WorkId,
+        #[arg(long)]
+        force: bool,
+    },
+    /// Free the disk of a Work that is not finished: its folder is deleted and opening it
+    /// again resumes from its branch. Refused while a sandbox is open in it, or while it has
+    /// uncommitted changes, unless --force drops them
+    Release {
+        id: WorkId,
+        #[arg(long)]
+        force: bool,
+    },
     /// Print the Work, sandbox and session this command runs in, from inside a sandbox
     Me,
     /// Print the full guide for humans and agents
@@ -175,13 +186,22 @@ fn execute(command: Command, workit: &mut Workit, run: &workit_protocol::Command
             let state = workit.load()?;
             write!(out, "{}", markdown::render(state.work(&id)?, &workit.text(&id)?, &state))?;
         }
-        Command::Apply { id } => {
+        Command::Apply { id, force } => {
             let text = String::from_utf8(run.stdin.clone().ok_or("pipe the ticket into apply")?)?;
-            let (work, text) = markdown::parse(&text, &workit.load()?)?;
+            let state = workit.load()?;
+            let (work, text) = markdown::parse(&text, &state)?;
+            if work.status.is_finished() && !state.is_finished(&id) && !force {
+                check_committed(workit, &state, &id)?;
+            }
             let actor = run.sandbox.as_deref().map_or(Actor::Outside, |sandbox| Actor::Inside(sandbox.into()));
             workit.request_with_text(&id, &text, |state| work::apply(state, &actor, id.clone(), work))?;
         }
-        Command::Release { id } => workit.request(|state| workspace::release(state, id))?,
+        Command::Release { id, force } => {
+            if !force {
+                check_committed(workit, &workit.load()?, &id)?;
+            }
+            workit.request(|state| workspace::release(state, id))?;
+        }
         Command::Me => {
             let sandbox = SandboxId::from(run.sandbox.as_deref().ok_or("not in a sandbox")?);
             let state = workit.load()?;
@@ -191,6 +211,14 @@ fn execute(command: Command, workit: &mut Workit, run: &workit_protocol::Command
             writeln!(out, "session\t{}", session.map_or("-".to_owned(), ToString::to_string))?;
         }
         Command::Tutorial => write!(out, "{TUTORIAL}")?,
+    }
+    Ok(())
+}
+
+/// Refuses to drop a workspace's uncommitted changes without --force.
+fn check_committed(workit: &Workit, state: &State, id: &WorkId) -> Result<(), Box<dyn Error>> {
+    if state.workspaces.contains(id) && workit.is_dirty(id)? {
+        return Err(format!("{id} has uncommitted changes in its workspace; commit them, or pass --force to drop them").into());
     }
     Ok(())
 }

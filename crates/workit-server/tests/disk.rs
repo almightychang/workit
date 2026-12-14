@@ -44,3 +44,18 @@ fn a_failed_clone_adds_no_project() {
     assert!(matches!(outcome, Err(Error::Git { .. })), "{outcome:?}");
     assert!(workit.load().unwrap().projects.is_empty());
 }
+
+#[test]
+fn uncommitted_changes_make_a_workspace_dirty_until_committed() {
+    let dir = tempfile::tempdir().unwrap();
+    let (workit, id) = active_work(&dir);
+    let workspace = dir.path().join("home/workspaces").join(id.to_string());
+    assert!(!workit.is_dirty(&id).unwrap());
+
+    std::fs::write(workspace.join("notes"), "draft").unwrap();
+    assert!(workit.is_dirty(&id).unwrap());
+
+    git(&workspace, &["add", "notes"]);
+    git(&workspace, &["commit", "--quiet", "-m", "notes"]);
+    assert!(!workit.is_dirty(&id).unwrap());
+}

@@ -43,7 +43,13 @@ impl Disk {
     }
 
     pub fn clone_project(&self, project: &ProjectId, url: &Url) -> Result<(), Error> {
-        git(&self.home, &["clone", "--quiet", &url.to_string(), &self.clone_of(project)])
+        git(&self.home, &["clone", "--quiet", &url.to_string(), &self.clone_of(project)])?;
+        Ok(())
+    }
+
+    /// Whether the Work's workspace holds changes git has not committed.
+    pub fn is_dirty(&self, id: &WorkId) -> Result<bool, Error> {
+        Ok(!git(&self.workspace(id), &["status", "--porcelain"])?.is_empty())
     }
 
     /// Removes the folders of Works that are not Active, keeping their
@@ -73,18 +79,20 @@ impl Disk {
         let (clone, workspace, branch) = (self.clone_of(project), self.workspace(id), format!("workit/{id}"));
         git(&clone, &["fetch", "--quiet", "origin"])?;
         if git(&clone, &["rev-parse", "--verify", "--quiet", &format!("refs/heads/{branch}")]).is_ok() {
-            git(&clone, &["worktree", "add", "--quiet", &workspace, &branch])
+            git(&clone, &["worktree", "add", "--quiet", &workspace, &branch])?;
         } else {
-            git(&clone, &["worktree", "add", "--quiet", "-b", &branch, &workspace, "origin/HEAD"])
+            git(&clone, &["worktree", "add", "--quiet", "-b", &branch, &workspace, "origin/HEAD"])?;
         }
+        Ok(())
     }
 }
 
-fn git(cwd: &str, args: &[&str]) -> Result<(), Error> {
+/// Runs git in `cwd` and returns what it printed.
+fn git(cwd: &str, args: &[&str]) -> Result<String, Error> {
     std::fs::create_dir_all(cwd)?;
     let output = Command::new("git").current_dir(cwd).args(args).output()?;
     if output.status.success() {
-        Ok(())
+        Ok(String::from_utf8_lossy(&output.stdout).into_owned())
     } else {
         Err(Error::Git { args: args.join(" "), stderr: String::from_utf8_lossy(&output.stderr).trim().to_owned() })
     }

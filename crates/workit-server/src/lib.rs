@@ -75,6 +75,11 @@ impl Workit {
         self.store.titles()
     }
 
+    /// Whether the Work's workspace holds changes git has not committed.
+    pub fn is_dirty(&self, id: &WorkId) -> Result<bool, Error> {
+        self.disk.is_dirty(id)
+    }
+
     /// Removes what the disk holds for Works that are not Active, and
     /// returns the folders it could not remove; run it before making new
     /// folders, so stale ones do not pile up.

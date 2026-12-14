@@ -91,8 +91,10 @@ and the disk holds only the work that is active. The formal model is `spec/work.
   disk; that is refused while a sandbox is open in it, and the Work keeps its status.
 - There is no limit on how many Works are Active or how many sessions run at once.
 - What matters is kept in git; everything else in a workspace is dropped on release.
-  There is no dirty check: whoever finishes or releases commits first. The branch is
-  kept, so reopening and launching resumes from it.
+  Whoever finishes or releases commits first: `apply` that finishes a Work, and
+  `release`, are refused while its workspace has uncommitted changes, unless `--force`
+  drops them. Finishing is the consent; changes made after it are dropped with the
+  workspace. The branch is kept, so reopening and launching resumes from it.
 - Deleting folders is not part of the domain. Release only removes the workspace from
   the database; folders of Works that are not Active are garbage, collected before every
   command.
