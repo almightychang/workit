@@ -186,7 +186,7 @@ fn execute(command: Command, workit: &mut Workit, run: &workit_protocol::Command
             let sandbox = SandboxId::from(run.sandbox.as_deref().ok_or("not in a sandbox")?);
             let state = workit.load()?;
             let work = state.sandboxes.get(&sandbox).ok_or(format!("sandbox {sandbox} is not open"))?;
-            let session = state.running.iter().find(|(_, runs_in)| **runs_in == sandbox).map(|(session, _)| session);
+            let session = (state.running.get(work) == Some(&sandbox)).then(|| &state.sessions[work]);
             writeln!(out, "work\t{work}\nsandbox\t{sandbox}")?;
             writeln!(out, "session\t{}", session.map_or("-".to_owned(), ToString::to_string))?;
         }

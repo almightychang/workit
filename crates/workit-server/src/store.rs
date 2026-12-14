@@ -133,9 +133,8 @@ fn schema() -> String {
         ) STRICT;
 
         CREATE TABLE IF NOT EXISTS sessions (
-            id   TEXT PRIMARY KEY,
-            work TEXT NOT NULL REFERENCES works,
-            UNIQUE (id, work)
+            work TEXT PRIMARY KEY REFERENCES works,
+            id   TEXT NOT NULL UNIQUE  -- sessionsAreTheirOwn
         ) STRICT;
 
         CREATE TABLE IF NOT EXISTS workspaces (
@@ -149,11 +148,9 @@ fn schema() -> String {
         ) STRICT;
 
         CREATE TABLE IF NOT EXISTS running (
-            session TEXT PRIMARY KEY,
+            work    TEXT PRIMARY KEY REFERENCES sessions,  -- runningIsRecorded
             sandbox TEXT NOT NULL UNIQUE,
-            work    TEXT NOT NULL UNIQUE,  -- oneSessionPerWorkspace
-            FOREIGN KEY (session, work) REFERENCES sessions (id, work),  -- runningIsRecorded
-            FOREIGN KEY (sandbox, work) REFERENCES sandboxes (id, work)  -- sessionInsideSandbox
+            FOREIGN KEY (sandbox, work) REFERENCES sandboxes (id, work)  -- agentInsideSandbox
         ) STRICT;
         "
     )
@@ -177,12 +174,12 @@ fn read(connection: &Connection) -> Result<State, Error> {
             Ok((parsed(row, 0)?, Project { name: parsed(row, 1)?, url: text::<Url>(row, 2)? }))
         })?,
         works,
-        sessions: rows(connection, "SELECT id, work FROM sessions", |row| {
-            Ok((text::<SessionId>(row, 0)?, parsed(row, 1)?))
+        sessions: rows(connection, "SELECT work, id FROM sessions", |row| {
+            Ok((parsed(row, 0)?, text::<SessionId>(row, 1)?))
         })?,
         workspaces: rows(connection, "SELECT work FROM workspaces", |row| parsed(row, 0))?,
         sandboxes: rows(connection, "SELECT id, work FROM sandboxes", |row| Ok((text(row, 0)?, parsed(row, 1)?)))?,
-        running: rows(connection, "SELECT session, sandbox FROM running", |row| Ok((text(row, 0)?, text(row, 1)?)))?,
+        running: rows(connection, "SELECT work, sandbox FROM running", |row| Ok((parsed(row, 0)?, text(row, 1)?)))?,
     })
 }
 
@@ -231,8 +228,8 @@ fn write(transaction: &Transaction, before: &State, after: &State) -> Result<(),
         one(rows, format!("{sql} {values:?}"))
     };
 
-    for (session, _) in changed(&after.running, &before.running) {
-        execute("DELETE FROM running WHERE session = ?1", &[&session.to_string()])?;
+    for (work, _) in changed(&after.running, &before.running) {
+        execute("DELETE FROM running WHERE work = ?1", &[&work.to_string()])?;
     }
     for (sandbox, _) in changed(&after.sandboxes, &before.sandboxes) {
         execute("DELETE FROM sandboxes WHERE id = ?1", &[&sandbox.to_string()])?;
@@ -265,8 +262,8 @@ fn write(transaction: &Transaction, before: &State, after: &State) -> Result<(),
             )?;
         }
     }
-    for (id, work) in changed(&before.sessions, &after.sessions) {
-        execute("INSERT INTO sessions (id, work) VALUES (?1, ?2)", &[&id.to_string(), &work.to_string()])?;
+    for (work, id) in changed(&before.sessions, &after.sessions) {
+        execute("INSERT INTO sessions (work, id) VALUES (?1, ?2)", &[&work.to_string(), &id.to_string()])?;
     }
     for work in after.workspaces.difference(&before.workspaces) {
         execute("INSERT INTO workspaces (work) VALUES (?1)", &[&work.to_string()])?;
@@ -274,11 +271,8 @@ fn write(transaction: &Transaction, before: &State, after: &State) -> Result<(),
     for (sandbox, work) in changed(&before.sandboxes, &after.sandboxes) {
         execute("INSERT INTO sandboxes (id, work) VALUES (?1, ?2)", &[&sandbox.to_string(), &work.to_string()])?;
     }
-    for (session, sandbox) in changed(&before.running, &after.running) {
-        execute(
-            "INSERT INTO running (session, sandbox, work) SELECT ?1, id, work FROM sandboxes WHERE id = ?2",
-            &[&session.to_string(), &sandbox.to_string()],
-        )?;
+    for (work, sandbox) in changed(&before.running, &after.running) {
+        execute("INSERT INTO running (work, sandbox) VALUES (?1, ?2)", &[&work.to_string(), &sandbox.to_string()])?;
     }
     Ok(())
 }

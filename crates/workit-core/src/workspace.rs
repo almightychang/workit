@@ -1,14 +1,8 @@
 //! A Work's workspace and what runs in it: a worktree of its project while
-//! the Work is Active, sandboxes in it, each running a person's shell or an
-//! agent's session, and the sessions the host's death interrupted.
+//! the Work is Active, and sandboxes in it, each running a person's shell or
+//! the Work's agent.
 
 use crate::{Refused, SandboxId, SessionId, State, WorkId, refused};
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Launch {
-    Start(SessionId),
-    Resume(SessionId),
-}
 
 /// Opens a shell for a person, making the workspace if needed.
 pub fn open(state: &mut State, sandbox: SandboxId, id: WorkId) -> Result<(), Refused> {
@@ -25,45 +19,38 @@ pub fn close(state: &mut State, sandbox: SandboxId) -> Result<(), Refused> {
     Ok(())
 }
 
-/// Opens a sandbox and starts or resumes a session in it, making the
-/// workspace if needed.
-pub fn launch(state: &mut State, id: WorkId, sandbox: SandboxId, launch: Launch) -> Result<(), Refused> {
+/// Runs the Work's agent in a new sandbox, making the workspace if needed.
+/// The agent resumes the Work's conversation, or starts it as `fresh` the
+/// first time.
+pub fn launch(state: &mut State, id: WorkId, sandbox: SandboxId, fresh: SessionId) -> Result<(), Refused> {
     create(state, &id)?;
     if !state.is_idle(&id) {
-        return Err(refused!("a session is already running in {id}"));
+        return Err(refused!("{id}'s agent is already running"));
     }
     check_closed(state, &sandbox)?;
-    let session = match launch {
-        Launch::Start(session) if state.sessions.contains_key(&session) => {
-            return Err(refused!("session {session} already exists"));
+    if !state.sessions.contains_key(&id) {
+        if state.sessions.values().any(|session| session == &fresh) {
+            return Err(refused!("session {fresh} belongs to another Work"));
         }
-        Launch::Start(session) => session,
-        Launch::Resume(session) => {
-            let owner = state.sessions.get(&session).ok_or(refused!("no session {session}"))?;
-            if owner != &id {
-                return Err(refused!("session {session} belongs to {owner}"));
-            }
-            session
-        }
-    };
-    run(state, session, sandbox, id);
+        state.sessions.insert(id.clone(), fresh);
+    }
+    run(state, sandbox, id);
     Ok(())
 }
 
 /// The agent exits or a person stops it; its sandbox closes with it.
-pub fn stop(state: &mut State, session: SessionId) -> Result<(), Refused> {
-    let sandbox = state.running.get(&session).ok_or(refused!("session {session} is not running"))?.clone();
+pub fn stop(state: &mut State, id: WorkId) -> Result<(), Refused> {
+    let sandbox = state.running.get(&id).ok_or(refused!("{id}'s agent is not running"))?.clone();
     close(state, sandbox)
 }
 
 /// The host died and the server came back: every agent that was running
-/// runs again in a sandbox of its own, resuming its session, every shell is
+/// runs again in a sandbox of its own, resuming its conversation, every shell is
 /// gone, and what can be released now is.
 pub fn restart(state: &mut State, mut new_sandbox: impl FnMut() -> SandboxId) -> Result<(), Refused> {
     state.sandboxes.clear();
-    for session in std::mem::take(&mut state.running).into_keys() {
-        let id = state.sessions[&session].clone();
-        run(state, session, new_sandbox(), id);
+    for id in std::mem::take(&mut state.running).into_keys() {
+        run(state, new_sandbox(), id);
     }
     for id in state.workspaces.clone() {
         settle(state, &id);
@@ -79,7 +66,7 @@ pub fn release(state: &mut State, id: WorkId) -> Result<(), Refused> {
         return Err(refused!("{id} has no workspace"));
     }
     if state.is_held(&id) {
-        return Err(refused!("{id} has a sandbox open or a session waiting to resume"));
+        return Err(refused!("{id} has a sandbox open"));
     }
     state.workspaces.remove(&id);
     Ok(())
@@ -92,13 +79,12 @@ pub(crate) fn settle(state: &mut State, id: &WorkId) {
     }
 }
 
-fn run(state: &mut State, session: SessionId, sandbox: SandboxId, id: WorkId) {
-    state.sessions.insert(session.clone(), id.clone());
-    state.sandboxes.insert(sandbox.clone(), id);
-    state.running.insert(session, sandbox);
+fn run(state: &mut State, sandbox: SandboxId, id: WorkId) {
+    state.sandboxes.insert(sandbox.clone(), id.clone());
+    state.running.insert(id, sandbox);
 }
 
-/// Closes the sandbox, ending the session running in it.
+/// Closes the sandbox, ending the agent running in it.
 fn close_in(state: &mut State, sandbox: &SandboxId) {
     state.running.retain(|_, runs_in| runs_in != sandbox);
     state.sandboxes.remove(sandbox);

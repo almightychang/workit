@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 use fixture::{active_work, start};
 use tempfile::TempDir;
 use workit_server::Workit;
-use workit_core::{Launch, SandboxId, SessionId, workspace};
+use workit_core::{SandboxId, SessionId, workspace};
 
 const PATIENCE: Duration = Duration::from_secs(10);
 
@@ -81,32 +81,32 @@ fn a_restarted_server_finds_its_sandboxes_gone() {
 }
 
 #[test]
-fn launching_starts_the_agent_on_a_new_session_and_resumes_it_later() {
+fn launching_starts_the_works_conversation_and_resumes_it_later() {
     let dir = workdir();
     let (mut workit, id) = active_work(&dir);
     let session = SessionId::new();
-    workit.request(|state| workspace::launch(state, id.clone(), "x1".into(), Launch::Start(session.clone()))).unwrap();
+    workit.request(|state| workspace::launch(state, id.clone(), "x1".into(), session.clone())).unwrap();
     let started = wait_for_screen(&workit, &"x1".into(), &format!("agent --session-id {session}"));
     assert!(started.contains(&format!("agent --session-id {session}")), "{started}");
 
-    workit.request(|state| workspace::stop(state, session.clone())).unwrap();
-    workit.request(|state| workspace::launch(state, id.clone(), "x2".into(), Launch::Resume(session.clone()))).unwrap();
+    workit.request(|state| workspace::stop(state, id.clone())).unwrap();
+    workit.request(|state| workspace::launch(state, id.clone(), "x2".into(), SessionId::new())).unwrap();
 
     let resumed = wait_for_screen(&workit, &"x2".into(), &format!("agent --resume {session}"));
     assert!(resumed.contains(&format!("agent --resume {session}")), "{resumed}");
 }
 
 #[test]
-fn a_restarted_server_resumes_the_sessions_that_were_running() {
+fn a_restarted_server_resumes_the_agents_that_were_running() {
     let dir = workdir();
     let (mut workit, id) = active_work(&dir);
     let session = SessionId::new();
-    workit.request(|state| workspace::launch(state, id.clone(), "x1".into(), Launch::Start(session.clone()))).unwrap();
+    workit.request(|state| workspace::launch(state, id.clone(), "x1".into(), session.clone())).unwrap();
     drop(workit);
 
     let workit = start(&dir);
 
-    let sandbox = workit.load().unwrap().running.get(&session).cloned().expect("the session runs again");
+    let sandbox = workit.load().unwrap().running.get(&id).cloned().expect("the agent runs again");
     let screen = wait_for_screen(&workit, &sandbox, &format!("agent --resume {session}"));
     assert!(screen.contains(&format!("agent --resume {session}")), "{screen}");
 }

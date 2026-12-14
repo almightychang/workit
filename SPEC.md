@@ -26,9 +26,9 @@ and the disk holds only the work that is active. The formal model is `spec/work.
 - A **Work** is a ticket plus the workspace, sandboxes and sessions made for it.
 - A **workspace** is the folder a Work's code lives in. A **sandbox** is one program
   (an agent or a shell) confined with bwrap inside that workspace; it closes when the
-  program ends. A **session** is an agent conversation, started, stopped and resumed
-  through launch.
-- One running session per workspace. Parallel work means separate Works.
+  program ends. A **session** is a Work's one agent conversation: the first launch
+  starts it and every later launch resumes it.
+- One agent runs per Work at a time. Parallel work means separate Works.
 - People work inside sandboxes too, the same way agents do.
 - Relations are information only: apply refuses missing targets and cycles, and nothing
   else enforces them. A Work is `blocked-by` another, which `blocks` it, and
@@ -64,7 +64,7 @@ and the disk holds only the work that is active. The formal model is `spec/work.
 - The core does no IO; the server's store owns persistence. There is no sharing across machines
   and no git backup of tickets. Protecting the database is ordinary file backup, perhaps
   a `VACUUM INTO` snapshot, decided when backup is built.
-- A running session locks its ticket: only requests from that Work's own sandboxes may
+- A running agent locks its Work's ticket: only requests from that Work's own sandboxes may
   change it. A sandbox's programs carry `WORKIT_SANDBOX`, and the server believes the
   sandbox a request names: the lock guards against mistakes, not against an agent
   that lies.

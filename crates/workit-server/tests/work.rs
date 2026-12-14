@@ -8,7 +8,7 @@ mod spec;
 use std::collections::{BTreeMap, BTreeSet};
 
 use tempfile::TempDir;
-use workit_core::{Actor, Launch, Project, ProjectId, Refused, SandboxId, SessionId, State, Work, project, work, workspace};
+use workit_core::{Actor, Project, ProjectId, Refused, SandboxId, SessionId, State, Work, project, work, workspace};
 use workit_server::Error;
 use workit_server::store::Store;
 use quint_connect::*;
@@ -52,13 +52,6 @@ enum SpecProject {
     In(Id),
 }
 
-#[derive(Debug, Deserialize)]
-#[serde(tag = "tag", content = "value")]
-enum SpecLaunch {
-    Start(Id),
-    Resume(Id),
-}
-
 /// A spec project's name is its identity, so it maps to an id; the id
 /// repeats the name, which is one letter of the id alphabet.
 fn project(name: &Id) -> ProjectId {
@@ -96,13 +89,6 @@ fn actor(spec: SpecActor) -> Actor {
     match spec {
         SpecActor::Outside => Actor::Outside,
         SpecActor::Inside(x) => Actor::Inside(sandbox(&x)),
-    }
-}
-
-fn launch(spec: SpecLaunch) -> Launch {
-    match spec {
-        SpecLaunch::Start(s) => Launch::Start(session(&s)),
-        SpecLaunch::Resume(s) => Launch::Resume(session(&s)),
     }
 }
 
@@ -160,12 +146,12 @@ impl quint_connect::State<WorkDriver> for SpecState {
                 projects: state.projects.keys().map(spec_project_name).collect(),
                 project_of: state.works.iter().map(|(id, w)| (spec_id(id), spec_place(&w.project))).collect(),
                 works: state.works.iter().map(|(id, w)| (spec_id(id), spec_status(w.status))).collect(),
-                sessions: state.sessions.iter().map(|(s, work)| (s.to_string(), spec_id(work))).collect(),
+                sessions: state.sessions.iter().map(|(id, s)| (spec_id(id), s.to_string())).collect(),
             },
             host: Host {
                 workspaces: state.workspaces.iter().map(spec_id).collect(),
                 sandboxes: state.sandboxes.iter().map(|(x, id)| (x.to_string(), spec_id(id))).collect(),
-                running: state.running.iter().map(|(s, x)| (s.to_string(), x.to_string())).collect(),
+                running: state.running.iter().map(|(id, x)| (spec_id(id), x.to_string())).collect(),
             },
         })
     }
@@ -226,21 +212,21 @@ impl Driver for WorkDriver {
                 let sandbox = sandbox(&x);
                 self.request(|state| workspace::close(state, sandbox))?
             },
-            stop(s) => {
-                let session = session(&s);
-                self.request(|state| workspace::stop(state, session))?
+            stop(w) => {
+                let id = work_id(&w);
+                self.request(|state| workspace::stop(state, id))?
             },
-            launch(w, x, choice) => {
-                let (id, sandbox, launch) = (work_id(&w), sandbox(&x), self::launch(choice));
-                self.request(|state| workspace::launch(state, id, sandbox, launch))?
+            launch(w, x, s) => {
+                let (id, sandbox, fresh) = (work_id(&w), sandbox(&x), session(&s));
+                self.request(|state| workspace::launch(state, id, sandbox, fresh))?
             },
-            launchRefused(w, x, choice) => {
-                let (id, sandbox, launch) = (work_id(&w), sandbox(&x), self::launch(choice));
-                self.refused(|state| workspace::launch(state, id, sandbox, launch))?
+            launchRefused(w, x, s) => {
+                let (id, sandbox, fresh) = (work_id(&w), sandbox(&x), session(&s));
+                self.refused(|state| workspace::launch(state, id, sandbox, fresh))?
             },
 restart => {
                 let mut sandboxes = self.state()?.running.into_values();
-                self.request(|state| workspace::restart(state, || sandboxes.next().expect("one per running session")))?
+                self.request(|state| workspace::restart(state, || sandboxes.next().expect("one per running agent")))?
             },
         })
     }

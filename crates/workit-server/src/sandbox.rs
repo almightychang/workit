@@ -18,15 +18,15 @@ pub struct Programs {
 }
 
 impl Programs {
-    /// The program for a sandbox a request opened: the agent when a session
-    /// runs in it, starting the session if the request made it and resuming
-    /// it otherwise; the shell when none does.
+    /// The program for a sandbox a request opened: the Work's agent when it
+    /// runs there, starting the Work's conversation if the request started it
+    /// and resuming it otherwise; the shell otherwise.
     pub fn for_sandbox(&self, before: &State, after: &State, sandbox: &SandboxId) -> Vec<String> {
-        let Some((session, _)) = after.running.iter().find(|(_, runs_in)| *runs_in == sandbox) else {
+        let Some((work, _)) = after.running.iter().find(|(_, runs_in)| *runs_in == sandbox) else {
             return self.shell.clone();
         };
-        let how = if before.sessions.contains_key(session) { "--resume" } else { "--session-id" };
-        [self.agent.as_slice(), &[how.into(), session.to_string()]].concat()
+        let how = if before.sessions.contains_key(work) { "--resume" } else { "--session-id" };
+        [self.agent.as_slice(), &[how.into(), after.sessions[work].to_string()]].concat()
     }
 }
 

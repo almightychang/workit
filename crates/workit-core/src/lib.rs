@@ -13,7 +13,6 @@ use std::fmt;
 pub use id::{ProjectId, SandboxId, SessionId, Url, WorkId};
 pub use project::{InvalidProjectName, Project, ProjectName};
 pub use work::{Actor, Relation, RelationKind, Status, Work};
-pub use workspace::Launch;
 
 /// What the server knows. An action changes it, or refuses and is thrown
 /// away.
@@ -26,11 +25,12 @@ pub use workspace::Launch;
 pub struct State {
     pub projects: BTreeMap<ProjectId, Project>,
     pub works: BTreeMap<WorkId, Work>,
-    /// Every session ever started, and the Work it belongs to.
-    pub sessions: BTreeMap<SessionId, WorkId>,
+    /// Each Work's agent conversation, once started.
+    pub sessions: BTreeMap<WorkId, SessionId>,
     pub workspaces: BTreeSet<WorkId>,
     pub sandboxes: BTreeMap<SandboxId, WorkId>,
-    pub running: BTreeMap<SessionId, SandboxId>,
+    /// Works whose agent runs, and the sandbox it runs in.
+    pub running: BTreeMap<WorkId, SandboxId>,
 }
 
 impl State {
@@ -59,7 +59,7 @@ impl State {
     }
 
     pub fn is_idle(&self, id: &WorkId) -> bool {
-        self.running.keys().all(|session| &self.sessions[session] != id)
+        !self.running.contains_key(id)
     }
 
     pub fn sandboxes_of<'a>(&'a self, id: &'a WorkId) -> impl Iterator<Item = &'a SandboxId> {
