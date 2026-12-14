@@ -398,3 +398,65 @@ fn clip(text: &str, width: usize) -> String {
         _ => text.to_owned(),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use ratatui::Terminal;
+    use ratatui::backend::TestBackend;
+    use ratatui::buffer::Buffer;
+
+    use super::super::app::tests::app;
+    use super::*;
+    use crate::tui::app::Input;
+
+    const SCREEN: Rect = Rect { x: 0, y: 0, width: 120, height: 20 };
+
+    fn drawn(app: &App) -> Buffer {
+        let mut terminal = Terminal::new(TestBackend::new(SCREEN.width, SCREEN.height)).unwrap();
+        terminal.draw(|screen| draw(screen, app, 0)).unwrap();
+        terminal.backend().buffer().clone()
+    }
+
+    /// Where `text` starts on the screen.
+    fn find(buffer: &Buffer, text: &str) -> Option<(u16, u16)> {
+        (0..SCREEN.height).find_map(|y| {
+            let row: Vec<&str> = (0..SCREEN.width).map(|x| buffer[(x, y)].symbol()).collect();
+            let at = row.concat().find(text)?;
+            let x = row.iter().scan(0, |bytes, cell| Some(std::mem::replace(bytes, *bytes + cell.len()))).position(|start| start == at)?;
+            Some((x as u16, y))
+        })
+    }
+
+    #[test]
+    fn each_row_shows_what_its_agent_asks_and_how_far_its_work_has_come() {
+        let mut app = app();
+        let long = app.lines.iter_mut().find(|line| line.id == "long").unwrap();
+        long.agent.as_mut().unwrap().status.as_mut().unwrap().seen = true;
+        app.update(Input::Tab(Tab::Agents));
+        app.selected = Some("todo".into());
+        let buffer = drawn(&app);
+        let title_at = 1 + (AGENT + STATUS + 16) as u16;
+        let row = |title: &str| {
+            let reads = |y: u16| (0..title.len() as u16).map(|x| buffer[(title_at + x, y)].symbol()).collect::<String>() == title;
+            let y = (0..SCREEN.height).find(|&y| reads(y)).unwrap();
+            let [agent, status] = [1, 1 + AGENT as u16].map(|x| &buffer[(x, y)]);
+            ((agent.symbol().to_owned(), agent.fg), (status.symbol().to_owned(), status.fg))
+        };
+        assert_eq!(row("work"), (("⠋".into(), WORKING), ("◔".into(), Color::Yellow)), "working: leave it");
+        assert_eq!(row("short"), (("!".into(), BLOCKED), ("◕".into(), Color::LightGreen)), "done and unseen: look");
+        assert_eq!(row("long"), (("!".into(), DIM), ("◔".into(), Color::Yellow)), "seen: later");
+    }
+
+    #[test]
+    fn a_click_picks_the_work_under_it_or_opens_a_folded_column() {
+        let mut app = app();
+        app.update(Input::Tab(Tab::Works));
+        let buffer = drawn(&app);
+        let (x, y) = find(&buffer, "- todo").unwrap();
+        assert_eq!(work_at(&app, SCREEN, x + 3, y).as_deref(), Some("todo"));
+        let (x, y) = find(&buffer, "◕").unwrap();
+        assert_eq!(work_at(&app, SCREEN, x, y).as_deref(), Some("short"), "the folded in-review column opens at its first Work");
+        let (x, y) = find(&buffer, "●").unwrap();
+        assert_eq!(work_at(&app, SCREEN, x, y), None, "the folded done column holds no Work");
+    }
+}

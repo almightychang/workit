@@ -273,18 +273,18 @@ fn step(list: &[&Line], from: Option<&str>, by: isize) -> Option<String> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use workit_protocol::{Agent, Workspace};
 
-    fn line(id: &str, status: Status, agent: Option<(ProgramStatus, u64)>) -> Line {
+    pub(in super::super) fn line(id: &str, status: Status, agent: Option<(ProgramStatus, u64)>) -> Line {
         let workspace = agent.map(|_| Workspace { sandboxes: 1, cpu: None, memory: None, disk: None });
         let conversation = agent.is_some();
         let agent = agent.map(|status| Agent { sandbox: format!("x-{id}"), program: "claude".into(), running: 0, status: Some(Report { status: status.0, ago: status.1, seen: false }) });
         Line { id: id.into(), project: None, status, title: id.into(), blocked: false, blocked_by: Vec::new(), derives_from: Vec::new(), workspace, conversation, agent }
     }
 
-    fn app() -> App {
+    pub(in super::super) fn app() -> App {
         let mut app = App::new();
         app.lines = vec![
             line("work", Status::InProgress, Some((ProgramStatus::Working, 5))),
