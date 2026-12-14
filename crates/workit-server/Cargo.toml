@@ -6,6 +6,8 @@ publish = false
 
 [dependencies]
 workit-core.workspace = true
+workit-protocol.workspace = true
+tokio.workspace = true
 jiff.workspace = true
 libghostty-vt.workspace = true
 portable-pty.workspace = true

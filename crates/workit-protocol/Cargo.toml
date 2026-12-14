@@ -1,0 +1,9 @@
+[package]
+name = "workit-protocol"
+version.workspace = true
+edition.workspace = true
+publish = false
+
+[dependencies]
+postcard.workspace = true
+serde.workspace = true

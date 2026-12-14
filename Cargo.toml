@@ -10,6 +10,9 @@ edition = "2024"
 anyhow = "1.0.100"
 workit-core = { path = "crates/workit-core" }
 workit-server = { path = "crates/workit-server" }
+workit-protocol = { path = "crates/workit-protocol" }
+postcard = { version = "1.2.0", default-features = false, features = ["use-std"] }
+tokio = { version = "1.54.2", features = ["rt", "net", "io-util", "sync"] }
 jiff = { version = "1.1.1", default-features = false, features = ["std", "serde"] }
 rand = { version = "0.10.5", default-features = false, features = ["thread_rng"] }
 serde = { version = "1.0.230", features = ["derive"] }

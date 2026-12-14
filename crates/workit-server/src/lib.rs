@@ -4,6 +4,7 @@
 
 pub mod disk;
 pub mod sandbox;
+mod serve;
 pub mod store;
 pub mod terminal;
 
@@ -15,6 +16,8 @@ use workit_core::{Refused, SandboxId, SessionId, State, WorkId, workspace};
 use sandbox::{Programs, Sandboxes};
 use store::{Store, Text, changed};
 use terminal::Terminal;
+
+pub use serve::serve;
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
@@ -32,6 +35,8 @@ pub enum Error {
     Path(PathBuf),
     #[error("git {args} failed: {stderr}")]
     Git { args: String, stderr: String },
+    #[error("another server is running")]
+    Running,
     #[error("terminal: {0}")]
     Pty(String),
     #[error("terminal screen: {0}")]

@@ -1,19 +1,23 @@
 use std::env;
 use std::error::Error;
-use std::io::{self, Read};
-use std::path::PathBuf;
+use std::io::Write;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
+mod client;
 mod markdown;
 mod query;
 
 use clap::{Parser, Subcommand};
 use jiff::ZonedDateTime;
 use query::Term;
+use workit_protocol::{Ran, Run};
 use workit_server::Workit;
 use workit_server::sandbox::Programs;
 use workit_server::store::Text;
 use workit_core::{Actor, Project, ProjectId, ProjectName, Status, Work, WorkId, project, work};
+
+const SERVER: &str = "server";
 
 const BIN: &str = env!("CARGO_BIN_NAME");
 const TUTORIAL: &str = include_str!("tutorial.md");
@@ -62,8 +66,16 @@ fn rules() -> String {
 }
 
 fn main() -> ExitCode {
-    match run(Command::parse()) {
-        Ok(()) => ExitCode::SUCCESS,
+    let args: Vec<String> = env::args().skip(1).collect();
+    let outcome = home().and_then(|home| {
+        if args == [SERVER] {
+            serve(home).map(|()| 0)
+        } else {
+            Ok(client::run(&home, args)?)
+        }
+    });
+    match outcome {
+        Ok(code) => ExitCode::from(code),
         Err(error) => {
             eprintln!("{BIN}: {error}");
             ExitCode::FAILURE
@@ -71,28 +83,52 @@ fn main() -> ExitCode {
     }
 }
 
-fn open() -> Result<Workit, Box<dyn Error>> {
-    let home = env::var_os(HOME).map(PathBuf::from).ok_or(format!("set {HOME} to workit's folder"))?;
-    let shell = env::var("SHELL").unwrap_or_else(|_| "/bin/sh".into());
-    let programs = Programs { shell: vec![shell], agent: vec!["claude".into(), "--dangerously-skip-permissions".into()] };
-    let workit = Workit::start(home, programs)?;
-    for (folder, error) in workit.collect_garbage()? {
-        eprintln!("{BIN}: could not remove {folder}: {error}");
-    }
-    Ok(workit)
+fn home() -> Result<PathBuf, Box<dyn Error>> {
+    Ok(env::var_os(HOME).map(PathBuf::from).ok_or(format!("set {HOME} to workit's folder"))?)
 }
 
-fn run(command: Command) -> Result<(), Box<dyn Error>> {
+/// Runs the server, which carries out every client's commands.
+fn serve(home: PathBuf) -> Result<(), Box<dyn Error>> {
+    let shell = env::var("SHELL").unwrap_or_else(|_| "/bin/sh".into());
+    let programs = Programs { shell: vec![shell], agent: vec!["claude".into(), "--dangerously-skip-permissions".into()] };
+    Ok(workit_server::serve(home, programs, answer)?)
+}
+
+/// Carries out one client's command inside the server.
+fn answer(workit: &mut Workit, run: Run) -> Ran {
+    let mut ran = Ran::default();
+    match Command::try_parse_from(std::iter::once(BIN.to_owned()).chain(run.args.clone())) {
+        Err(error) => {
+            let text = error.render().to_string().into_bytes();
+            if error.use_stderr() { ran.stderr = text } else { ran.stdout = text }
+            ran.code = error.exit_code() as u8;
+        }
+        Ok(command) => {
+            if let Err(error) = execute(command, workit, &run, &mut ran) {
+                writeln!(ran.stderr, "{BIN}: {error}").unwrap();
+                ran.code = 1;
+            }
+        }
+    }
+    ran
+}
+
+fn execute(command: Command, workit: &mut Workit, run: &Run, ran: &mut Ran) -> Result<(), Box<dyn Error>> {
+    for (folder, error) in workit.collect_garbage()? {
+        writeln!(ran.stderr, "{BIN}: could not remove {folder}: {error}")?;
+    }
+    let out = &mut ran.stdout;
     match command {
         Command::Project(ProjectCommand::Add { name, url }) => {
+            let local = run.dir.join(&url);
+            let url = if Path::new(&url).is_relative() && local.exists() { local.display().to_string() } else { url };
             let project = Project { name, url: url.as_str().into() };
-            open()?.request(|state| project::add(state, ProjectId::new(), project))?;
+            workit.request(|state| project::add(state, ProjectId::new(), project))?;
         }
         Command::New { title, project } => {
             if title.contains('\n') {
                 return Err("a title is one line".into());
             }
-            let mut workit = open()?;
             let project = match project {
                 Some(name) => Some(workit.load()?.project_named(&name).ok_or(format!("no project named {name}"))?),
                 None => None,
@@ -100,10 +136,9 @@ fn run(command: Command) -> Result<(), Box<dyn Error>> {
             let id = WorkId::new();
             let text = Text { title, created: ZonedDateTime::now().date(), body: String::new() };
             workit.request_with_text(&id, &text, |state| work::create(state, id.clone(), Work { project, ..Work::default() }))?;
-            println!("{id}");
+            writeln!(out, "{id}")?;
         }
         Command::List { query } => {
-            let workit = open()?;
             let (state, titles) = (workit.load()?, workit.titles()?);
             let project_of = |work: &Work| work.project.as_ref().map(|id| &state.projects[id].name);
             let mut matching: Vec<(&WorkId, &Work)> =
@@ -111,22 +146,20 @@ fn run(command: Command) -> Result<(), Box<dyn Error>> {
             matching.sort_by_key(|(id, work)| (project_of(work), work.status, titles[*id].1));
             for (id, work) in matching {
                 let project = project_of(work).map_or("-".to_owned(), ToString::to_string);
-                println!("{id}\t{project}\t{}\t{}", work.status, titles[id].0);
+                writeln!(out, "{id}\t{project}\t{}\t{}", work.status, titles[id].0)?;
             }
         }
         Command::Show { id } => {
-            let workit = open()?;
             let state = workit.load()?;
-            print!("{}", markdown::render(state.work(&id)?, &workit.text(&id)?, &state));
+            write!(out, "{}", markdown::render(state.work(&id)?, &workit.text(&id)?, &state))?;
         }
         Command::Apply { id } => {
-            let mut text = String::new();
-            io::stdin().read_to_string(&mut text)?;
-            let mut workit = open()?;
+            let text = String::from_utf8(run.stdin.clone().ok_or("pipe the ticket into apply")?)?;
             let (work, text) = markdown::parse(&text, &workit.load()?)?;
-            workit.request_with_text(&id, &text, |state| work::apply(state, &Actor::Outside, id.clone(), work))?;
+            let actor = run.sandbox.as_deref().map_or(Actor::Outside, |sandbox| Actor::Inside(sandbox.into()));
+            workit.request_with_text(&id, &text, |state| work::apply(state, &actor, id.clone(), work))?;
         }
-        Command::Tutorial => print!("{TUTORIAL}"),
+        Command::Tutorial => write!(out, "{TUTORIAL}")?,
     }
     Ok(())
 }

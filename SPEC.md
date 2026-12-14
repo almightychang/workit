@@ -25,12 +25,17 @@ and the disk holds only the work that is active. The formal model is `spec/work.
   leaving changes nothing. When the server dies its sandboxes end with it.
 - The CLI and the TUI are both clients of the server over one socket,
   `$WORKIT_HOME/workit.sock`, also bound into every sandbox. A client that finds no
-  server starts `workit server`, which holds a lock file so only one runs.
+  server starts `workit server`, which holds `server.lock` so only one runs and writes its
+  errors to `server.log`.
+- Connections are answered on a tokio runtime. The state lives on one owner thread, which
+  runs commands one at a time and, between them, closes sandboxes whose programs ended.
 - Each message is a length followed by a postcard body. A connection opens with the
-  client's version and then either runs one command or attaches to a sandbox:
+  client's version, refused if it is not the server's, and then either runs one command
+  or attaches to a sandbox; attach comes with the TUI:
   - **Run** carries the command line, its directory, stdin when it is piped, and the
     sandbox it comes from; the server runs the command and answers with its stdout,
-    stderr and exit code. Commands run one at a time.
+    stderr and exit code. Commands run one at a time. A local project path is read from
+    the client's directory.
   - **Attach** stays open: the client sends keys, its size and its colors, and the
     server sends the sandbox list and screen frames.
 - Tickets live in the server's SQLite database and change only through `apply`
@@ -127,7 +132,8 @@ and the disk holds only the work that is active. The formal model is `spec/work.
     `new` and `apply` write the one they carry in the same transaction, and `show` and
     `list` read texts directly, since they decide nothing.
 - `workit-protocol` holds the messages clients and the server exchange over the socket,
-  and how they are framed. Clients and the server depend on it, and on nothing of each
-  other's.
-- `workit-cli` is a client, split from the server at the process boundary. Rules between
-  crates are checked by cargo-deny.
+  and how they are framed. A client needs nothing else from workit.
+- `workit-cli` is the `workit` binary. As a client it sends the command line over the
+  socket; `workit server` runs `workit-server`'s `serve` with the CLI's command handler,
+  so parsing, the ticket text and output stay in the CLI while they run in the server.
+  Rules between crates are checked by cargo-deny.
