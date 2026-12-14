@@ -101,22 +101,20 @@ impl Workit {
         self.handle(None, action)
     }
 
-    /// Handles a request that also writes a new version of a Work, from the
-    /// text read at revision `read_at` (0 for a new Work), kept only if the
-    /// request commits.
+    /// Handles a request that also writes a new version of a Work with this
+    /// text, kept only if the request commits.
     pub fn request_with_text(
         &mut self,
         id: &WorkId,
-        read_at: u32,
         text: &Text,
         action: impl FnOnce(&mut State) -> Result<(), Refused>,
     ) -> Result<(), Error> {
-        self.handle(Some((id, read_at, text)), action)
+        self.handle(Some((id, text)), action)
     }
 
     fn handle(
         &mut self,
-        text: Option<(&WorkId, u32, &Text)>,
+        text: Option<(&WorkId, &Text)>,
         action: impl FnOnce(&mut State) -> Result<(), Refused>,
     ) -> Result<(), Error> {
         let pending = self.store.request(text, action)?;

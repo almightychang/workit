@@ -41,7 +41,7 @@ serde_plain::derive_fromstr_from_deserialize!(Status);
 
 /// Relations are information: they are only kept well formed, and nothing
 /// else depends on them.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum Relation {
     BlockedBy(WorkId),

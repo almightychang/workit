@@ -15,7 +15,10 @@ use workit_protocol::Output;
 use workit_server::Workit;
 use workit_server::sandbox::Programs;
 use workit_server::store::Text;
-use workit_core::{Actor, Project, ProjectId, ProjectName, SandboxId, State, Status, Work, WorkId, project, work, workspace};
+use workit_core::{
+    Actor, Project, ProjectId, ProjectName, Relation, RelationKind, SandboxId, State, Status, Work, WorkId, project, work,
+    workspace,
+};
 
 const SERVER: &str = "server";
 
@@ -48,17 +51,33 @@ enum Command {
     /// Print a Work's ticket as text
     Show {
         id: WorkId,
-        /// Print the Work as revision N left it, for `apply` to restore
+        /// Print the Work as revision N left it
         #[arg(long, value_name = "N")]
         at: Option<u32>,
     },
     /// List a Work's revisions: revision, time, status and title
     History { id: WorkId },
-    /// Replace a Work's ticket with the text read from stdin. Finishing a Work (done or
-    /// closed) deletes its workspace once no sandbox is open in it, so it is refused while
-    /// the workspace has uncommitted changes, unless --force drops them
-    Apply {
+    /// Set the given fields of a Work, keeping the rest; each edit adds a revision.
+    /// Finishing a Work (done or closed) deletes its workspace once no sandbox is open in
+    /// it, so it is refused while the workspace has uncommitted changes, unless --force
+    /// drops them
+    Edit {
         id: WorkId,
+        #[arg(long)]
+        status: Option<Status>,
+        #[arg(long)]
+        project: Option<ProjectName>,
+        #[arg(long)]
+        title: Option<String>,
+        /// The Works this one waits for, comma-separated; "" for none
+        #[arg(long, value_name = "IDS")]
+        blocked_by: Option<String>,
+        /// The Works this one came from, comma-separated; "" for none
+        #[arg(long, value_name = "IDS")]
+        derives_from: Option<String>,
+        /// The body; - reads it from stdin
+        #[arg(long)]
+        body: Option<String>,
         #[arg(long)]
         force: bool,
     },
@@ -84,7 +103,8 @@ enum ProjectCommand {
 
 fn rules() -> String {
     format!(
-        "Change a Work with `{BIN} show <id> | ... | {BIN} apply <id>`.\n\
+        "Change a Work with `{BIN} edit <id> --<field> <value>`; `{BIN} history <id>` and\n\
+         `{BIN} show <id> --at <N>` show what it was before.\n\
          status is one of: {}\n\
          workit keeps its database, clones and workspaces in ${HOME}.\n\
          Run `{BIN} tutorial` for the full guide.",
@@ -153,16 +173,14 @@ fn execute(command: Command, workit: &mut Workit, run: &workit_protocol::Command
             workit.request(|state| project::add(state, ProjectId::new(), project))?;
         }
         Command::New { title, project } => {
-            if title.contains('\n') {
-                return Err("a title is one line".into());
-            }
+            check_one_line(&title)?;
             let project = match project {
                 Some(name) => Some(workit.load()?.project_named(&name).ok_or(format!("no project named {name}"))?),
                 None => None,
             };
             let id = WorkId::new();
             let text = Text { title, created: ZonedDateTime::now().date(), body: String::new() };
-            workit.request_with_text(&id, 0, &text, |state| work::create(state, id.clone(), Work { project, ..Work::default() }))?;
+            workit.request_with_text(&id, &text, |state| work::create(state, id.clone(), Work { project, ..Work::default() }))?;
             writeln!(out, "{id}")?;
         }
         Command::List { query } => {
@@ -195,11 +213,9 @@ fn execute(command: Command, workit: &mut Workit, run: &workit_protocol::Command
             write!(out, "{}", markdown::render(revision, state.work(&id)?, &text, &state))?;
         }
         Command::Show { id, at: Some(at) } => {
-            let state = workit.load()?;
             let versions = workit.versions(&id)?;
-            let current = versions.last().ok_or(format!("no Work {id}"))?.revision;
             let old = versions.iter().find(|version| version.revision == at).ok_or(format!("{id} has no revision {at}"))?;
-            write!(out, "{}", markdown::render(current, &old.work, &old.text, &state))?;
+            write!(out, "{}", markdown::render(at, &old.work, &old.text, &workit.load()?))?;
         }
         Command::History { id } => {
             let versions = workit.versions(&id)?;
@@ -211,15 +227,37 @@ fn execute(command: Command, workit: &mut Workit, run: &workit_protocol::Command
                 writeln!(out, "{}\t{at}\t{}\t{}", version.revision, version.work.status, version.text.title)?;
             }
         }
-        Command::Apply { id, force } => {
-            let text = String::from_utf8(run.stdin.clone().ok_or("pipe the ticket into apply")?)?;
+        Command::Edit { id, status, project, title, blocked_by, derives_from, body, force } => {
             let state = workit.load()?;
-            let (read_at, work, text) = markdown::parse(&text, &state)?;
+            let mut work = state.work(&id)?.clone();
+            let (_, mut text) = workit.text(&id)?;
+            if let Some(status) = status {
+                work.status = status;
+            }
+            if let Some(name) = project {
+                work.project = Some(state.project_named(&name).ok_or(format!("no project named {name}"))?);
+            }
+            if let Some(title) = title {
+                check_one_line(&title)?;
+                text.title = title;
+            }
+            if let Some(ids) = blocked_by {
+                set_relations(&mut work, RelationKind::BlockedBy, &ids, Relation::BlockedBy);
+            }
+            if let Some(ids) = derives_from {
+                set_relations(&mut work, RelationKind::DerivesFrom, &ids, Relation::DerivesFrom);
+            }
+            if let Some(body) = body {
+                text.body = match body.as_str() {
+                    "-" => String::from_utf8(run.stdin.clone().ok_or("pipe the body into --body -")?)?,
+                    _ => body,
+                };
+            }
             if work.status.is_finished() && !state.is_finished(&id) && !force {
                 check_committed(workit, &state, &id)?;
             }
             let actor = run.sandbox.as_deref().map_or(Actor::Outside, |sandbox| Actor::Inside(sandbox.into()));
-            workit.request_with_text(&id, read_at, &text, |state| work::apply(state, &actor, id.clone(), work))?;
+            workit.request_with_text(&id, &text, |state| work::apply(state, &actor, id.clone(), work))?;
         }
         Command::Release { id, force } => {
             if !force {
@@ -246,4 +284,17 @@ fn check_committed(workit: &Workit, state: &State, id: &WorkId) -> Result<(), Bo
         return Err(format!("{id} has uncommitted changes in its workspace; commit them, or pass --force to drop them").into());
     }
     Ok(())
+}
+
+fn check_one_line(title: &str) -> Result<(), Box<dyn Error>> {
+    if title.contains('\n') {
+        return Err("a title is one line".into());
+    }
+    Ok(())
+}
+
+/// Replaces the Work's relations of one kind with the comma-separated ids.
+fn set_relations(work: &mut Work, kind: RelationKind, ids: &str, relation: fn(WorkId) -> Relation) {
+    work.relations.retain(|existing| existing.kind() != kind);
+    work.relations.extend(ids.split(',').filter(|id| !id.is_empty()).map(|id| relation(id.into())));
 }

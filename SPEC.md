@@ -30,7 +30,7 @@ and the disk holds only the work that is active. The formal model is `spec/work.
   starts it and every later launch resumes it.
 - One agent runs per Work at a time. Parallel work means separate Works.
 - People work inside sandboxes too, the same way agents do.
-- Relations are information only: apply refuses missing targets and cycles, and nothing
+- Relations are information only: edit refuses missing targets and cycles, and nothing
   else enforces them. A Work is `blocked-by` another, which `blocks` it, and
   `derives-from` another, which `derives-into` it. A Work is blocked while any of its
   blockers is unfinished.
@@ -59,13 +59,12 @@ and the disk holds only the work that is active. The formal model is `spec/work.
     the client's directory.
   - **Attach** stays open: the client sends keys, its size and its colors, and the
     server sends the sandbox list and screen frames.
-- Tickets live in the server's SQLite database and change only through `apply`
-  (edit-the-whole-ticket style).
-- Every `new` and `apply` adds a version of the Work, its facts and text whole, kept
-  forever. `show` prints the revision it read, and `apply` is refused if the Work has
-  changed since, so no change is lost unseen. `history` lists the versions, and
-  `show --at N` prints version N with the current revision: applying it restores N as
-  a new version, under the same rules as any change.
+- Tickets live in the server's SQLite database and change only through `edit`, which
+  sets the fields it is given and keeps the rest. A field is set whole, relations of a
+  kind included; there is no adding or removing, and the later edit wins.
+- Every `new` and `edit` adds a version of the Work, its facts and text whole, kept
+  forever, so an overwritten change can still be read. `history` lists the versions and
+  `show --at N` prints one; restoring is editing the fields back.
 - The core does no IO; the server's store owns persistence. There is no sharing across machines
   and no git backup of tickets. Protecting the database is ordinary file backup, perhaps
   a `VACUUM INTO` snapshot, decided when backup is built.
@@ -96,7 +95,7 @@ and the disk holds only the work that is active. The formal model is `spec/work.
   disk; that is refused while a sandbox is open in it, and the Work keeps its status.
 - There is no limit on how many Works are Active or how many sessions run at once.
 - What matters is kept in git; everything else in a workspace is dropped on release.
-  Whoever finishes or releases commits first: `apply` that finishes a Work, and
+  Whoever finishes or releases commits first: `edit` that finishes a Work, and
   `release`, are refused while its workspace has uncommitted changes, unless `--force`
   drops them. Finishing is the consent; changes made after it are dropped with the
   workspace. The branch is kept, so reopening and launching resumes from it.
@@ -162,7 +161,7 @@ and the disk holds only the work that is active. The formal model is `spec/work.
   gets a worktree, a new sandbox starts, before the commit; a closed sandbox ends after
   it. A refusal or a failure throws the copy away, rolls back and ends what it started.
   - Works' versions sit in their own tables beside the state; the latest holds a Work's
-    text. A request reads none of them; `new` and `apply` add the one they carry in the
+    text. A request reads none of them; `new` and `edit` add the one they carry in the
     same transaction, and `show`, `list` and `history` read them directly, since they
     decide nothing.
 - `workit-protocol` holds the messages clients and the server exchange over the socket,

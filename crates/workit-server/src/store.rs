@@ -100,12 +100,12 @@ impl Store {
     }
 
     /// Runs an action on the state and writes what it changed, and a new
-    /// version of the Work whose text it is given: the Work, the revision the
-    /// text was read at, and the text. Others wait until the request commits;
-    /// a refused request, or one dropped before it commits, writes nothing.
+    /// version of the Work whose text it is given. Others wait until the
+    /// request commits; a refused request, or one dropped before it commits,
+    /// writes nothing.
     pub fn request(
         &mut self,
-        text: Option<(&WorkId, u32, &Text)>,
+        text: Option<(&WorkId, &Text)>,
         action: impl FnOnce(&mut State) -> Result<(), Refused>,
     ) -> Result<Pending<'_>, Error> {
         let transaction = self.connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -113,8 +113,8 @@ impl Store {
         let mut after = before.clone();
         action(&mut after)?;
         write(&transaction, &before, &after)?;
-        if let Some((id, read_at, text)) = text {
-            add_version(&transaction, id, read_at, &after.works[id], text)?;
+        if let Some((id, text)) = text {
+            add_version(&transaction, id, &after.works[id], text)?;
         }
         Ok(Pending { transaction, before, after })
     }
@@ -342,16 +342,11 @@ fn write(transaction: &Transaction, before: &State, after: &State) -> Result<(),
 }
 
 /// Adds the next version of the Work: its facts as the action left them and
-/// the text the request carries. Refused if the Work changed after the text
-/// was read, so no change is lost unseen.
-fn add_version(transaction: &Transaction, id: &WorkId, read_at: u32, work: &Work, text: &Text) -> Result<(), Error> {
+/// the text the request carries.
+fn add_version(transaction: &Transaction, id: &WorkId, work: &Work, text: &Text) -> Result<(), Error> {
     let latest: Option<u32> =
         transaction.query_row("SELECT MAX(revision) FROM versions WHERE work = ?1", [id.to_string()], |row| row.get(0))?;
-    let latest = latest.unwrap_or(0);
-    if latest != read_at {
-        return Err(Refused(format!("{id} changed since revision {read_at}, it is at {latest}; show it again")).into());
-    }
-    let revision = latest + 1;
+    let revision = latest.unwrap_or(0) + 1;
     transaction.execute(
         "INSERT INTO versions (work, revision, at, status, project, title, created, body)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",

@@ -45,7 +45,6 @@ impl FromStr for ProjectName {
 }
 
 serde_plain::derive_serialize_from_display!(ProjectName);
-serde_plain::derive_deserialize_from_fromstr!(ProjectName, "a project name");
 
 pub fn add(state: &mut State, id: ProjectId, project: Project) -> Result<(), Refused> {
     if state.projects.contains_key(&id) {

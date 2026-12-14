@@ -3,7 +3,7 @@
 //! project is cloned from.
 
 use rand::RngExt;
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 
 macro_rules! id {
     ($(#[$meta:meta])* $id:ident) => {
@@ -33,7 +33,7 @@ macro_rules! id {
     };
 }
 
-id!(#[derive(Serialize, Deserialize)] #[serde(transparent)] WorkId);
+id!(#[derive(Serialize)] #[serde(transparent)] WorkId);
 id!(ProjectId);
 id!(SandboxId);
 id!(SessionId);
