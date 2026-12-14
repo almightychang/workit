@@ -81,10 +81,13 @@ and the disk holds only the work that is active. The formal model is `spec/work.
 - Only a Work in a project gets a workspace, and its project is fixed while it has one.
 - A workspace is made by the first shell or agent opened for a Work and ends with its
   release; nothing else makes or ends one.
+- A finished Work is released as soon as nothing holds it: no open sandbox and no
+  session waiting to be restored. An agent may also release a Work that is not finished,
+  with `workit release <work id>`, to free its disk; that is refused while something
+  holds it, and the Work keeps its status.
 - There is no limit on how many Works are Active or how many sessions run at once.
 - What matters is kept in git; everything else in a workspace is dropped on release.
-  Release needs the Work finished, no open sandbox and no pending restore. There is no
-  dirty check: whoever finishes commits first. The branch is kept, so reopening and
+  There is no dirty check: whoever finishes or releases commits first. The branch is kept, so reopening and
   launching resumes from it.
 - Deleting folders is not part of the domain. Release only removes the workspace from
   the database; folders of Works that are not Active are garbage, collected when the

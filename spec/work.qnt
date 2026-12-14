@@ -124,15 +124,13 @@ module work {
     val closed = closing(h, sandboxesIn(h, w))
     { ...closed, workspaces: closed.workspaces.exclude(Set(w)) }
 
-  // A finished Work with no sandbox open and no session waiting to be
-  // restored is released at once.
+  // An open sandbox or a session waiting to be restored keeps a Work from release.
+  pure def isHeld(d: Db, h: Host, w: Id): bool =
+    sandboxesIn(h, w) != Set() or d.toRestore.exists(s => ownerOf(d, s) == w)
+
+  // A finished Work that nothing holds is released at once.
   pure def settled(d: Db, h: Host, w: Id): Host =
-    if (and {
-      w.in(h.workspaces),
-      isFinished(d.works.get(w)),
-      sandboxesIn(h, w) == Set(),
-      d.toRestore.forall(s => ownerOf(d, s) != w),
-    })
+    if (w.in(h.workspaces) and isFinished(d.works.get(w)) and not(isHeld(d, h, w)))
       releasing(h, w)
     else h
 
@@ -262,6 +260,20 @@ module work {
     become(db, host),
   }
 
+  // An agent frees a Work's disk before it is finished; whoever asks commits first.
+  def canRelease(w: Id): bool = w.in(active) and not(isHeld(db, host, w))
+
+  action release(w: Id): bool = all {
+    canRelease(w),
+    become(db, releasing(host, w)),
+  }
+
+  action releaseRefused(w: Id): bool = all {
+    w.in(db.works.keys()),
+    not(canRelease(w)),
+    become(db, host),
+  }
+
   // ---- Sandbox ----
 
   // A shell for a person. Like launching, it makes the workspace if the Work has none.
@@ -373,6 +385,7 @@ module work {
       createWork(w, project), createWorkRefused(w, project),
       apply(actor, w, status), applyRefused(actor, w, status),
       moveTo(actor, w, project), moveRefused(actor, w, project),
+      release(w), releaseRefused(w),
       openSandbox(x, w), openSandboxRefused(x, w), closeSandbox(x),
       stop(s),
       launch(w, x, choice), launchRefused(w, x, choice), restore(s, x),
@@ -445,6 +458,14 @@ module work {
       .expect(not(canCreateWorkspace("a")))
       .then(moveTo(Outside, "a", In("p"))).then(openSandbox("x1", "a"))
       .expect(not(canMove(Outside, "a", NoProject)) and not(canMove(Outside, "a", In("q"))))
+
+  run releasedUnfinishedWorkResumesTest =
+    init.then(addProject("p")).then(createWork("a", In("p"))).then(launch("a", "x1", Start("s1")))
+      .expect(not(canRelease("a")))
+      .then(stop("s1")).then(release("a"))
+      .expect(active == Set() and db.works.get("a") == Backlog)
+      .then(launch("a", "x2", Resume("s1")))
+      .expect(active == Set("a"))
 
   run finishedWorkGetsNoWorkspaceUntilReopenedTest =
     init.then(addProject("p")).then(createWork("a", In("p"))).then(apply(Outside, "a", Done))

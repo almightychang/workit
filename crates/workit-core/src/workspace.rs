@@ -86,19 +86,25 @@ pub fn host_dies(state: &mut State) -> Result<(), Refused> {
     Ok(())
 }
 
+/// Ends the workspace of a Work that is not finished, to free its disk. The
+/// branch stays, so opening the Work again resumes from it; whoever asks
+/// commits first.
+pub fn release(state: &mut State, id: WorkId) -> Result<(), Refused> {
+    if !state.workspaces.contains(&id) {
+        return Err(refused!("{id} has no workspace"));
+    }
+    if state.is_held(&id) {
+        return Err(refused!("{id} has a sandbox open or a session waiting to resume"));
+    }
+    state.workspaces.remove(&id);
+    Ok(())
+}
+
 /// Releases a finished Work that nothing holds.
 pub(crate) fn settle(state: &mut State, id: &WorkId) {
     if state.workspaces.contains(id) && state.is_finished(id) && !state.is_held(id) {
-        release(state, id);
+        state.workspaces.remove(id);
     }
-}
-
-fn release(state: &mut State, id: &WorkId) {
-    let inside: Vec<SandboxId> = state.sandboxes_of(id).cloned().collect();
-    for sandbox in inside {
-        close_in(state, &sandbox);
-    }
-    state.workspaces.remove(id);
 }
 
 fn run(state: &mut State, session: SessionId, sandbox: SandboxId, id: WorkId) {

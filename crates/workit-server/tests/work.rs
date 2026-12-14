@@ -216,6 +216,14 @@ impl Driver for WorkDriver {
                 let (sandbox, id) = (sandbox(&x), work_id(&w));
                 self.request(|state| workspace::open(state, sandbox, id))?
             },
+            release(w) => {
+                let id = work_id(&w);
+                self.request(|state| workspace::release(state, id))?
+            },
+            releaseRefused(w) => {
+                let id = work_id(&w);
+                self.refused(|state| workspace::release(state, id))?
+            },
             openSandboxRefused(x, w) => {
                 let (sandbox, id) = (sandbox(&x), work_id(&w));
                 self.refused(|state| workspace::open(state, sandbox, id))?

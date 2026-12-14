@@ -15,7 +15,7 @@ use workit_protocol::Output;
 use workit_server::Workit;
 use workit_server::sandbox::Programs;
 use workit_server::store::Text;
-use workit_core::{Actor, Project, ProjectId, ProjectName, SandboxId, Status, Work, WorkId, project, work};
+use workit_core::{Actor, Project, ProjectId, ProjectName, SandboxId, Status, Work, WorkId, project, work, workspace};
 
 const SERVER: &str = "server";
 
@@ -45,6 +45,9 @@ enum Command {
     Show { id: WorkId },
     /// Replace a Work's ticket with the text read from stdin
     Apply { id: WorkId },
+    /// Free the disk of a Work that is not finished; commit first, as its folder is deleted.
+    /// Refused while a sandbox is open in it. Opening it again resumes from its branch
+    Release { id: WorkId },
     /// Print the Work, sandbox and session this command runs in, from inside a sandbox
     Me,
     /// Print the full guide for humans and agents
@@ -161,6 +164,7 @@ fn execute(command: Command, workit: &mut Workit, run: &workit_protocol::Command
             let actor = run.sandbox.as_deref().map_or(Actor::Outside, |sandbox| Actor::Inside(sandbox.into()));
             workit.request_with_text(&id, &text, |state| work::apply(state, &actor, id.clone(), work))?;
         }
+        Command::Release { id } => workit.request(|state| workspace::release(state, id))?,
         Command::Me => {
             let sandbox = SandboxId::from(run.sandbox.as_deref().ok_or("not in a sandbox")?);
             let state = workit.load()?;
