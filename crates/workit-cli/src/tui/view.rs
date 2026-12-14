@@ -13,6 +13,8 @@ const WAITING: Color = Color::Yellow;
 const WORKING: Color = Color::Green;
 const BLOCKED: Color = Color::Red;
 const DIM: Color = Color::DarkGray;
+/// The cells an icon takes, a space after it included.
+const ICON: usize = 3;
 
 /// Where the headings and the Works' rows go, and how each row reads.
 struct Layout<'a> {
@@ -141,7 +143,7 @@ fn inbox_row(line: &Line, width: u16, tick: usize) -> Text<'static> {
         Some((status, seconds)) => (format!("{} {}", word(status), ago(seconds)), WAITING),
         None => ("starting".to_owned(), DIM),
     };
-    let title_width = usize::from(width).saturating_sub(2 + 16 + 13 + 16);
+    let title_width = usize::from(width).saturating_sub(ICON + 16 + 13 + 16);
     Text::from(vec![
         icon(line, tick),
         Span::styled(format!("{:<16}", clip(project(line), 15)), Color::Magenta),
@@ -155,7 +157,7 @@ fn inbox_row(line: &Line, width: u16, tick: usize) -> Text<'static> {
 const RESOURCES: usize = 9 + 4 + 6 + 6 + 7 + 7;
 
 fn resources_row(line: &Line, width: u16, tick: usize) -> Text<'static> {
-    let title_width = usize::from(width).saturating_sub(2 + 16 + RESOURCES);
+    let title_width = usize::from(width).saturating_sub(ICON + 16 + RESOURCES);
     let agent = line.agent.as_ref();
     let workspace = line.workspace.as_ref();
     let columns = [
@@ -197,7 +199,7 @@ fn work_row(line: &Line, tick: usize) -> Text<'static> {
 fn icon(line: &Line, tick: usize) -> Span<'static> {
     const SPINNER: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
     let (symbol, style) = match (&line.agent, agent_status(line)) {
-        (None, _) if line.workspace.is_some() && line.conversation => ("‖", Style::new().fg(DIM)),
+        (None, _) if line.workspace.is_some() && line.conversation => ("zᶻ", Style::new().fg(DIM)),
         (None, _) if line.blocked => ("⊘", Style::new().fg(BLOCKED)),
         (None, _) => (" ", Style::new()),
         (Some(_), None) => ("·", Style::new().fg(DIM)),
@@ -209,7 +211,7 @@ fn icon(line: &Line, tick: usize) -> Span<'static> {
             ProgramStatus::Error => ("✗", Style::new().fg(BLOCKED)),
         },
     };
-    Span::styled(format!("{symbol} "), style)
+    Span::styled(format!("{symbol:<ICON$}"), style)
 }
 
 fn footer(app: &App) -> Text<'static> {

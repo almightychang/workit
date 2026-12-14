@@ -172,7 +172,7 @@ and the disk holds only the work that is active. The formal model is `spec/work.
     none runs. Attached, the sandbox's screen fills the TUI and every key goes to it
     but Ctrl-], which detaches.
   - p pauses the selected Work's agent: it stops, ending its sandbox, while the
-    workspace and conversation stay, and the Work shows ‖. Enter resumes it.
+    workspace and conversation stay, and the Work shows zᶻ. Enter resumes it.
 - The server owns each sandbox's screen: a PTY feeding a libghostty-vt terminal
   (crates.io `libghostty-vt`, built with Zig). Clients are thin: they draw the screen
   frames the server sends and forward keys, encoded as a terminal would send them.
