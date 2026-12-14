@@ -45,12 +45,14 @@ and the disk holds only the work that is active. The formal model is `spec/work.
 
 ## Projects and disk
 
-- A project is named `owner/repo`; `workit project add <name> <url>` clones it.
+- A project is a git repository workit clones, from a URL or a local path:
+  `workit project add <name> <url>`. Its id never changes and names it everywhere; its
+  name is any one line, unique, for people, and may change at any time.
 - Layout under `$WORKIT_HOME` (its default location is still open):
 
   ```
   workit.db
-  projects/<owner>/<repo>    clone
+  projects/<project id>      clone
   workspaces/<id>            worktree on branch workit/<id>, cut from origin/HEAD,
                              reused when the Work is launched again
   ```

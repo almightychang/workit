@@ -7,7 +7,7 @@ use std::path::Path;
 
 use crate::Error;
 use crate::domain::{
-    Change, Db, Host, Refused, Relation, RelationKind, Server, SessionId, Status, Ticket, Url, WorkId, Works,
+    Change, Db, Host, Project, Refused, Relation, RelationKind, Server, SessionId, Status, Ticket, Url, WorkId, Works,
 };
 use rusqlite::{Connection, Row, Transaction, TransactionBehavior, params};
 
@@ -65,7 +65,8 @@ fn schema() -> String {
     format!(
         "
         CREATE TABLE IF NOT EXISTS projects (
-            name TEXT PRIMARY KEY,
+            id   TEXT PRIMARY KEY,
+            name TEXT NOT NULL UNIQUE,
             url  TEXT NOT NULL
         ) STRICT;
 
@@ -133,7 +134,9 @@ fn read(connection: &Connection, limit: usize) -> Result<Server, Error> {
         })?;
 
     let db = Db {
-        projects: rows(connection, "SELECT name, url FROM projects", |row| Ok((parsed(row, 0)?, text::<Url>(row, 1)?)))?,
+        projects: rows(connection, "SELECT id, name, url FROM projects", |row| {
+            Ok((parsed(row, 0)?, Project { name: parsed(row, 1)?, url: text::<Url>(row, 2)? }))
+        })?,
         works: Works::new(tickets),
         sessions: sessions.iter().map(|(session, work, _)| (session.clone(), *work)).collect(),
         to_restore: sessions.iter().filter(|(.., awaiting)| *awaiting).map(|(session, ..)| session.clone()).collect(),
@@ -172,7 +175,7 @@ fn text<T: for<'a> From<&'a str>>(row: &Row, column: usize) -> Result<T, Error> 
 fn ticket(row: &Row) -> Result<Ticket, Error> {
     let project: Option<String> = row.get(1)?;
     Ok(Ticket {
-        project: project.map(|name| name.parse().map_err(|_| Error::Unreadable(name))).transpose()?,
+        project: project.map(|id| id.parse().map_err(|_| Error::Unreadable(id))).transpose()?,
         title: row.get(2)?,
         status: parsed(row, 3)?,
         created: parsed(row, 4)?,
@@ -197,8 +200,12 @@ fn write(transaction: &Transaction, change: &Change) -> Result<(), Error> {
     let one = |rows: usize| if rows == 1 { Ok(()) } else { Err(Error::Diverged(change.clone())) };
     let execute = |sql: &str, values: &[&str]| transaction.execute(sql, rusqlite::params_from_iter(values));
     match change {
-        Change::AddProject(project, url) => {
-            one(execute("INSERT INTO projects (name, url) VALUES (?1, ?2)", &[&project.to_string(), &url.to_string()])?)
+        Change::AddProject(id, project) => one(execute(
+            "INSERT INTO projects (id, name, url) VALUES (?1, ?2, ?3)",
+            &[&id.to_string(), &project.name.to_string(), &project.url.to_string()],
+        )?),
+        Change::RenameProject(id, name) => {
+            one(execute("UPDATE projects SET name = ?2 WHERE id = ?1", &[&id.to_string(), &name.to_string()])?)
         }
         Change::CreateWork(id, ticket) => {
             transaction.execute(

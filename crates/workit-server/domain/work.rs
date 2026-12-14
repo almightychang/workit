@@ -3,7 +3,7 @@ use std::fmt;
 
 use rand::RngExt;
 
-use crate::domain::{Project, Refused, Ticket, WorkId, Works};
+use crate::domain::{Project, ProjectId, ProjectName, Refused, Ticket, WorkId, Works};
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct SandboxId(String);
@@ -69,10 +69,16 @@ pub enum Launch {
 /// The server's database.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Db {
-    pub projects: BTreeMap<Project, Url>,
+    pub projects: BTreeMap<ProjectId, Project>,
     pub works: Works,
     pub sessions: BTreeMap<SessionId, WorkId>,
     pub to_restore: BTreeSet<SessionId>,
+}
+
+impl Db {
+    pub fn project_named(&self, name: &ProjectName) -> Option<ProjectId> {
+        self.projects.iter().find(|(_, project)| &project.name == name).map(|(&id, _)| id)
+    }
 }
 
 /// What exists on disk and in the host.
@@ -87,7 +93,8 @@ pub struct Host {
 /// one, so whoever stores the server can replay exactly the same steps.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Change {
-    AddProject(Project, Url),
+    AddProject(ProjectId, Project),
+    RenameProject(ProjectId, ProjectName),
     CreateWork(WorkId, Ticket),
     SetTicket(WorkId, Ticket),
     RecordSession(SessionId, WorkId),
@@ -137,12 +144,23 @@ impl Server {
 
     // ---- Project ----
 
-    pub fn add_project(&mut self, project: Project, url: Url) -> Changes {
-        if self.db.projects.contains_key(&project) {
-            return Err(Refused::ProjectExists(project));
+    pub fn add_project(&mut self, id: ProjectId, project: Project) -> Changes {
+        if self.db.projects.contains_key(&id) {
+            return Err(Refused::ProjectExists(id));
+        }
+        self.check_name_free(&project.name)?;
+        let mut changes = Vec::new();
+        self.record(&mut changes, Change::AddProject(id, project));
+        Ok(changes)
+    }
+
+    pub fn rename_project(&mut self, id: ProjectId, name: ProjectName) -> Changes {
+        self.check_known(&Some(id))?;
+        if self.db.projects[&id].name != name {
+            self.check_name_free(&name)?;
         }
         let mut changes = Vec::new();
-        self.record(&mut changes, Change::AddProject(project, url));
+        self.record(&mut changes, Change::RenameProject(id, name));
         Ok(changes)
     }
 
@@ -307,10 +325,17 @@ impl Server {
         self.host.sandboxes.iter().filter(move |(_, work)| **work == id).map(|(sandbox, _)| sandbox)
     }
 
-    fn check_known(&self, project: &Option<Project>) -> Result<(), Refused> {
+    fn check_known(&self, project: &Option<ProjectId>) -> Result<(), Refused> {
         match project {
-            Some(project) if !self.db.projects.contains_key(project) => Err(Refused::UnknownProject(project.clone())),
+            Some(id) if !self.db.projects.contains_key(id) => Err(Refused::UnknownProject(*id)),
             _ => Ok(()),
+        }
+    }
+
+    fn check_name_free(&self, name: &ProjectName) -> Result<(), Refused> {
+        match self.db.project_named(name) {
+            Some(_) => Err(Refused::NameTaken(name.clone())),
+            None => Ok(()),
         }
     }
 
@@ -387,8 +412,13 @@ impl Server {
     fn perform(&mut self, change: &Change) {
         let (db, host) = (&mut self.db, &mut self.host);
         match change.clone() {
-            Change::AddProject(project, url) => {
-                db.projects.insert(project, url);
+            Change::AddProject(id, project) => {
+                db.projects.insert(id, project);
+            }
+            Change::RenameProject(id, name) => {
+                if let Some(project) = db.projects.get_mut(&id) {
+                    project.name = name;
+                }
             }
             Change::CreateWork(id, ticket) | Change::SetTicket(id, ticket) => db.works.insert(id, ticket),
             Change::RecordSession(session, id) => {
@@ -417,5 +447,31 @@ impl Server {
                 host.running.insert(session, sandbox);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn named(name: &str) -> ProjectName {
+        name.parse().unwrap()
+    }
+
+    #[test]
+    fn project_names_stay_unique_and_renaming_keeps_the_id() {
+        let mut server = Server::new(2);
+        let (first, second) = (ProjectId::new(), ProjectId::new());
+        let project = |name: &str| Project { name: named(name), url: "url".into() };
+        server.add_project(first, project("a")).unwrap();
+
+        assert_eq!(server.add_project(second, project("a")), Err(Refused::NameTaken(named("a"))));
+        server.add_project(second, project("b")).unwrap();
+        assert_eq!(server.rename_project(second, named("a")), Err(Refused::NameTaken(named("a"))));
+        server.rename_project(first, named("a")).unwrap();
+        server.rename_project(first, named("c")).unwrap();
+
+        assert_eq!(server.db().project_named(&named("c")), Some(first));
+        assert_eq!(server.db().project_named(&named("a")), None);
     }
 }

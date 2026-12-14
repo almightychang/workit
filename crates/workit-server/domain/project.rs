@@ -1,62 +1,48 @@
 use std::fmt;
 use std::str::FromStr;
 
-/// A repository by its full name, `owner/repo`; workit keeps its clone in a
-/// folder of the same path.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct Project(String);
+use crate::domain::Url;
 
-impl fmt::Display for Project {
+/// A repository workit clones. Its id names it everywhere; its name is for
+/// people, who may change it at any time.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Project {
+    pub name: ProjectName,
+    pub url: Url,
+}
+
+/// Any one line of text, unique among projects.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct ProjectName(String);
+
+impl fmt::Display for ProjectName {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
         f.write_str(&self.0)
     }
 }
 
 #[derive(Debug)]
-pub struct InvalidProject(String);
+pub struct InvalidProjectName(String);
 
-impl fmt::Display for InvalidProject {
+impl fmt::Display for InvalidProjectName {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
-        write!(
-            f,
-            "invalid project name: {:?} (owner/repo, each starting with a letter or digit, then letters, digits, '-', '_', '.')",
-            self.0
-        )
+        write!(f, "invalid project name: {:?} (one line of text)", self.0)
     }
 }
 
-impl std::error::Error for InvalidProject {}
+impl std::error::Error for InvalidProjectName {}
 
-impl FromStr for Project {
-    type Err = InvalidProject;
+impl FromStr for ProjectName {
+    type Err = InvalidProjectName;
 
-    fn from_str(s: &str) -> Result<Project, InvalidProject> {
-        let is_name = |part: &str| {
-            part.starts_with(|c: char| c.is_ascii_alphanumeric())
-                && part.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
-        };
-        if s.split_once('/').is_some_and(|(owner, repo)| is_name(owner) && is_name(repo)) {
-            Ok(Project(s.to_owned()))
+    fn from_str(s: &str) -> Result<ProjectName, InvalidProjectName> {
+        if s.trim().is_empty() || s.contains(char::is_control) {
+            Err(InvalidProjectName(s.to_owned()))
         } else {
-            Err(InvalidProject(s.to_owned()))
+            Ok(ProjectName(s.to_owned()))
         }
     }
 }
 
-serde_plain::derive_serialize_from_display!(Project);
-serde_plain::derive_deserialize_from_fromstr!(Project, "a project name");
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn project_names_are_an_owner_and_a_repo() {
-        for name in ["flashinfer-ai/flashinfer", "google-deepmind/mujoco_warp", "a/gst.plugins"] {
-            assert!(name.parse::<Project>().is_ok(), "{name}");
-        }
-        for name in ["", "flashinfer", "a/b/c", "a/", "/b", "a/.git", "../b", "a/..", "a/with space"] {
-            assert!(name.parse::<Project>().is_err(), "{name}");
-        }
-    }
-}
+serde_plain::derive_serialize_from_display!(ProjectName);
+serde_plain::derive_deserialize_from_fromstr!(ProjectName, "a project name");

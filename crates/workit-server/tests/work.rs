@@ -8,7 +8,7 @@ mod spec;
 use std::collections::{BTreeMap, BTreeSet};
 
 use tempfile::TempDir;
-use workit_server::domain::{Actor, Change, Launch, Project, Refused, SandboxId, Server, SessionId, Ticket};
+use workit_server::domain::{Actor, Change, Launch, Project, ProjectId, Refused, SandboxId, Server, SessionId, Ticket};
 use workit_server::Error;
 use workit_server::store::Store;
 use quint_connect::*;
@@ -61,22 +61,24 @@ enum SpecLaunch {
     Resume(Id),
 }
 
-fn project(name: &Id) -> Project {
-    format!("owner/{name}").parse().expect("spec project names are repository names")
+/// A spec project's name is its identity, so it maps to an id; the id
+/// repeats the name, which is one letter of the id alphabet.
+fn project(name: &Id) -> ProjectId {
+    name.repeat(6).parse().expect("spec project names are one id letter")
 }
 
-fn spec_project_name(project: &Project) -> Id {
-    project.to_string().trim_start_matches("owner/").to_owned()
+fn spec_project_name(project: &ProjectId) -> Id {
+    project.to_string()[..1].to_owned()
 }
 
-fn place(spec: SpecProject) -> Option<Project> {
+fn place(spec: SpecProject) -> Option<ProjectId> {
     match spec {
         SpecProject::NoProject => None,
         SpecProject::In(name) => Some(project(&name)),
     }
 }
 
-fn spec_place(project: &Option<Project>) -> SpecProject {
+fn spec_place(project: &Option<ProjectId>) -> SpecProject {
     project.as_ref().map_or(SpecProject::NoProject, |project| SpecProject::In(spec_project_name(project)))
 }
 
@@ -184,8 +186,9 @@ impl Driver for WorkDriver {
         switch!(step {
             init => *self = WorkDriver::default(),
             addProject(name) => {
-                let project = project(&name);
-                self.request(|server| server.add_project(project, format!("url-{name}").as_str().into()))?
+                let id = project(&name);
+                let repo = Project { name: name.parse()?, url: format!("url-{name}").as_str().into() };
+                self.request(|server| server.add_project(id, repo))?
             },
             createWork(w, project) => {
                 let (id, ticket) = (work_id(&w), new_ticket(project));

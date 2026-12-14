@@ -1,12 +1,14 @@
-use crate::domain::{Problem, Project, SandboxId, SessionId, WorkId};
+use crate::domain::{Problem, ProjectId, ProjectName, SandboxId, SessionId, WorkId};
 
 /// Why the server turned a request down; a refused request changes nothing.
 #[derive(Debug, Clone, PartialEq, thiserror::Error)]
 pub enum Refused {
     #[error("no project {0}")]
-    UnknownProject(Project),
+    UnknownProject(ProjectId),
     #[error("project {0} already exists")]
-    ProjectExists(Project),
+    ProjectExists(ProjectId),
+    #[error("another project is named {0}")]
+    NameTaken(ProjectName),
     #[error("{0} has no project to make a workspace from")]
     NoProject(WorkId),
     #[error("{0} has a workspace; it stays in its project until released")]

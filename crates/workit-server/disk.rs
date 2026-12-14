@@ -7,7 +7,7 @@ use std::path::PathBuf;
 use std::process::Command;
 
 use crate::Error;
-use crate::domain::{Change, Project, Refused, Server, WorkId};
+use crate::domain::{Change, ProjectId, Refused, Server, WorkId};
 use crate::sandbox::Mounts;
 
 pub struct Disk {
@@ -24,7 +24,7 @@ impl Disk {
         format!("{}/workit.db", self.home)
     }
 
-    pub fn clone_of(&self, project: &Project) -> String {
+    pub fn clone_of(&self, project: ProjectId) -> String {
         format!("{}/projects/{project}", self.home)
     }
 
@@ -37,7 +37,7 @@ impl Disk {
         let home = std::env::home_dir().ok_or_else(|| Error::Path("~".into()))?;
         Ok(Mounts {
             workspace: self.workspace(id),
-            git: format!("{}/.git", self.clone_of(&project_of(server, id)?)),
+            git: format!("{}/.git", self.clone_of(project_of(server, id)?)),
             home: home.into_os_string().into_string().map_err(|home| Error::Path(home.into()))?,
         })
     }
@@ -45,10 +45,10 @@ impl Disk {
     /// Makes what a change creates, before the change is committed.
     pub fn create(&self, server: &Server, change: &Change) -> Result<(), Error> {
         match change {
-            Change::AddProject(project, url) => {
-                git(&self.home, &["clone", "--quiet", &url.to_string(), &self.clone_of(project)])
+            Change::AddProject(id, project) => {
+                git(&self.home, &["clone", "--quiet", &project.url.to_string(), &self.clone_of(*id)])
             }
-            Change::CreateWorkspace(id) => self.add_worktree(&project_of(server, *id)?, *id),
+            Change::CreateWorkspace(id) => self.add_worktree(project_of(server, *id)?, *id),
             _ => Ok(()),
         }
     }
@@ -66,7 +66,7 @@ impl Disk {
                 left.push((format!("{workspaces}/{name}"), error.into()));
             }
         }
-        for project in server.db().projects.keys() {
+        for &project in server.db().projects.keys() {
             if let Err(error) = git(&self.clone_of(project), &["worktree", "prune"]) {
                 left.push((self.clone_of(project), error));
             }
@@ -76,7 +76,7 @@ impl Disk {
 
     /// Starts a new Work from the remote's default branch, and a released
     /// one from where its branch left off.
-    fn add_worktree(&self, project: &Project, id: WorkId) -> Result<(), Error> {
+    fn add_worktree(&self, project: ProjectId, id: WorkId) -> Result<(), Error> {
         let (clone, workspace, branch) = (self.clone_of(project), self.workspace(id), format!("workit/{id}"));
         git(&clone, &["fetch", "--quiet", "origin"])?;
         if git(&clone, &["rev-parse", "--verify", "--quiet", &format!("refs/heads/{branch}")]).is_ok() {
@@ -87,8 +87,8 @@ impl Disk {
     }
 }
 
-fn project_of(server: &Server, id: WorkId) -> Result<Project, Error> {
-    server.db().works.ticket(id)?.project.clone().ok_or(Error::Refused(Refused::NoProject(id)))
+fn project_of(server: &Server, id: WorkId) -> Result<ProjectId, Error> {
+    server.db().works.ticket(id)?.project.ok_or(Error::Refused(Refused::NoProject(id)))
 }
 
 fn git(cwd: &str, args: &[&str]) -> Result<(), Error> {

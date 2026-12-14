@@ -5,7 +5,7 @@
 mod fixture;
 
 use fixture::{active_work, git, start};
-use workit_server::domain::{Actor, Status, WorkId};
+use workit_server::domain::{Actor, Project, ProjectId, Status, WorkId};
 use workit_server::{Error, Workit};
 
 fn finish(workit: &mut Workit, id: WorkId, status: Status) {
@@ -39,8 +39,8 @@ fn a_failed_clone_adds_no_project() {
     let dir = tempfile::tempdir().unwrap();
     let mut workit = start(&dir);
     let missing = dir.path().join("missing");
-    let project = "owner/repo".parse().unwrap();
-    let outcome = workit.request(|server| server.add_project(project, missing.to_str().unwrap().into()));
+    let repo = Project { name: "repo".parse().unwrap(), url: missing.to_str().unwrap().into() };
+    let outcome = workit.request(|server| server.add_project(ProjectId::new(), repo));
     assert!(matches!(outcome, Err(Error::Git { .. })), "{outcome:?}");
     assert!(workit.load().unwrap().db().projects.is_empty());
 }

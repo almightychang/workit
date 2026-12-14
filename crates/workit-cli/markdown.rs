@@ -1,9 +1,10 @@
 //! A ticket as text: YAML frontmatter, a `# title` line, then the body. It
-//! is what `show` prints and `apply` reads.
+//! is what `show` prints and `apply` reads. People name a ticket's project
+//! by its current name.
 
 use std::collections::BTreeSet;
 
-use workit_server::domain::{Project, Relation, Status, Ticket};
+use workit_server::domain::{Db, ProjectName, Relation, Status, Ticket};
 use jiff::civil::Date;
 use serde::{Deserialize, Serialize};
 
@@ -14,16 +15,16 @@ const TITLE: &str = "# ";
 struct Frontmatter {
     status: Status,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    project: Option<Project>,
+    project: Option<ProjectName>,
     created: Date,
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     relations: BTreeSet<Relation>,
 }
 
-pub fn render(ticket: &Ticket) -> String {
+pub fn render(ticket: &Ticket, db: &Db) -> String {
     let frontmatter = Frontmatter {
         status: ticket.status,
-        project: ticket.project.clone(),
+        project: ticket.project.map(|id| db.projects[&id].name.clone()),
         created: ticket.created,
         relations: ticket.relations.clone(),
     };
@@ -32,7 +33,7 @@ pub fn render(ticket: &Ticket) -> String {
     format!("{FENCE}{yaml}{FENCE}\n{TITLE}{}\n\n{}", ticket.title, ticket.body)
 }
 
-pub fn parse(text: &str) -> Result<Ticket, String> {
+pub fn parse(text: &str, db: &Db) -> Result<Ticket, String> {
     let (yaml, rest) = text
         .strip_prefix(FENCE)
         .and_then(|after| after.split_once(&format!("\n{FENCE}")))
@@ -43,8 +44,12 @@ pub fn parse(text: &str) -> Result<Ticket, String> {
         .strip_prefix(TITLE)
         .map(|after| after.split_once('\n').unwrap_or((after, "")))
         .ok_or("body must start with a `# title` line")?;
+    let project = frontmatter
+        .project
+        .map(|name| db.project_named(&name).ok_or(format!("no project named {name}")))
+        .transpose()?;
     Ok(Ticket {
-        project: frontmatter.project,
+        project,
         title: title.to_owned(),
         status: frontmatter.status,
         created: frontmatter.created,
@@ -56,10 +61,15 @@ pub fn parse(text: &str) -> Result<Ticket, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use workit_server::domain::WorkId;
+    use workit_server::domain::{Project, ProjectId, WorkId};
+
+    fn db() -> Db {
+        let flashinfer = Project { name: "flashinfer-ai/flashinfer".parse().unwrap(), url: "url".into() };
+        Db { projects: [("f1a5h0".parse().unwrap(), flashinfer)].into(), ..Db::default() }
+    }
 
     fn sample() -> Ticket {
-        let project = Some("flashinfer-ai/flashinfer".parse().unwrap());
+        let project: Option<ProjectId> = Some("f1a5h0".parse().unwrap());
         let mut ticket = Ticket::new(project, "fix: \"quoted\" title".into(), jiff::civil::date(2026, 12, 1));
         ticket.status = Status::InProgress;
         ticket.body = "# Notes\n\nfirst line\n".into();
@@ -69,7 +79,7 @@ mod tests {
     #[test]
     fn title_is_the_first_heading_and_frontmatter_needs_no_quotes() {
         assert_eq!(
-            render(&sample()),
+            render(&sample(), &db()),
             "---\nstatus: in-progress\nproject: flashinfer-ai/flashinfer\ncreated: 2026-12-01\n---\n\n\
              # fix: \"quoted\" title\n\n# Notes\n\nfirst line\n",
         );
@@ -81,29 +91,29 @@ mod tests {
         let blocker: WorkId = "m0jk70".parse().unwrap();
         let origin: WorkId = "k3x9p2".parse().unwrap();
         ticket.relations = BTreeSet::from([Relation::DerivedFrom(origin), Relation::BlockedBy(blocker)]);
-        let text = render(&ticket);
+        let text = render(&ticket, &db());
         assert_eq!(
             text,
             "---\nstatus: in-progress\nproject: flashinfer-ai/flashinfer\ncreated: 2026-12-01\nrelations:\n\
              - blocked-by: m0jk70\n- derived-from: k3x9p2\n---\n\n\
              # fix: \"quoted\" title\n\n# Notes\n\nfirst line\n",
         );
-        assert_eq!(parse(&text).unwrap(), ticket);
+        assert_eq!(parse(&text, &db()).unwrap(), ticket);
     }
 
     #[test]
     fn ticket_without_a_project_omits_the_field() {
         let mut ticket = sample();
         ticket.project = None;
-        let text = render(&ticket);
+        let text = render(&ticket, &db());
         assert!(!text.contains("project:"));
-        assert_eq!(parse(&text).unwrap(), ticket);
+        assert_eq!(parse(&text, &db()).unwrap(), ticket);
     }
 
     #[test]
     fn text_without_frontmatter_or_title_heading_is_refused() {
-        let text = render(&sample());
-        assert!(parse("just text").is_err());
-        assert!(parse(&text.replace("# fix", "fix")).is_err());
+        let text = render(&sample(), &db());
+        assert!(parse("just text", &db()).is_err());
+        assert!(parse(&text.replace("# fix", "fix"), &db()).is_err());
     }
 }

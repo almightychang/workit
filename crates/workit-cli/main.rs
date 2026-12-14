@@ -12,7 +12,7 @@ use jiff::ZonedDateTime;
 use query::Term;
 use workit_server::Workit;
 use workit_server::sandbox::Programs;
-use workit_server::domain::{Actor, Project, Status, Ticket, WorkId};
+use workit_server::domain::{Actor, Project, ProjectId, ProjectName, Status, Ticket, WorkId};
 
 const BIN: &str = env!("CARGO_BIN_NAME");
 const TUTORIAL: &str = include_str!("tutorial.md");
@@ -29,7 +29,7 @@ enum Command {
     New {
         title: String,
         #[arg(long)]
-        project: Option<Project>,
+        project: Option<ProjectName>,
     },
     /// Print matching Works, one per line: id, project, status, title
     List {
@@ -47,8 +47,8 @@ enum Command {
 
 #[derive(Subcommand)]
 enum ProjectCommand {
-    /// Clone a repository as project `owner/repo`
-    Add { name: Project, url: String },
+    /// Clone a git repository, from a URL or a local path, as a project
+    Add { name: ProjectName, url: String },
 }
 
 fn rules() -> String {
@@ -85,41 +85,45 @@ fn open() -> Result<Workit, Box<dyn Error>> {
 fn run(command: Command) -> Result<(), Box<dyn Error>> {
     match command {
         Command::Project(ProjectCommand::Add { name, url }) => {
-            open()?.request(|server| server.add_project(name, url.as_str().into()))?;
+            let project = Project { name, url: url.as_str().into() };
+            open()?.request(|server| server.add_project(ProjectId::new(), project))?;
         }
         Command::New { title, project } => {
             if title.contains('\n') {
                 return Err("a title is one line".into());
             }
+            let mut workit = open()?;
+            let project = match project {
+                Some(name) => Some(workit.load()?.db().project_named(&name).ok_or(format!("no project named {name}"))?),
+                None => None,
+            };
             let id = WorkId::new();
             let ticket = Ticket::new(project, title, ZonedDateTime::now().date());
-            open()?.request(|server| server.create_work(id, ticket))?;
+            workit.request(|server| server.create_work(id, ticket))?;
             println!("{id}");
         }
         Command::List { query } => {
             let server = open()?.load()?;
-            let mut matching: Vec<(&WorkId, &Ticket)> = server
-                .db()
-                .works
-                .tickets()
-                .iter()
-                .filter(|(_, ticket)| query.iter().all(|term| term.matches(ticket)))
-                .collect();
-            matching.sort_by_key(|(_, t)| (&t.project, t.status, t.created));
+            let db = server.db();
+            let project_of = |ticket: &Ticket| ticket.project.map(|id| &db.projects[&id].name);
+            let mut matching: Vec<(&WorkId, &Ticket)> =
+                db.works.tickets().iter().filter(|(_, ticket)| query.iter().all(|term| term.matches(ticket, db))).collect();
+            matching.sort_by_key(|(_, ticket)| (project_of(ticket), ticket.status, ticket.created));
             for (id, ticket) in matching {
-                let project = ticket.project.as_ref().map_or("-".to_owned(), |p| p.to_string());
+                let project = project_of(ticket).map_or("-".to_owned(), ToString::to_string);
                 println!("{id}\t{project}\t{}\t{}", ticket.status, ticket.title);
             }
         }
         Command::Show { id } => {
             let server = open()?.load()?;
-            print!("{}", markdown::render(server.db().works.ticket(id)?));
+            print!("{}", markdown::render(server.db().works.ticket(id)?, server.db()));
         }
         Command::Apply { id } => {
             let mut text = String::new();
             io::stdin().read_to_string(&mut text)?;
-            let ticket = markdown::parse(&text)?;
-            open()?.request(|server| server.apply(&Actor::Outside, id, ticket))?;
+            let mut workit = open()?;
+            let ticket = markdown::parse(&text, workit.load()?.db())?;
+            workit.request(|server| server.apply(&Actor::Outside, id, ticket))?;
         }
         Command::Tutorial => print!("{TUTORIAL}"),
     }

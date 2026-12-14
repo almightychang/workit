@@ -1,20 +1,20 @@
 use std::str::FromStr;
 
-use workit_server::domain::{Project, Status, Ticket};
+use workit_server::domain::{Db, InvalidProjectName, ProjectName, Status, Ticket};
 
 const NO_PROJECT: &str = "_";
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Term {
     Status(Vec<Status>),
-    Project(Vec<Option<Project>>),
+    Project(Vec<Option<ProjectName>>),
 }
 
 impl Term {
-    pub fn matches(&self, ticket: &Ticket) -> bool {
+    pub fn matches(&self, ticket: &Ticket, db: &Db) -> bool {
         match self {
             Term::Status(statuses) => statuses.contains(&ticket.status),
-            Term::Project(projects) => projects.contains(&ticket.project),
+            Term::Project(names) => names.contains(&ticket.project.map(|id| db.projects[&id].name.clone())),
         }
     }
 }
@@ -37,10 +37,10 @@ fn parse_status(value: &str) -> Result<Status, String> {
     value.parse::<Status>().map_err(|error| error.to_string())
 }
 
-fn parse_project(value: &str) -> Result<Option<Project>, String> {
+fn parse_project(value: &str) -> Result<Option<ProjectName>, String> {
     match value {
         NO_PROJECT => Ok(None),
-        name => name.parse().map(Some).map_err(|error: workit_server::domain::InvalidProject| error.to_string()),
+        name => name.parse().map(Some).map_err(|error: InvalidProjectName| error.to_string()),
     }
 }
 
@@ -60,7 +60,7 @@ mod tests {
 
     #[test]
     fn unknown_keys_and_values_are_refused() {
-        for text in ["status", "owner:sam", "status:doing", "project:.git"] {
+        for text in ["status", "owner:sam", "status:doing", "project:"] {
             assert!(text.parse::<Term>().is_err(), "{text}");
         }
     }
