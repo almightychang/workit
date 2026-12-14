@@ -8,6 +8,7 @@ use std::time::{Duration, Instant};
 
 use fixture::{active_work, start};
 use tempfile::TempDir;
+use workit_protocol::Line;
 use workit_server::Workit;
 use workit_server::status::Status;
 use workit_core::{SandboxId, SessionId, workspace};
@@ -87,17 +88,23 @@ fn eventually(mut done: impl FnMut() -> bool) -> bool {
 fn the_screens_see_every_work_and_drive_its_sandboxes() {
     let dir = workdir();
     let (mut workit, id) = active_work(&dir);
-    let agent_of = |workit: &Workit| workit.overview().unwrap().into_iter().find(|line| line.id == id.to_string()).unwrap().agent;
-    assert_eq!(agent_of(&workit), None);
+    let line_of = |workit: &mut Workit| workit.overview().unwrap().into_iter().find(|line| line.id == id.to_string()).unwrap();
+    let before = line_of(&mut workit);
+    assert_eq!((before.agent, before.workspace.map(|workspace| workspace.sandboxes)), (None, Some(0)));
 
     let agent = workit.launch(id.clone()).unwrap();
     workit.input(&agent, b"echo hi-$((40 + 2))\r".to_vec()).unwrap();
     let wide = |frame: &workit_protocol::Frame| frame.cols == 100 && frame.cells.iter().map(|cell| cell.text.as_str()).collect::<String>().contains("hi-42");
     assert!(eventually(|| wide(&workit.screen(&agent, 100, 30).unwrap())));
     workit.input(&agent, b"printf '\\033]7501;state=blocked\\007'\r".to_vec()).unwrap();
-    let blocked = |agent: Option<workit_protocol::Agent>| agent.and_then(|agent| agent.status).map(|(status, _)| status);
-    assert!(eventually(|| blocked(agent_of(&workit)) == Some(Status::Blocked)));
-    assert_eq!(agent_of(&workit).unwrap().sandbox, agent.to_string());
+    let blocked = |line: Line| line.agent.and_then(|agent| agent.status).map(|(status, _)| status);
+    assert!(eventually(|| blocked(line_of(&mut workit)) == Some(Status::Blocked)));
+
+    let line = line_of(&mut workit);
+    assert_eq!(line.agent.unwrap().sandbox, agent.to_string());
+    let workspace = line.workspace.unwrap();
+    assert_eq!(workspace.sandboxes, 1);
+    assert!(workspace.memory.is_some_and(|bytes| bytes > 0), "its shell holds memory");
 }
 
 #[test]

@@ -8,13 +8,16 @@ mod serve;
 pub mod store;
 pub mod status;
 pub mod terminal;
+mod usage;
 
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::time::Duration;
 
 use disk::Disk;
 use workit_core::{Refused, SandboxId, SessionId, State, WorkId, refused, workspace};
-use workit_protocol::{Agent, Frame, Line};
+use usage::Meter;
+use workit_protocol::{Agent, Frame, Line, Workspace};
 use sandbox::{Programs, Sandboxes};
 use store::{Store, Text, Version, changed};
 use terminal::Terminal;
@@ -50,6 +53,7 @@ pub struct Workit {
     disk: Disk,
     sandboxes: Sandboxes,
     programs: Programs,
+    meter: Meter,
 }
 
 impl Workit {
@@ -60,7 +64,7 @@ impl Workit {
         std::fs::create_dir_all(&home)?;
         let disk = Disk::new(home)?;
         let store = Store::open(disk.database().as_ref())?;
-        let mut workit = Workit { store, disk, sandboxes: Sandboxes::default(), programs };
+        let mut workit = Workit { store, disk, sandboxes: Sandboxes::default(), programs, meter: Meter::default() };
         workit.request(|state| workspace::restart(state, SandboxId::new))?;
         Ok(workit)
     }
@@ -79,7 +83,7 @@ impl Workit {
         self.store.versions(id)
     }
 
-    pub fn titles(&self) -> Result<std::collections::BTreeMap<WorkId, (String, jiff::civil::Date)>, Error> {
+    pub fn titles(&self) -> Result<BTreeMap<WorkId, (String, jiff::civil::Date)>, Error> {
         self.store.titles()
     }
 
@@ -139,27 +143,49 @@ impl Workit {
         Ok(())
     }
 
-    /// Every Work as the screens show it, with its agent's last status.
-    pub fn overview(&self) -> Result<Vec<Line>, Error> {
+    /// Every Work as the screens show it: its agent's last status, and what
+    /// its workspace and sandboxes use as last measured.
+    pub fn overview(&mut self) -> Result<Vec<Line>, Error> {
         let (state, titles) = (self.load()?, self.titles()?);
-        let line = |(id, work): (&WorkId, &workit_core::Work)| -> Result<Line, Error> {
-            let agent = match state.running.get(id) {
-                Some(sandbox) => {
-                    let status = self.terminal(sandbox).map(Terminal::status).transpose()?.flatten();
-                    Some(Agent { sandbox: sandbox.to_string(), status: status.map(|(now, since)| (now, since.as_secs())) })
-                }
+        let pids: BTreeMap<&SandboxId, u32> = state
+            .sandboxes
+            .keys()
+            .filter_map(|sandbox| Some((sandbox, self.terminal(sandbox)?.pid?)))
+            .collect();
+        let uses = self.meter.processes(&pids.values().copied().collect::<Vec<_>>()).clone();
+        let disks = self.meter.disks(state.workspaces.iter().map(|id| self.disk.workspace(id)).collect());
+        let program = self.programs.agent.first().map(|program| program.rsplit('/').next().unwrap_or(program).to_owned());
+
+        let mut lines = Vec::new();
+        for (id, work) in &state.works {
+            let sandboxes: Vec<&SandboxId> = state.sandboxes.iter().filter(|(_, of)| *of == id).map(|(sandbox, _)| sandbox).collect();
+            let used: Vec<_> = sandboxes.iter().filter_map(|sandbox| uses.get(pids.get(sandbox)?)).collect();
+            let workspace = state.workspaces.contains(id).then(|| Workspace {
+                sandboxes: sandboxes.len() as u16,
+                cpu: (!used.is_empty()).then(|| used.iter().map(|used| used.cpu.unwrap_or(0)).sum()),
+                memory: (!used.is_empty()).then(|| used.iter().map(|used| used.memory).sum()),
+                disk: disks.get(&self.disk.workspace(id)).copied(),
+            });
+            let agent = match state.running.get(id).and_then(|sandbox| Some((sandbox, self.terminal(sandbox)?))) {
+                Some((sandbox, terminal)) => Some(Agent {
+                    sandbox: sandbox.to_string(),
+                    program: program.clone().unwrap_or_default(),
+                    running: terminal.started.elapsed().as_secs(),
+                    status: terminal.status()?.map(|(now, since)| (now, since.as_secs())),
+                }),
                 None => None,
             };
-            Ok(Line {
+            lines.push(Line {
                 id: id.to_string(),
                 project: work.project.as_ref().map(|project| state.projects[project].name.to_string()),
                 status: work.status.to_string(),
                 title: titles.get(id).map(|(title, _)| title.clone()).unwrap_or_default(),
                 blocked: state.is_blocked(work),
+                workspace,
                 agent,
-            })
-        };
-        state.works.iter().map(line).collect()
+            });
+        }
+        Ok(lines)
     }
 
     /// Runs the Work's agent in a new sandbox and names the sandbox.

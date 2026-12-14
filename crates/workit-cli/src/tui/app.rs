@@ -12,7 +12,7 @@ pub const BOARD: [&str; 3] = ["to-do", "in-progress", "in-review"];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Tab {
-    Attention,
+    Agents,
     Board,
 }
 
@@ -53,18 +53,21 @@ pub struct App {
 
 impl App {
     pub fn new() -> App {
-        App { lines: Vec::new(), tab: Tab::Attention, selected: None, attached: None, screen: None, notice: None, last_click: None }
+        App { lines: Vec::new(), tab: Tab::Agents, selected: None, attached: None, screen: None, notice: None, last_click: None }
     }
 
-    /// Works whose agent runs: those waiting for a person first, longest
-    /// waiting first, then those working.
+    /// Works whose agent waits for a person, longest waiting first.
     pub fn attention(&self) -> Vec<&Line> {
-        let mut agents: Vec<&Line> = self.lines.iter().filter(|line| line.agent.is_some()).collect();
-        agents.sort_by_key(|line| match agent_status(line) {
-            Some((status, seconds)) if status != ProgramStatus::Working => (0, u64::MAX - seconds),
-            _ => (1, 0),
-        });
-        agents
+        let mut waiting: Vec<&Line> = self.lines.iter().filter(|line| is_waiting(line)).collect();
+        waiting.sort_by_key(|line| agent_status(line).map(|(_, seconds)| u64::MAX - seconds));
+        waiting
+    }
+
+    /// Works holding a workspace, those with a running agent first.
+    pub fn all(&self) -> Vec<&Line> {
+        let mut all: Vec<&Line> = self.lines.iter().filter(|line| line.workspace.is_some()).collect();
+        all.sort_by_key(|line| line.agent.is_none());
+        all
     }
 
     /// The board's columns, Works with a running agent on top.
@@ -89,7 +92,7 @@ impl App {
             Input::Left => self.step_column(-1),
             Input::Right => self.step_column(1),
             Input::Tab(tab) => self.show_tab(tab),
-            Input::NextTab => self.show_tab(if self.tab == Tab::Attention { Tab::Board } else { Tab::Attention }),
+            Input::NextTab => self.show_tab(if self.tab == Tab::Agents { Tab::Board } else { Tab::Agents }),
             Input::Open => return self.open(),
             Input::Quit => return vec![Effect::Quit],
             Input::Click { work, at } => {
@@ -133,7 +136,11 @@ impl App {
 
     fn step_vertical(&mut self, by: isize) {
         let list: Vec<&Line> = match self.tab {
-            Tab::Attention => self.attention(),
+            Tab::Agents => {
+                let attention = self.attention();
+                let rest: Vec<&Line> = self.all().into_iter().filter(|line| !attention.contains(line)).collect();
+                attention.into_iter().chain(rest).collect()
+            }
             Tab::Board => {
                 let columns = self.columns();
                 let at = self.column_of_selected(&columns).unwrap_or(0);
@@ -164,6 +171,10 @@ impl App {
     }
 }
 
+fn is_waiting(line: &Line) -> bool {
+    agent_status(line).is_some_and(|(status, _)| status != ProgramStatus::Working)
+}
+
 pub fn agent_status(line: &Line) -> Option<(ProgramStatus, u64)> {
     line.agent.as_ref().and_then(|agent| agent.status)
 }
@@ -181,11 +192,12 @@ fn step(list: &[&Line], from: Option<&str>, by: isize) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use workit_protocol::Agent;
+    use workit_protocol::{Agent, Workspace};
 
     fn line(id: &str, status: &str, agent: Option<(ProgramStatus, u64)>) -> Line {
-        let agent = agent.map(|status| Agent { sandbox: format!("x-{id}"), status: Some(status) });
-        Line { id: id.into(), project: None, status: status.into(), title: id.into(), blocked: false, agent }
+        let workspace = agent.map(|_| Workspace { sandboxes: 1, cpu: None, memory: None, disk: None });
+        let agent = agent.map(|status| Agent { sandbox: format!("x-{id}"), program: "claude".into(), running: 0, status: Some(status) });
+        Line { id: id.into(), project: None, status: status.into(), title: id.into(), blocked: false, workspace, agent }
     }
 
     fn app() -> App {
@@ -201,10 +213,16 @@ mod tests {
     }
 
     #[test]
-    fn attention_puts_the_longest_waiting_first_and_working_agents_last() {
-        let app = app();
+    fn attention_holds_waiting_agents_longest_first_and_moving_down_continues_into_the_rest() {
+        let mut app = app();
         let ids: Vec<&str> = app.attention().iter().map(|line| line.id.as_str()).collect();
-        assert_eq!(ids, ["long", "short", "work"]);
+        assert_eq!(ids, ["long", "short"]);
+        let mut seen = Vec::new();
+        for _ in 0..4 {
+            app.update(Input::Down);
+            seen.push(app.selected.clone().unwrap());
+        }
+        assert_eq!(seen, ["long", "short", "work", "work"], "a Work shown twice is passed once");
     }
 
     #[test]

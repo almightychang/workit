@@ -150,8 +150,12 @@ and the disk holds only the work that is active. The formal model is `spec/work.
 - Goal: click any running agent and talk to it with a full terminal, from the local
   machine or over SSH from several machines.
 - The TUI has two views, switched with 1, 2 or Tab, both driven by keys or the mouse:
-  - **Attention** lists the Works whose agent runs: those waiting for a person (any
-    status but working), longest waiting first, then those working.
+  - **Agents** lists first the Works whose agent waits for a person (any reported
+    status but working), longest waiting first, then every Work holding a workspace
+    with what it takes: its agent program and uptime, its sandboxes, and their CPU,
+    memory and disk. The top line totals workspaces, sandboxes, memory and disk.
+    The server reads CPU and memory from /proc at most every 5 seconds, and walks the
+    workspaces for disk use in the background every 5 minutes.
   - **Board** shows to-do, in-progress and in-review, one line per Work, marking a
     running agent and a blocked Work. Backlog and finished Works are left to the CLI.
   - Enter or a double-click attaches to the Work's agent, or delegates the Work when

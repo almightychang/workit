@@ -71,13 +71,31 @@ pub struct Line {
     pub title: String,
     /// A Work it is blocked by is not finished.
     pub blocked: bool,
+    pub workspace: Option<Workspace>,
     pub agent: Option<Agent>,
+}
+
+/// What a Work's workspace holds, as last measured; a measure is none until
+/// taken.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Workspace {
+    pub sandboxes: u16,
+    /// Percent of one CPU its sandboxes used lately.
+    pub cpu: Option<u16>,
+    /// Bytes of memory its sandboxes hold.
+    pub memory: Option<u64>,
+    /// Bytes its folder takes on disk.
+    pub disk: Option<u64>,
 }
 
 /// The Work's running agent.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Agent {
     pub sandbox: String,
+    /// The program run as the agent, such as claude.
+    pub program: String,
+    /// Seconds since it started.
+    pub running: u64,
     /// What it last reported, and how many seconds ago; none until it does.
     pub status: Option<(ProgramStatus, u64)>,
 }

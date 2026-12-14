@@ -27,6 +27,9 @@ const SCROLLBACK: usize = 10_000;
 pub struct Terminal {
     inbox: Sender<Message>,
     killer: Box<dyn ChildKiller + Send + Sync>,
+    /// The program's process, outside the sandbox's namespace.
+    pub pid: Option<u32>,
+    pub started: Instant,
 }
 
 pub use workit_protocol::{Cell, Frame};
@@ -46,6 +49,7 @@ impl Terminal {
         let mut child = pair.slave.spawn_command(command).map_err(pty)?;
         drop(pair.slave);
         let killer = child.clone_killer();
+        let pid = child.process_id();
         let mut reader = pair.master.try_clone_reader().map_err(pty)?;
         let writer = pair.master.take_writer().map_err(pty)?;
 
@@ -65,7 +69,7 @@ impl Terminal {
         });
         let (ready, started) = mpsc::channel();
         thread::spawn(move || own(pair.master, writer, messages, ready));
-        let terminal = Terminal { inbox, killer };
+        let terminal = Terminal { inbox, killer, pid, started: Instant::now() };
         started.recv().map_err(|_| stopped())??;
         Ok(terminal)
     }
