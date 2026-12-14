@@ -19,11 +19,16 @@ const DIM: Color = Color::DarkGray;
 /// each included.
 const AGENT: usize = 2;
 const STATUS: usize = 2;
+/// How many Works columns show their Works; the rest fold to their icon and count.
+const WIDE: usize = 3;
+const FOLDED: u16 = 5;
 
 /// Where the headings and the Works' rows go, and how each row reads.
 struct Layout<'a> {
     headings: Vec<(Rect, Text<'static>)>,
     boxes: Vec<(Rect, Text<'static>, Color)>,
+    /// Folded Works columns, each opening at its first Work when clicked.
+    folds: Vec<(Rect, &'a Line)>,
     rows: Vec<(Rect, &'a Line)>,
 }
 
@@ -129,7 +134,8 @@ fn ask_to_pause(screen: &mut Screen, line: &Line) {
 pub fn work_at(app: &App, area: Rect, column: u16, row: u16) -> Option<String> {
     let [_, body, _] = areas(area);
     let at = Position { x: column, y: row };
-    layout(app, body).rows.into_iter().find(|(area, _)| area.contains(at)).map(|(_, line)| line.id.clone())
+    let layout = layout(app, body);
+    layout.rows.into_iter().chain(layout.folds).find(|(area, _)| area.contains(at)).map(|(_, line)| line.id.clone())
 }
 
 /// The header, the list and the footer, with room around and between them.
@@ -146,7 +152,7 @@ pub fn screen_size(area: Rect) -> (u16, u16) {
 }
 
 fn layout<'a>(app: &'a App, body: Rect) -> Layout<'a> {
-    let mut layout = Layout { headings: Vec::new(), boxes: Vec::new(), rows: Vec::new() };
+    let mut layout = Layout { headings: Vec::new(), boxes: Vec::new(), folds: Vec::new(), rows: Vec::new() };
     match app.tab {
         Tab::Inbox => layout.rows = rows(app.inbox(), body),
         Tab::Agents => {
@@ -159,9 +165,20 @@ fn layout<'a>(app: &'a App, body: Rect) -> Layout<'a> {
             layout.rows = rows(all, Rect { y: body.y + 1, height: body.height.saturating_sub(1), ..body });
         }
         Tab::Works => {
-            let areas = Split::horizontal([Constraint::Fill(1); COLUMNS.len()]).spacing(1).split(body);
             let active = app.active_column();
+            let first_wide = active.unwrap_or(0).saturating_sub(1).min(COLUMNS.len() - WIDE);
+            let wide = |at: usize| (first_wide..first_wide + WIDE).contains(&at);
+            let widths = (0..COLUMNS.len()).map(|at| if wide(at) { Constraint::Fill(1) } else { Constraint::Length(FOLDED) });
+            let areas = Split::horizontal(widths).spacing(1).split(body);
             for (at, ((column, status), area)) in app.columns().into_iter().zip(COLUMNS).zip(areas.iter()).enumerate() {
+                if !wide(at) {
+                    layout.boxes.push((*area, Text::default(), DIM));
+                    let inside = area.inner(Margin::new(1, 1));
+                    layout.headings.push((Rect { height: 1, ..inside }, Text::from(vec![Span::raw(" "), progress(status)])));
+                    layout.headings.push((Rect { y: inside.y + 1, height: 1, ..inside }, Text::raw(format!("{:^3}", column.len()))));
+                    layout.folds.extend(column.first().map(|line| (*area, *line)));
+                    continue;
+                }
                 let (border, heading) = if active == Some(at) { (Color::Cyan, bold(Color::Cyan)) } else { (DIM, bold(Color::Blue)) };
                 let title = Text::from(vec![Span::raw(" "), progress(status), Span::styled(format!("{status} ({}) ", column.len()), heading)]);
                 layout.boxes.push((*area, title, border));

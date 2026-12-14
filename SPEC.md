@@ -165,7 +165,9 @@ and the disk holds only the work that is active. The formal model is `spec/work.
     but working), longest waiting first.
   - **Works** shows backlog, to-do, in-progress, in-review and done, each in a box,
     one line per Work, marking each running agent. Each box's title carries its
-    status icon, and the box holding the selected Work is lit. Closed Works are left to the CLI.
+    status icon, and the box holding the selected Work is lit.
+    Three boxes open around the selected one; the others fold to their icon and
+    count, and a click on a folded box opens it at its first Work. Closed Works are left to the CLI.
   - Each row starts with what its agent asks of the person, not its exact state: !
     to look at it (it asks something, finished its turn, sits idle or failed; Inbox
     says which and for how long), a spinner to leave it be while it works or starts,
