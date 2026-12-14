@@ -126,5 +126,8 @@ and the disk holds only the work that is active. The formal model is `spec/work.
   - Works' texts sit in their own table beside the state. A request reads none of them;
     `new` and `apply` write the one they carry in the same transaction, and `show` and
     `list` read texts directly, since they decide nothing.
+- `workit-protocol` holds the messages clients and the server exchange over the socket,
+  and how they are framed. Clients and the server depend on it, and on nothing of each
+  other's.
 - `workit-cli` is a client, split from the server at the process boundary. Rules between
   crates are checked by cargo-deny.
