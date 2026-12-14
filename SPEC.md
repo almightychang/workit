@@ -117,8 +117,9 @@ and the disk holds only the work that is active. The formal model is `spec/work.
   drops them. Finishing is the consent; changes made after it are dropped with the
   workspace. The branch is kept, so reopening and launching resumes from it.
 - Deleting folders is not part of the domain. Release only removes the workspace from
-  the database; folders of Works that are not Active are garbage, collected before every
-  command.
+  the database; a folder the database does not name is garbage, collected before every
+  command: the workspace of a Work that is not Active, and the clone of a project whose
+  request failed or crashed before it committed.
 - Large data outside git will have its own lifecycle; not designed yet.
 
 ## Sandboxes

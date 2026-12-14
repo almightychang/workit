@@ -35,6 +35,18 @@ fn released_work_keeps_its_branch_and_resumes_from_it() {
 }
 
 #[test]
+fn a_clone_the_database_never_recorded_is_collected() {
+    let dir = tempfile::tempdir().unwrap();
+    let (workit, _) = active_work(&dir);
+    let crashed = dir.path().join("home/projects").join(ProjectId::new().to_string());
+    std::fs::create_dir_all(crashed.join(".git")).unwrap();
+    assert!(workit.collect_garbage().unwrap().is_empty());
+    assert!(!crashed.exists(), "a clone made before a crash, never committed, is garbage");
+    let known = workit.load().unwrap().projects.keys().map(|project| dir.path().join("home/projects").join(project.to_string())).collect::<Vec<_>>();
+    assert!(known.iter().all(|clone| clone.exists()));
+}
+
+#[test]
 fn a_failed_clone_adds_no_project() {
     let dir = tempfile::tempdir().unwrap();
     let mut workit = start(&dir);

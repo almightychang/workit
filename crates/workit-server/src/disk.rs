@@ -52,25 +52,27 @@ impl Disk {
         Ok(!git(&self.workspace(id), &["status", "--porcelain"])?.is_empty())
     }
 
-    /// Removes the folders of Works that are not Active, keeping their
-    /// branches, and returns what it could not remove.
+    /// Removes the folders the database does not name: workspaces of Works
+    /// that are not Active, keeping their branches, and clones of projects a
+    /// request made but never committed. Returns what it could not remove.
     pub fn collect_garbage(&self, state: &State) -> Vec<(String, Error)> {
-        let mut left = Vec::new();
-        let workspaces = format!("{}/workspaces", self.home);
-        let Ok(folders) = std::fs::read_dir(&workspaces) else { return left };
-        for folder in folders.flatten() {
-            let name = folder.file_name().to_string_lossy().into_owned();
-            let active = name.parse().is_ok_and(|id| state.workspaces.contains(&id));
-            if !active && let Err(error) = std::fs::remove_dir_all(folder.path()) {
-                left.push((format!("{workspaces}/{name}"), error.into()));
-            }
-        }
+        let mut left = self.remove_unnamed("workspaces", |name| name.parse().is_ok_and(|id| state.workspaces.contains(&id)));
+        left.extend(self.remove_unnamed("projects", |name| name.parse().is_ok_and(|id| state.projects.contains_key(&id))));
         for project in state.projects.keys() {
             if let Err(error) = git(&self.clone_of(project), &["worktree", "prune"]) {
                 left.push((self.clone_of(project), error));
             }
         }
         left
+    }
+
+    fn remove_unnamed(&self, folder: &str, named: impl Fn(&str) -> bool) -> Vec<(String, Error)> {
+        let folder = format!("{}/{folder}", self.home);
+        let Ok(entries) = std::fs::read_dir(&folder) else { return Vec::new() };
+        let unnamed = entries.flatten().filter(|entry| !named(&entry.file_name().to_string_lossy()));
+        unnamed
+            .filter_map(|entry| std::fs::remove_dir_all(entry.path()).err().map(|error| (entry.path().display().to_string(), error.into())))
+            .collect()
     }
 
     /// Starts a new Work from the remote's default branch, and a released

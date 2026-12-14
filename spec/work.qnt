@@ -3,7 +3,8 @@
 // them. One server owns all of it and handles one request at a time.
 //
 //   Project    add: a repository workit clones once; a Work belongs to at
-//              most one, and only a Work in a project gets a workspace
+//              most one, and only a Work in a project gets a workspace.
+//              Like a workspace, its clone follows the database
 //   Work       createWork, apply: the server's database holds the ticket;
 //              agents change it only through `apply`. Open statuses move
 //              freely; Done or Closed finish a Work; reopening is the only
