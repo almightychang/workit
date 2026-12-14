@@ -7,6 +7,7 @@ use std::process::ExitCode;
 mod client;
 mod markdown;
 mod query;
+mod tui;
 
 use clap::{Parser, Subcommand};
 use jiff::ZonedDateTime;
@@ -118,6 +119,8 @@ fn main() -> ExitCode {
     let outcome = home().and_then(|home| {
         if args == [SERVER] {
             serve(home).map(|()| 0)
+        } else if args.is_empty() {
+            Ok(tui::run(&home)?)
         } else {
             Ok(client::run(&home, args)?)
         }

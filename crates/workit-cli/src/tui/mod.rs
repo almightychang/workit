@@ -1,0 +1,134 @@
+//! The TUI, `workit` with no arguments: it keeps asking the server for the
+//! Works and, while attached, for the sandbox's screen, and turns keys and
+//! clicks into what `App` asks for.
+
+mod app;
+mod view;
+
+use std::io;
+use std::path::Path;
+use std::time::{Duration, Instant};
+
+use ratatui::DefaultTerminal;
+use ratatui::crossterm::event::{
+    self, DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste, EnableMouseCapture, Event, KeyCode, KeyEvent,
+    KeyEventKind, KeyModifiers, MouseButton, MouseEventKind,
+};
+use ratatui::crossterm::execute;
+use terminput::Encoding;
+use workit_protocol::{Ask, Reply};
+
+use crate::client::{Server, unexpected};
+use app::{App, Effect, Input, Tab};
+
+const OVERVIEW_EVERY: Duration = Duration::from_millis(500);
+const SCREEN_EVERY: Duration = Duration::from_millis(33);
+
+pub fn run(home: &Path) -> io::Result<u8> {
+    let mut server = Server::connect(home, false)?;
+    let mut terminal = ratatui::init();
+    execute!(io::stdout(), EnableMouseCapture, EnableBracketedPaste)?;
+    let ran = drive(&mut terminal, &mut server);
+    execute!(io::stdout(), DisableMouseCapture, DisableBracketedPaste)?;
+    ratatui::restore();
+    ran.map(|()| 0)
+}
+
+fn drive(terminal: &mut DefaultTerminal, server: &mut Server) -> io::Result<()> {
+    let mut app = App::new();
+    let mut overview_at = Instant::now() - OVERVIEW_EVERY;
+    loop {
+        if overview_at.elapsed() >= OVERVIEW_EVERY {
+            app.show(overview(server)?);
+            overview_at = Instant::now();
+        }
+        if let Some(sandbox) = app.attached.clone() {
+            let (cols, rows) = view::screen_size(terminal.size()?.into());
+            match server.ask(Ask::Screen { sandbox, cols, rows })? {
+                Reply::Screen(frame) => app.screen = Some(frame),
+                Reply::Refused(_) => {
+                    app.update(Input::Detach);
+                    app.notice = Some("the sandbox closed".into());
+                }
+                other => return Err(unexpected(other)),
+            }
+        }
+        terminal.draw(|screen| view::draw(screen, &app))?;
+
+        let wait = if app.attached.is_some() { SCREEN_EVERY } else { OVERVIEW_EVERY.saturating_sub(overview_at.elapsed()) };
+        if !event::poll(wait)? {
+            continue;
+        }
+        let area = terminal.size()?.into();
+        if let Some(input) = input(&app, event::read()?, area) {
+            for effect in app.update(input) {
+                match effect {
+                    Effect::Quit => return Ok(()),
+                    Effect::Launch(work) => match server.ask(Ask::Launch { work })? {
+                        Reply::Opened { sandbox } => app.attached = Some(sandbox),
+                        Reply::Refused(reason) => app.notice = Some(reason),
+                        other => return Err(unexpected(other)),
+                    },
+                    Effect::Type { sandbox, bytes } => match server.ask(Ask::Input { sandbox, bytes })? {
+                        Reply::Done | Reply::Refused(_) => {}
+                        other => return Err(unexpected(other)),
+                    },
+                }
+            }
+        }
+    }
+}
+
+fn overview(server: &mut Server) -> io::Result<Vec<workit_protocol::Line>> {
+    match server.ask(Ask::Overview)? {
+        Reply::Overview(lines) => Ok(lines),
+        Reply::Refused(reason) => Err(io::Error::other(reason)),
+        other => Err(unexpected(other)),
+    }
+}
+
+/// What a terminal event asks of the app: while attached, everything but
+/// Ctrl-] goes to the sandbox.
+fn input(app: &App, event: Event, area: ratatui::layout::Rect) -> Option<Input> {
+    if app.attached.is_some() {
+        return match event {
+            Event::Key(key) if is_detach(key) => Some(Input::Detach),
+            Event::Key(key) if key.kind == KeyEventKind::Release => None,
+            Event::Paste(text) => Some(Input::Type(text.into_bytes())),
+            Event::Key(_) => encode(event).map(Input::Type),
+            _ => None,
+        };
+    }
+    match event {
+        Event::Key(key) if key.kind != KeyEventKind::Release => match key.code {
+            KeyCode::Char('q') => Some(Input::Quit),
+            KeyCode::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => Some(Input::Quit),
+            KeyCode::Char('1') => Some(Input::Tab(Tab::Attention)),
+            KeyCode::Char('2') => Some(Input::Tab(Tab::Board)),
+            KeyCode::Tab => Some(Input::NextTab),
+            KeyCode::Up | KeyCode::Char('k') => Some(Input::Up),
+            KeyCode::Down | KeyCode::Char('j') => Some(Input::Down),
+            KeyCode::Left | KeyCode::Char('h') => Some(Input::Left),
+            KeyCode::Right | KeyCode::Char('l') => Some(Input::Right),
+            KeyCode::Enter => Some(Input::Open),
+            _ => None,
+        },
+        Event::Mouse(mouse) if mouse.kind == MouseEventKind::Down(MouseButton::Left) => {
+            view::work_at(app, area, mouse.column, mouse.row).map(|work| Input::Click { work, at: Instant::now() })
+        }
+        _ => None,
+    }
+}
+
+/// Ctrl-] arrives as Ctrl-5 from terminals that send it as the 0x1d byte.
+fn is_detach(key: KeyEvent) -> bool {
+    key.modifiers.contains(KeyModifiers::CONTROL) && matches!(key.code, KeyCode::Char(']' | '5'))
+}
+
+/// The bytes a terminal sends for the key.
+fn encode(event: Event) -> Option<Vec<u8>> {
+    let event = terminput_crossterm::to_terminput(event).ok()?;
+    let mut buffer = [0; 32];
+    let written = event.encode(&mut buffer, Encoding::Xterm).ok()?;
+    Some(buffer[..written].to_vec())
+}

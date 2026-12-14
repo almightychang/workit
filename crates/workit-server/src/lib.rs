@@ -169,13 +169,6 @@ impl Workit {
         Ok(sandbox)
     }
 
-    /// Opens a shell in the Work's workspace and names its sandbox.
-    pub fn open(&mut self, id: WorkId) -> Result<SandboxId, Error> {
-        let sandbox = SandboxId::new();
-        self.request(|state| workspace::open(state, sandbox.clone(), id))?;
-        Ok(sandbox)
-    }
-
     /// The sandbox's screen, its terminal resized to the viewer's first.
     pub fn screen(&self, sandbox: &SandboxId, cols: u16, rows: u16) -> Result<Frame, Error> {
         let terminal = self.terminal(sandbox).ok_or(refused!("sandbox {sandbox} is not open"))?;

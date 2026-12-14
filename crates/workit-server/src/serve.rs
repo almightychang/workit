@@ -92,7 +92,6 @@ fn answer_ask(workit: &mut Workit, run: &mut impl FnMut(&mut Workit, Command) ->
         Ask::Run(command) => return Reply::Output(run(workit, command)),
         Ask::Overview => workit.overview().map(Reply::Overview),
         Ask::Launch { work } => collect_garbage(workit).and_then(|()| workit.launch(work.as_str().into())).map(opened),
-        Ask::Open { work } => collect_garbage(workit).and_then(|()| workit.open(work.as_str().into())).map(opened),
         Ask::Screen { sandbox, cols, rows } => workit.screen(&sandbox.as_str().into(), cols, rows).map(Reply::Screen),
         Ask::Input { sandbox, bytes } => workit.input(&sandbox.as_str().into(), bytes).map(|()| Reply::Done),
     };
@@ -103,7 +102,7 @@ fn opened(sandbox: SandboxId) -> Reply {
     Reply::Opened { sandbox: sandbox.to_string() }
 }
 
-/// Clears stale folders before a request makes a workspace, logging those
+/// Clears stale folders before a request may make a workspace, logging those
 /// it could not remove.
 fn collect_garbage(workit: &Workit) -> Result<(), Error> {
     for (folder, error) in workit.collect_garbage()? {

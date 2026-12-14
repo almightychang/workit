@@ -28,8 +28,6 @@ pub enum Ask {
     Overview,
     /// Runs the Work's agent: `Reply::Opened`.
     Launch { work: String },
-    /// Opens a shell in the Work's workspace: `Reply::Opened`.
-    Open { work: String },
     /// A sandbox's screen at this size: `Reply::Screen`.
     Screen { sandbox: String, cols: u16, rows: u16 },
     /// Bytes typed into a sandbox: `Reply::Done`.

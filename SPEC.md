@@ -147,12 +147,20 @@ and the disk holds only the work that is active. The formal model is `spec/work.
 
 ## Terminals
 
-- Goal: click any active sandbox and talk to its agent with a full terminal, from the
-  local machine or over SSH from several machines, in a TUI whose sidebar follows
-  project → Work → sandboxes.
+- Goal: click any running agent and talk to it with a full terminal, from the local
+  machine or over SSH from several machines.
+- The TUI has two views, switched with 1, 2 or Tab, both driven by keys or the mouse:
+  - **Attention** lists the Works whose agent runs: those waiting for a person (any
+    status but working), longest waiting first, then those working.
+  - **Board** shows to-do, in-progress and in-review, one line per Work, marking a
+    running agent and a blocked Work. Backlog and finished Works are left to the CLI.
+  - Enter or a double-click attaches to the Work's agent, or delegates the Work when
+    none runs. Attached, the sandbox's screen fills the TUI and every key goes to it
+    but Ctrl-], which detaches.
 - The server owns each sandbox's screen: a PTY feeding a libghostty-vt terminal
-  (crates.io `libghostty-vt`, built with Zig). Clients are thin: they draw the sidebar
-  and the screen frames the server sends, and forward keys. Several clients may attach.
+  (crates.io `libghostty-vt`, built with Zig). Clients are thin: they draw the screen
+  frames the server sends and forward keys, encoded as a terminal would send them.
+  Several clients may attach.
 - Colors follow the user's terminal: the client asks it for its colors (OSC 10, 11, 4)
   and the server sets them as the terminal defaults. Replies are recognized whenever
   they arrive, since late replies over SSH would otherwise reach the program as typing.

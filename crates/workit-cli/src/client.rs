@@ -23,9 +23,8 @@ pub fn run(home: &Path, args: Vec<String>) -> io::Result<u8> {
         stdin: piped()?,
         sandbox: env::var("WORKIT_SANDBOX").ok(),
     };
-    let mut server = connect(home, command.sandbox.is_some())?;
-    send(&mut server, &Request { version: VERSION.into(), ask: Ask::Run(command) })?;
-    match receive(&mut server)? {
+    let mut server = Server::connect(home, command.sandbox.is_some())?;
+    match server.ask(Ask::Run(command))? {
         Reply::Output(output) => {
             io::stdout().write_all(&output.stdout)?;
             io::stderr().write_all(&output.stderr)?;
@@ -35,7 +34,7 @@ pub fn run(home: &Path, args: Vec<String>) -> io::Result<u8> {
             eprintln!("workit: {reason}");
             Ok(1)
         }
-        other => Err(io::Error::new(io::ErrorKind::InvalidData, format!("the server answered {other:?}"))),
+        other => Err(unexpected(other)),
     }
 }
 
@@ -55,6 +54,25 @@ fn piped() -> io::Result<Option<Vec<u8>>> {
 /// Starts the server when none answers, but never from inside a sandbox:
 /// its home there need not be the server's, and a second server would
 /// collect the Work's workspace as garbage.
+/// A connection to the server, starting one outside a sandbox if none
+/// answers.
+pub struct Server(UnixStream);
+
+impl Server {
+    pub fn connect(home: &Path, in_sandbox: bool) -> io::Result<Server> {
+        connect(home, in_sandbox).map(Server)
+    }
+
+    pub fn ask(&mut self, ask: Ask) -> io::Result<Reply> {
+        send(&mut self.0, &Request { version: VERSION.into(), ask })?;
+        receive(&mut self.0)
+    }
+}
+
+pub fn unexpected(reply: Reply) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, format!("the server answered {reply:?}"))
+}
+
 fn connect(home: &Path, in_sandbox: bool) -> io::Result<UnixStream> {
     let socket = home.join(SOCKET);
     match UnixStream::connect(&socket) {
