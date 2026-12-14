@@ -35,7 +35,7 @@ and the disk holds only the work that is active. The formal model is `spec/work.
     server sends the sandbox list and screen frames.
 - Tickets live in the server's SQLite database and change only through `apply`
   (edit-the-whole-ticket style); sandboxes see a read-only `work.md`.
-- The domain does no IO; the store owns persistence. There is no sharing across machines
+- The core does no IO; the server's store owns persistence. There is no sharing across machines
   and no git backup of tickets. Protecting the database is ordinary file backup, perhaps
   a `VACUUM INTO` snapshot, decided when backup is built.
 - A running session locks its ticket: only requests from that Work's own sandboxes may
@@ -111,6 +111,14 @@ and the disk holds only the work that is active. The formal model is `spec/work.
 - `workit-core` is the functional core: entities and the rules that decide each request.
   It does no IO; its dependencies leave it no database, process or terminal, and ast-grep
   keeps it off `std`'s IO.
-- `workit-server` is the shell around it: the SQLite store, the disk and the sandboxes.
+  - An action is a function, in the module of what it changes (`project`, `work`,
+    `workspace`, `sandbox`, `session`): it reads a `State` and answers with a `Decision`
+    or a refusal, a message for a person.
+  - A `Decision` is the rows to put or delete, whole, and the effects outside the database:
+    clone, add a worktree, open or close a sandbox with the program it runs.
+- `workit-server` is the shell around it. A request reads the state in an immediate
+  transaction, lets the core decide, writes the rows, carries out the effects that make
+  things, and commits; a failure rolls back and ends the sandboxes it started. Sandboxes
+  the decision closes end after the commit.
 - `workit-cli` is a client, split from the server at the process boundary. Rules between
   crates are checked by cargo-deny.

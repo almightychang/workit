@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 use fixture::{active_work, start};
 use tempfile::TempDir;
 use workit_server::Workit;
-use workit_core::{Launch, SandboxId, SessionId};
+use workit_core::{Launch, SandboxId, SessionId, sandbox, session};
 
 const PATIENCE: Duration = Duration::from_secs(10);
 
@@ -40,7 +40,7 @@ fn a_sandbox_writes_only_to_its_workspace() {
     let dir = workdir();
     let (mut workit, id) = active_work(&dir);
     let sandbox = SandboxId::from("x1");
-    workit.request(|server| server.open_sandbox(sandbox.clone(), id)).unwrap();
+    workit.request(|state| sandbox::open(state, sandbox.clone(), id)).unwrap();
 
     let outside = dir.path().join("outside");
     let command = format!("touch inside {}; echo done-in-$WORKIT_SANDBOX\r", outside.display());
@@ -57,12 +57,12 @@ fn a_sandbox_closes_when_its_program_ends() {
     let dir = workdir();
     let (mut workit, id) = active_work(&dir);
     let sandbox = SandboxId::from("x1");
-    workit.request(|server| server.open_sandbox(sandbox.clone(), id)).unwrap();
+    workit.request(|state| sandbox::open(state, sandbox.clone(), id)).unwrap();
 
     workit.terminal(&sandbox).unwrap().input(b"exit\r".to_vec());
 
     assert_eq!(workit.close_exited(PATIENCE).unwrap(), Some(sandbox.clone()));
-    assert!(workit.load().unwrap().host().sandboxes.is_empty());
+    assert!(workit.load().unwrap().sandboxes.is_empty());
     assert!(workit.terminal(&sandbox).is_none());
 }
 
@@ -70,14 +70,14 @@ fn a_sandbox_closes_when_its_program_ends() {
 fn a_restarted_server_finds_its_sandboxes_gone() {
     let dir = workdir();
     let (mut workit, id) = active_work(&dir);
-    workit.request(|server| server.open_sandbox("x1".into(), id)).unwrap();
+    workit.request(|state| sandbox::open(state, "x1".into(), id)).unwrap();
     drop(workit);
 
     let workit = start(&dir);
 
-    let host = workit.load().unwrap().host().clone();
-    assert!(host.sandboxes.is_empty());
-    assert!(host.workspaces.contains(&id));
+    let state = workit.load().unwrap();
+    assert!(state.sandboxes.is_empty());
+    assert!(state.workspaces.contains(&id));
 }
 
 #[test]
@@ -85,12 +85,12 @@ fn launching_starts_the_agent_on_a_new_session_and_resumes_it_later() {
     let dir = workdir();
     let (mut workit, id) = active_work(&dir);
     let session = SessionId::new();
-    workit.request(|server| server.launch(id, "x1".into(), Launch::Start(session.clone()))).unwrap();
+    workit.request(|state| session::launch(state, id, "x1".into(), Launch::Start(session.clone()))).unwrap();
     let started = wait_for_screen(&workit, &"x1".into(), &format!("agent --session-id {session}"));
     assert!(started.contains(&format!("agent --session-id {session}")), "{started}");
 
-    workit.request(|server| server.stop(&session)).unwrap();
-    workit.request(|server| server.launch(id, "x2".into(), Launch::Resume(session.clone()))).unwrap();
+    workit.request(|state| session::stop(state, &session)).unwrap();
+    workit.request(|state| session::launch(state, id, "x2".into(), Launch::Resume(session.clone()))).unwrap();
 
     let resumed = wait_for_screen(&workit, &"x2".into(), &format!("agent --resume {session}"));
     assert!(resumed.contains(&format!("agent --resume {session}")), "{resumed}");
@@ -101,12 +101,12 @@ fn a_restarted_server_resumes_the_sessions_that_were_running() {
     let dir = workdir();
     let (mut workit, id) = active_work(&dir);
     let session = SessionId::new();
-    workit.request(|server| server.launch(id, "x1".into(), Launch::Start(session.clone()))).unwrap();
+    workit.request(|state| session::launch(state, id, "x1".into(), Launch::Start(session.clone()))).unwrap();
     drop(workit);
 
     let workit = start(&dir);
 
-    let sandbox = workit.load().unwrap().host().running.get(&session).cloned().expect("the session runs again");
+    let sandbox = workit.load().unwrap().running.get(&session).cloned().expect("the session runs again");
     let screen = wait_for_screen(&workit, &sandbox, &format!("agent --resume {session}"));
     assert!(screen.contains(&format!("agent --resume {session}")), "{screen}");
 }

@@ -12,7 +12,7 @@ use jiff::ZonedDateTime;
 use query::Term;
 use workit_server::Workit;
 use workit_server::sandbox::Programs;
-use workit_core::{Actor, Project, ProjectId, ProjectName, Status, Ticket, WorkId};
+use workit_core::{Actor, Project, ProjectId, ProjectName, Status, Ticket, WorkId, project, work};
 
 const BIN: &str = env!("CARGO_BIN_NAME");
 const TUTORIAL: &str = include_str!("tutorial.md");
@@ -86,7 +86,7 @@ fn run(command: Command) -> Result<(), Box<dyn Error>> {
     match command {
         Command::Project(ProjectCommand::Add { name, url }) => {
             let project = Project { name, url: url.as_str().into() };
-            open()?.request(|server| server.add_project(ProjectId::new(), project))?;
+            open()?.request(|state| project::add(state, ProjectId::new(), project))?;
         }
         Command::New { title, project } => {
             if title.contains('\n') {
@@ -94,20 +94,23 @@ fn run(command: Command) -> Result<(), Box<dyn Error>> {
             }
             let mut workit = open()?;
             let project = match project {
-                Some(name) => Some(workit.load()?.db().project_named(&name).ok_or(format!("no project named {name}"))?),
+                Some(name) => Some(workit.load()?.project_named(&name).ok_or(format!("no project named {name}"))?),
                 None => None,
             };
             let id = WorkId::new();
             let ticket = Ticket::new(project, title, ZonedDateTime::now().date());
-            workit.request(|server| server.create_work(id, ticket))?;
+            workit.request(|state| work::create(state, id, ticket))?;
             println!("{id}");
         }
         Command::List { query } => {
-            let server = open()?.load()?;
-            let db = server.db();
-            let project_of = |ticket: &Ticket| ticket.project.map(|id| &db.projects[&id].name);
-            let mut matching: Vec<(&WorkId, &Ticket)> =
-                db.works.tickets().iter().filter(|(_, ticket)| query.iter().all(|term| term.matches(ticket, db))).collect();
+            let state = open()?.load()?;
+            let project_of = |ticket: &Ticket| ticket.project.map(|id| &state.projects[&id].name);
+            let mut matching: Vec<(&WorkId, &Ticket)> = state
+                .works
+                .tickets()
+                .iter()
+                .filter(|(_, ticket)| query.iter().all(|term| term.matches(ticket, &state)))
+                .collect();
             matching.sort_by_key(|(_, ticket)| (project_of(ticket), ticket.status, ticket.created));
             for (id, ticket) in matching {
                 let project = project_of(ticket).map_or("-".to_owned(), ToString::to_string);
@@ -115,15 +118,15 @@ fn run(command: Command) -> Result<(), Box<dyn Error>> {
             }
         }
         Command::Show { id } => {
-            let server = open()?.load()?;
-            print!("{}", markdown::render(server.db().works.ticket(id)?, server.db()));
+            let state = open()?.load()?;
+            print!("{}", markdown::render(state.works.ticket(id)?, &state));
         }
         Command::Apply { id } => {
             let mut text = String::new();
             io::stdin().read_to_string(&mut text)?;
             let mut workit = open()?;
-            let ticket = markdown::parse(&text, workit.load()?.db())?;
-            workit.request(|server| server.apply(&Actor::Outside, id, ticket))?;
+            let ticket = markdown::parse(&text, &workit.load()?)?;
+            workit.request(|state| work::apply(state, &Actor::Outside, id, ticket))?;
         }
         Command::Tutorial => print!("{TUTORIAL}"),
     }

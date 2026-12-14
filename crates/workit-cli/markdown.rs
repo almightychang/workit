@@ -4,7 +4,7 @@
 
 use std::collections::BTreeSet;
 
-use workit_core::{Db, ProjectName, Relation, Status, Ticket};
+use workit_core::{State, ProjectName, Relation, Status, Ticket};
 use jiff::civil::Date;
 use serde::{Deserialize, Serialize};
 
@@ -21,10 +21,10 @@ struct Frontmatter {
     relations: BTreeSet<Relation>,
 }
 
-pub fn render(ticket: &Ticket, db: &Db) -> String {
+pub fn render(ticket: &Ticket, state: &State) -> String {
     let frontmatter = Frontmatter {
         status: ticket.status,
-        project: ticket.project.map(|id| db.projects[&id].name.clone()),
+        project: ticket.project.map(|id| state.projects[&id].name.clone()),
         created: ticket.created,
         relations: ticket.relations.clone(),
     };
@@ -33,7 +33,7 @@ pub fn render(ticket: &Ticket, db: &Db) -> String {
     format!("{FENCE}{yaml}{FENCE}\n{TITLE}{}\n\n{}", ticket.title, ticket.body)
 }
 
-pub fn parse(text: &str, db: &Db) -> Result<Ticket, String> {
+pub fn parse(text: &str, state: &State) -> Result<Ticket, String> {
     let (yaml, rest) = text
         .strip_prefix(FENCE)
         .and_then(|after| after.split_once(&format!("\n{FENCE}")))
@@ -46,7 +46,7 @@ pub fn parse(text: &str, db: &Db) -> Result<Ticket, String> {
         .ok_or("body must start with a `# title` line")?;
     let project = frontmatter
         .project
-        .map(|name| db.project_named(&name).ok_or(format!("no project named {name}")))
+        .map(|name| state.project_named(&name).ok_or(format!("no project named {name}")))
         .transpose()?;
     Ok(Ticket {
         project,
@@ -63,9 +63,9 @@ mod tests {
     use super::*;
     use workit_core::{Project, ProjectId, WorkId};
 
-    fn db() -> Db {
+    fn state() -> State {
         let flashinfer = Project { name: "flashinfer-ai/flashinfer".parse().unwrap(), url: "url".into() };
-        Db { projects: [("f1a5h0".parse().unwrap(), flashinfer)].into(), ..Db::default() }
+        State { projects: [("f1a5h0".parse().unwrap(), flashinfer)].into(), ..State::default() }
     }
 
     fn sample() -> Ticket {
@@ -79,7 +79,7 @@ mod tests {
     #[test]
     fn title_is_the_first_heading_and_frontmatter_needs_no_quotes() {
         assert_eq!(
-            render(&sample(), &db()),
+            render(&sample(), &state()),
             "---\nstatus: in-progress\nproject: flashinfer-ai/flashinfer\ncreated: 2026-12-01\n---\n\n\
              # fix: \"quoted\" title\n\n# Notes\n\nfirst line\n",
         );
@@ -91,29 +91,29 @@ mod tests {
         let blocker: WorkId = "m0jk70".parse().unwrap();
         let origin: WorkId = "k3x9p2".parse().unwrap();
         ticket.relations = BTreeSet::from([Relation::DerivedFrom(origin), Relation::BlockedBy(blocker)]);
-        let text = render(&ticket, &db());
+        let text = render(&ticket, &state());
         assert_eq!(
             text,
             "---\nstatus: in-progress\nproject: flashinfer-ai/flashinfer\ncreated: 2026-12-01\nrelations:\n\
              - blocked-by: m0jk70\n- derived-from: k3x9p2\n---\n\n\
              # fix: \"quoted\" title\n\n# Notes\n\nfirst line\n",
         );
-        assert_eq!(parse(&text, &db()).unwrap(), ticket);
+        assert_eq!(parse(&text, &state()).unwrap(), ticket);
     }
 
     #[test]
     fn ticket_without_a_project_omits_the_field() {
         let mut ticket = sample();
         ticket.project = None;
-        let text = render(&ticket, &db());
+        let text = render(&ticket, &state());
         assert!(!text.contains("project:"));
-        assert_eq!(parse(&text, &db()).unwrap(), ticket);
+        assert_eq!(parse(&text, &state()).unwrap(), ticket);
     }
 
     #[test]
     fn text_without_frontmatter_or_title_heading_is_refused() {
-        let text = render(&sample(), &db());
-        assert!(parse("just text", &db()).is_err());
-        assert!(parse(&text.replace("# fix", "fix"), &db()).is_err());
+        let text = render(&sample(), &state());
+        assert!(parse("just text", &state()).is_err());
+        assert!(parse(&text.replace("# fix", "fix"), &state()).is_err());
     }
 }

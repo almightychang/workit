@@ -7,7 +7,7 @@ use std::process::Command;
 
 use tempfile::TempDir;
 use workit_server::Workit;
-use workit_core::{Project, ProjectId, Ticket, WorkId};
+use workit_core::{Project, ProjectId, Ticket, WorkId, project, work, workspace};
 use workit_server::sandbox::Programs;
 
 pub fn git(cwd: &Path, args: &[&str]) -> String {
@@ -44,10 +44,10 @@ pub fn active_work(dir: &TempDir) -> (Workit, WorkId) {
     let mut workit = start(dir);
     let project = ProjectId::new();
     let repo = Project { name: "repo".parse().unwrap(), url: url.as_str().into() };
-    workit.request(|server| server.add_project(project, repo)).unwrap();
+    workit.request(|state| project::add(state, project, repo)).unwrap();
     let id = WorkId::new();
     let ticket = Ticket::new(Some(project), "title".into(), jiff::civil::date(2026, 12, 14));
-    workit.request(|server| server.create_work(id, ticket)).unwrap();
-    workit.request(|server| server.create_workspace(id)).unwrap();
+    workit.request(|state| work::create(state, id, ticket)).unwrap();
+    workit.request(|state| workspace::create(state, id)).unwrap();
     (workit, id)
 }

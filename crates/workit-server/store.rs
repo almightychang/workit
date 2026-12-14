@@ -1,13 +1,14 @@
-//! Keeps the server in SQLite. Tables follow the domain, constraints hold
-//! what spec/work.qnt and spec/relations.qnt require of it, and every
-//! domain `Change` is one statement.
+//! Keeps the state in SQLite. Tables follow the core's state, constraints
+//! hold what spec/work.qnt and spec/relations.qnt require of it, and each
+//! `Write` puts or deletes one row.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 use crate::Error;
 use workit_core::{
-    Change, Db, Host, Project, Refused, Relation, RelationKind, Server, SessionId, Status, Ticket, Url, WorkId, Works,
+    Decision, Project, Refused, Relation, RelationKind, Session, SessionId, State, Status, Ticket, Url, WorkId, Works,
+    Write,
 };
 use rusqlite::{Connection, Row, Transaction, TransactionBehavior, params};
 
@@ -23,39 +24,37 @@ impl Store {
         Ok(Store { connection })
     }
 
-    pub fn load(&self, limit: usize) -> Result<Server, Error> {
+    pub fn load(&self, limit: usize) -> Result<State, Error> {
         read(&self.connection, limit)
     }
 
-    /// Handles one request and writes its changes. Others wait until the
-    /// request commits; a refused request, or one dropped before it
-    /// commits, writes nothing.
+    /// Decides one request on the state and writes the decision. Others
+    /// wait until the request commits; a refused request, or one dropped
+    /// before it commits, writes nothing.
     pub fn request(
         &mut self,
         limit: usize,
-        handle: impl FnOnce(&mut Server) -> Result<Vec<Change>, Refused>,
+        decide: impl FnOnce(&State) -> Result<Decision, Refused>,
     ) -> Result<Pending<'_>, Error> {
         let transaction = self.connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let mut server = read(&transaction, limit)?;
-        let changes = handle(&mut server)?;
-        for change in &changes {
-            write(&transaction, change)?;
+        let decision = decide(&read(&transaction, limit)?)?;
+        for row in &decision.writes {
+            write(&transaction, row)?;
         }
-        Ok(Pending { transaction, server, changes })
+        Ok(Pending { transaction, decision })
     }
 }
 
-/// A request written but not yet committed.
+/// A decision written but not yet committed.
 pub struct Pending<'a> {
     transaction: Transaction<'a>,
-    pub server: Server,
-    pub changes: Vec<Change>,
+    pub decision: Decision,
 }
 
 impl Pending<'_> {
-    pub fn commit(self) -> Result<Vec<Change>, Error> {
+    pub fn commit(self) -> Result<Decision, Error> {
         self.transaction.commit()?;
-        Ok(self.changes)
+        Ok(self.decision)
     }
 }
 
@@ -109,7 +108,6 @@ fn schema() -> String {
             work    TEXT NOT NULL UNIQUE,  -- oneSessionPerWorkspace
             FOREIGN KEY (session, work) REFERENCES sessions (id, work),  -- runningIsRecorded
             FOREIGN KEY (sandbox, work) REFERENCES sandboxes (id, work)  -- sessionInsideSandbox
-                ON DELETE CASCADE
         ) STRICT;
         "
     )
@@ -117,7 +115,7 @@ fn schema() -> String {
 
 // ---- reading ----
 
-fn read(connection: &Connection, limit: usize) -> Result<Server, Error> {
+fn read(connection: &Connection, limit: usize) -> Result<State, Error> {
     let mut tickets: BTreeMap<WorkId, Ticket> =
         rows(connection, "SELECT id, project, title, status, created, body FROM works", |row| {
             Ok((parsed(row, 0)?, ticket(row)?))
@@ -127,26 +125,19 @@ fn read(connection: &Connection, limit: usize) -> Result<Server, Error> {
     for (work, relation) in relations {
         tickets.get_mut(&work).ok_or_else(|| Error::Unreadable(work.to_string()))?.relations.insert(relation);
     }
-
-    let sessions: Vec<(SessionId, WorkId, bool)> =
-        rows(connection, "SELECT id, work, awaiting_restore FROM sessions", |row| {
-            Ok((text(row, 0)?, parsed(row, 1)?, row.get(2)?))
-        })?;
-
-    let db = Db {
+    Ok(State {
+        limit,
         projects: rows(connection, "SELECT id, name, url FROM projects", |row| {
             Ok((parsed(row, 0)?, Project { name: parsed(row, 1)?, url: text::<Url>(row, 2)? }))
         })?,
         works: Works::new(tickets),
-        sessions: sessions.iter().map(|(session, work, _)| (session.clone(), *work)).collect(),
-        to_restore: sessions.iter().filter(|(.., awaiting)| *awaiting).map(|(session, ..)| session.clone()).collect(),
-    };
-    let host = Host {
+        sessions: rows(connection, "SELECT id, work, awaiting_restore FROM sessions", |row| {
+            Ok((text::<SessionId>(row, 0)?, Session { work: parsed(row, 1)?, awaiting_restore: row.get(2)? }))
+        })?,
         workspaces: rows(connection, "SELECT work FROM workspaces", |row| parsed(row, 0))?,
         sandboxes: rows(connection, "SELECT id, work FROM sandboxes", |row| Ok((text(row, 0)?, parsed(row, 1)?)))?,
         running: rows(connection, "SELECT session, sandbox FROM running", |row| Ok((text(row, 0)?, text(row, 1)?)))?,
-    };
-    Ok(Server::from_state(limit, db, host))
+    })
 }
 
 fn rows<C: FromIterator<T>, T>(
@@ -196,51 +187,41 @@ fn relation(row: &Row) -> Result<Relation, Error> {
 
 // ---- writing ----
 
-fn write(transaction: &Transaction, change: &Change) -> Result<(), Error> {
-    let one = |rows: usize| if rows == 1 { Ok(()) } else { Err(Error::Diverged(change.clone())) };
+fn write(transaction: &Transaction, row: &Write) -> Result<(), Error> {
+    let one = |rows: usize| if rows == 1 { Ok(()) } else { Err(Error::Diverged(row.clone())) };
     let execute = |sql: &str, values: &[&str]| transaction.execute(sql, rusqlite::params_from_iter(values));
-    match change {
-        Change::AddProject(id, project) => one(execute(
-            "INSERT INTO projects (id, name, url) VALUES (?1, ?2, ?3)",
+    match row {
+        Write::PutProject(id, project) => one(execute(
+            "INSERT INTO projects (id, name, url) VALUES (?1, ?2, ?3)
+             ON CONFLICT (id) DO UPDATE SET name = excluded.name, url = excluded.url",
             &[&id.to_string(), &project.name.to_string(), &project.url.to_string()],
         )?),
-        Change::RenameProject(id, name) => {
-            one(execute("UPDATE projects SET name = ?2 WHERE id = ?1", &[&id.to_string(), &name.to_string()])?)
-        }
-        Change::CreateWork(id, ticket) => {
-            transaction.execute(
-                "INSERT INTO works (id, project, title, status, created, body) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-                ticket_params(*id, ticket),
-            )?;
-            insert_relations(transaction, *id, ticket)
-        }
-        Change::SetTicket(id, ticket) => {
+        Write::PutWork(id, ticket) => {
             one(transaction.execute(
-                "UPDATE works SET project = ?2, title = ?3, status = ?4, created = ?5, body = ?6 WHERE id = ?1",
+                "INSERT INTO works (id, project, title, status, created, body) VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+                 ON CONFLICT (id) DO UPDATE SET project = excluded.project, title = excluded.title,
+                     status = excluded.status, created = excluded.created, body = excluded.body",
                 ticket_params(*id, ticket),
             )?)?;
             transaction.execute("DELETE FROM relations WHERE work = ?1", [id.to_string()])?;
             insert_relations(transaction, *id, ticket)
         }
-        Change::RecordSession(session, work) => {
-            one(execute("INSERT INTO sessions (id, work) VALUES (?1, ?2)", &[&session.to_string(), &work.to_string()])?)
-        }
-        Change::AwaitRestore(session) => {
-            one(execute("UPDATE sessions SET awaiting_restore = 1 WHERE id = ?1", &[&session.to_string()])?)
-        }
-        Change::StopAwaiting(session) => {
-            one(execute("UPDATE sessions SET awaiting_restore = 0 WHERE id = ?1", &[&session.to_string()])?)
-        }
-        Change::CreateWorkspace(work) => one(execute("INSERT INTO workspaces (work) VALUES (?1)", &[&work.to_string()])?),
-        Change::RemoveWorkspace(work) => one(execute("DELETE FROM workspaces WHERE work = ?1", &[&work.to_string()])?),
-        Change::OpenSandbox(sandbox, work) => {
+        Write::PutSession(id, session) => one(transaction.execute(
+            "INSERT INTO sessions (id, work, awaiting_restore) VALUES (?1, ?2, ?3)
+             ON CONFLICT (id) DO UPDATE SET work = excluded.work, awaiting_restore = excluded.awaiting_restore",
+            params![id.to_string(), session.work.to_string(), session.awaiting_restore],
+        )?),
+        Write::PutWorkspace(work) => one(execute("INSERT INTO workspaces (work) VALUES (?1)", &[&work.to_string()])?),
+        Write::DeleteWorkspace(work) => one(execute("DELETE FROM workspaces WHERE work = ?1", &[&work.to_string()])?),
+        Write::PutSandbox(sandbox, work) => {
             one(execute("INSERT INTO sandboxes (id, work) VALUES (?1, ?2)", &[&sandbox.to_string(), &work.to_string()])?)
         }
-        Change::CloseSandbox(sandbox) => one(execute("DELETE FROM sandboxes WHERE id = ?1", &[&sandbox.to_string()])?),
-        Change::Run(session, sandbox) => one(execute(
+        Write::DeleteSandbox(sandbox) => one(execute("DELETE FROM sandboxes WHERE id = ?1", &[&sandbox.to_string()])?),
+        Write::PutRunning(session, sandbox) => one(execute(
             "INSERT INTO running (session, sandbox, work) SELECT ?1, id, work FROM sandboxes WHERE id = ?2",
             &[&session.to_string(), &sandbox.to_string()],
         )?),
+        Write::DeleteRunning(session) => one(execute("DELETE FROM running WHERE session = ?1", &[&session.to_string()])?),
     }
 }
 

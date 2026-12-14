@@ -1,7 +1,7 @@
-id: domain-does-no-io
+id: core-does-no-io
 language: rust
 severity: error
-message: the domain decides; the store and the CLI do the IO
+message: the core decides; the server does the IO
 files:
   - crates/workit-core/**
 rule:

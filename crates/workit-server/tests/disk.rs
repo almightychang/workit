@@ -5,13 +5,13 @@
 mod fixture;
 
 use fixture::{active_work, git, start};
-use workit_core::{Actor, Project, ProjectId, Status, WorkId};
+use workit_core::{Actor, Project, ProjectId, Status, WorkId, project, work, workspace};
 use workit_server::{Error, Workit};
 
 fn finish(workit: &mut Workit, id: WorkId, status: Status) {
-    let mut ticket = workit.load().unwrap().db().works.ticket(id).unwrap().clone();
+    let mut ticket = workit.load().unwrap().works.ticket(id).unwrap().clone();
     ticket.status = status;
-    workit.request(|server| server.apply(&Actor::Outside, id, ticket)).unwrap();
+    workit.request(|state| work::apply(state, &Actor::Outside, id, ticket)).unwrap();
 }
 
 #[test]
@@ -25,12 +25,12 @@ fn released_work_keeps_its_branch_and_resumes_from_it() {
     assert!(workit.collect_garbage().unwrap().is_empty());
     assert!(workspace.exists());
     finish(&mut workit, id, Status::Done);
-    assert!(workit.load().unwrap().host().workspaces.is_empty());
+    assert!(workit.load().unwrap().workspaces.is_empty());
     assert!(workit.collect_garbage().unwrap().is_empty());
     assert!(!workspace.exists());
 
     finish(&mut workit, id, Status::InProgress);
-    workit.request(|server| server.create_workspace(id)).unwrap();
+    workit.request(|state| workspace::create(state, id)).unwrap();
     assert_eq!(git(&workspace, &["log", "-1", "--format=%s"]), "work");
 }
 
@@ -40,7 +40,7 @@ fn a_failed_clone_adds_no_project() {
     let mut workit = start(&dir);
     let missing = dir.path().join("missing");
     let repo = Project { name: "repo".parse().unwrap(), url: missing.to_str().unwrap().into() };
-    let outcome = workit.request(|server| server.add_project(ProjectId::new(), repo));
+    let outcome = workit.request(|state| project::add(state, ProjectId::new(), repo));
     assert!(matches!(outcome, Err(Error::Git { .. })), "{outcome:?}");
-    assert!(workit.load().unwrap().db().projects.is_empty());
+    assert!(workit.load().unwrap().projects.is_empty());
 }
