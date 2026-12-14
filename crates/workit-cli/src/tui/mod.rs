@@ -23,6 +23,8 @@ use app::{App, Effect, Input, Tab};
 
 const OVERVIEW_EVERY: Duration = Duration::from_millis(500);
 const SCREEN_EVERY: Duration = Duration::from_millis(33);
+/// How often the list is redrawn, so its icons move.
+const DRAW_EVERY: Duration = Duration::from_millis(100);
 
 pub fn run(home: &Path) -> io::Result<u8> {
     let mut server = Server::connect(home, false)?;
@@ -36,6 +38,7 @@ pub fn run(home: &Path) -> io::Result<u8> {
 
 fn drive(terminal: &mut DefaultTerminal, server: &mut Server) -> io::Result<()> {
     let mut app = App::new();
+    let started = Instant::now();
     let mut overview_at = Instant::now() - OVERVIEW_EVERY;
     loop {
         if overview_at.elapsed() >= OVERVIEW_EVERY {
@@ -53,9 +56,10 @@ fn drive(terminal: &mut DefaultTerminal, server: &mut Server) -> io::Result<()> 
                 other => return Err(unexpected(other)),
             }
         }
-        terminal.draw(|screen| view::draw(screen, &app))?;
+        let tick = (started.elapsed().as_millis() / DRAW_EVERY.as_millis()) as usize;
+        terminal.draw(|screen| view::draw(screen, &app, tick))?;
 
-        let wait = if app.attached.is_some() { SCREEN_EVERY } else { OVERVIEW_EVERY.saturating_sub(overview_at.elapsed()) };
+        let wait = if app.attached.is_some() { SCREEN_EVERY } else { DRAW_EVERY };
         if !event::poll(wait)? {
             continue;
         }

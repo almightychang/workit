@@ -20,7 +20,8 @@ struct Layout<'a> {
     rows: Vec<(Rect, &'a Line)>,
 }
 
-pub fn draw(screen: &mut Screen, app: &App) {
+/// Draws the app; `tick` counts tenths of a second and moves the icons.
+pub fn draw(screen: &mut Screen, app: &App, tick: usize) {
     let [body, foot] = Split::vertical([Constraint::Fill(1), Constraint::Length(1)]).areas(screen.area());
     if app.attached.is_some() {
         draw_attached(screen, app, body, foot);
@@ -35,8 +36,8 @@ pub fn draw(screen: &mut Screen, app: &App) {
     for (area, line) in &layout.rows {
         let selected = app.selected.as_ref() == Some(&line.id);
         let text = match app.tab {
-            Tab::Attention => attention_row(line, area.width),
-            Tab::Board => board_row(line),
+            Tab::Attention => attention_row(line, area.width, tick),
+            Tab::Board => board_row(line, tick),
         };
         screen.render_widget(text, *area);
         if selected {
@@ -112,15 +113,15 @@ fn header(app: &App) -> Text<'static> {
     ])
 }
 
-fn attention_row(line: &Line, width: u16) -> Text<'static> {
+fn attention_row(line: &Line, width: u16, tick: usize) -> Text<'static> {
     let (state, color) = match agent_status(line) {
         Some((ProgramStatus::Working, _)) => ("working".to_owned(), WORKING),
         Some((status, seconds)) => (format!("{} {}", word(status), ago(seconds)), WAITING),
         None => ("starting".to_owned(), DIM),
     };
-    let title_width = usize::from(width).saturating_sub(8 + 16 + 13 + 16);
+    let title_width = usize::from(width).saturating_sub(2 + 16 + 13 + 16);
     Text::from(vec![
-        Span::styled(format!("{:<8}", line.id), DIM),
+        icon(line, tick),
         Span::styled(format!("{:<16}", clip(project(line), 15)), Color::Magenta),
         Span::raw(format!("{:<13}", line.status)),
         Span::raw(format!("{:<title_width$}", clip(&line.title, title_width.saturating_sub(1)))),
@@ -128,19 +129,28 @@ fn attention_row(line: &Line, width: u16) -> Text<'static> {
     ])
 }
 
-fn board_row(line: &Line) -> Text<'static> {
-    let (mark, color) = match agent_status(line) {
-        _ if line.agent.is_none() && line.blocked => ("⊘ ", BLOCKED),
-        _ if line.agent.is_none() => ("  ", DIM),
-        Some((ProgramStatus::Working, _)) | None => ("● ", WORKING),
-        Some(_) => ("● ", WAITING),
+fn board_row(line: &Line, tick: usize) -> Text<'static> {
+    Text::from(vec![icon(line, tick), Span::styled(format!("{} ", project(line)), Color::Magenta), Span::raw(line.title.clone())])
+}
+
+/// The Work's agent at a glance, moving while it works and blinking while
+/// it waits for an answer; a Work without one shows whether it is blocked.
+fn icon(line: &Line, tick: usize) -> Span<'static> {
+    const SPINNER: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
+    let (symbol, style) = match (&line.agent, agent_status(line)) {
+        (None, _) if line.blocked => ("⊘", Style::new().fg(BLOCKED)),
+        (None, _) => (" ", Style::new()),
+        (Some(_), None) => ("·", Style::new().fg(DIM)),
+        (Some(_), Some((status, _))) => match status {
+            ProgramStatus::Working => (SPINNER[tick % SPINNER.len()], Style::new().fg(WORKING)),
+            ProgramStatus::Blocked if (tick / 5).is_multiple_of(2) => ("?", Style::new().fg(BLOCKED).add_modifier(Modifier::BOLD)),
+            ProgramStatus::Blocked => ("?", Style::new().fg(DIM)),
+            ProgramStatus::Done => ("✓", Style::new().fg(WAITING)),
+            ProgramStatus::Idle => ("○", Style::new().fg(WAITING)),
+            ProgramStatus::Error => ("✗", Style::new().fg(BLOCKED)),
+        },
     };
-    Text::from(vec![
-        Span::styled(mark, color),
-        Span::styled(format!("{} ", line.id), DIM),
-        Span::styled(format!("{} ", project(line)), Color::Magenta),
-        Span::raw(line.title.clone()),
-    ])
+    Span::styled(format!("{symbol} "), style)
 }
 
 fn footer(app: &App) -> Text<'static> {
