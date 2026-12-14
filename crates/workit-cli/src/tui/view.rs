@@ -5,6 +5,7 @@ use ratatui::Frame as Screen;
 use ratatui::layout::{Constraint, Layout as Split, Margin, Position, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line as Text, Span};
+use ratatui::widgets::{Block, BorderType, Clear};
 use workit_protocol::{Frame, Line, ProgramStatus, Workspace};
 
 use super::app::{App, COLUMNS, Tab, agent_status};
@@ -52,6 +53,25 @@ pub fn draw(screen: &mut Screen, app: &App, tick: usize) {
         screen.render_widget(Text::styled(empty, DIM), body);
     }
     screen.render_widget(footer(app), foot);
+    if let Some(line) = app.pausing.as_ref().and_then(|id| app.lines.iter().find(|line| &line.id == id)) {
+        ask_to_pause(screen, line);
+    }
+}
+
+/// Asks in the middle of the screen whether to pause a working agent.
+fn ask_to_pause(screen: &mut Screen, line: &Line) {
+    let question = Text::from("It is still working. Pause it?");
+    let keys = Text::from(vec![Span::styled("[y] ", bold(WAITING)), Span::raw("pause    "), Span::styled("[n] ", bold(WAITING)), Span::raw("keep going")]);
+    let title = format!(" {} ", clip(&line.title, 40));
+    let width = (title.chars().count().max(question.width()) + 6) as u16;
+    let area = screen.area().centered(Constraint::Length(width), Constraint::Length(6));
+    let block = Block::bordered().border_type(BorderType::Rounded).border_style(Style::new().fg(WAITING)).title(title);
+    let inside = block.inner(area).inner(Margin { horizontal: 2, vertical: 1 });
+    screen.render_widget(Clear, area);
+    screen.render_widget(block, area);
+    let [ask, answer] = Split::vertical([Constraint::Length(1), Constraint::Length(1)]).areas(inside);
+    screen.render_widget(question, ask);
+    screen.render_widget(keys, answer);
 }
 
 /// The Work whose row is under the pointer.
@@ -217,9 +237,6 @@ fn icon(line: &Line, tick: usize) -> Span<'static> {
 fn footer(app: &App) -> Text<'static> {
     if let Some(notice) = &app.notice {
         return Text::styled(notice.clone(), BLOCKED);
-    }
-    if let Some(line) = app.pausing.as_ref().and_then(|id| app.lines.iter().find(|line| &line.id == id)) {
-        return Text::styled(format!("{} is working. Pause it?  [y] pause  [n] keep going", line.title), WAITING);
     }
     let selected = app.selected_line().map(|line| format!("{} {}  {}   ", line.id, project(line), line.title)).unwrap_or_default();
     let keys = match app.selected_line() {
