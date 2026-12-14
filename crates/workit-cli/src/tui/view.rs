@@ -157,7 +157,7 @@ fn layout<'a>(app: &'a App, body: Rect) -> Layout<'a> {
         Tab::Works => {
             let areas = Split::horizontal([Constraint::Fill(1); COLUMNS.len()]).spacing(3).split(body);
             for ((column, status), area) in app.columns().into_iter().zip(COLUMNS).zip(areas.iter()) {
-                layout.headings.push((Rect { height: 1, ..*area }, Text::styled(format!("{status} ({})", column.len()), bold(Color::Blue))));
+                layout.headings.push((Rect { height: 1, ..*area }, Text::from(vec![progress(status), Span::styled(format!("{status} ({})", column.len()), bold(Color::Blue))])));
                 let height = usize::from(area.height.saturating_sub(1));
                 let at = column.iter().position(|line| app.selected.as_ref() == Some(&line.id)).unwrap_or(0);
                 let skip = (at + 1).saturating_sub(height);
