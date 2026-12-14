@@ -44,75 +44,86 @@ fn drive(terminal: &mut DefaultTerminal, server: &mut Server) -> io::Result<()> 
     let mut overview_at = Instant::now() - OVERVIEW_EVERY;
     loop {
         if overview_at.elapsed() >= OVERVIEW_EVERY {
-            app.show(overview(server)?);
+            for effect in app.show(overview(server)?) {
+                perform(&mut app, server, effect)?;
+            }
             overview_at = Instant::now();
         }
-        if let Some(sandbox) = app.attached.clone() {
-            let (cols, rows) = view::screen_size(terminal.size()?.into());
-            match server.ask(Ask::Screen { sandbox, cols, rows })? {
+        let shown = view::screen_area(&app, terminal.size()?.into());
+        if let Some((sandbox, area)) = &shown {
+            match server.ask(Ask::Screen { sandbox: sandbox.clone(), cols: area.width, rows: area.height })? {
                 Reply::Screen(frame) => app.screen = Some(frame),
-                Reply::Refused(_) => {
+                Reply::Refused(_) if app.attached.is_some() => {
                     app.update(Input::Detach);
                     app.notice = Some("the sandbox closed".into());
                 }
+                Reply::Refused(_) => app.screen = None,
                 other => return Err(unexpected(other)),
             }
         }
         let tick = (started.elapsed().as_millis() / DRAW_EVERY.as_millis()) as usize;
         terminal.draw(|screen| view::draw(screen, &app, tick))?;
 
-        let wait = if app.attached.is_some() { SCREEN_EVERY } else { DRAW_EVERY };
+        let wait = if shown.is_some() { SCREEN_EVERY } else { DRAW_EVERY };
         if !event::poll(wait)? {
             continue;
         }
         let area = terminal.size()?.into();
         if let Some(input) = input(&app, event::read()?, area) {
             for effect in app.update(input) {
-                match effect {
-                    Effect::Quit => return Ok(()),
-                    Effect::Launch(work) => match server.ask(Ask::Launch { work })? {
-                        Reply::Opened { sandbox } => app.attached = Some(sandbox),
-                        Reply::Refused(reason) => app.notice = Some(reason),
-                        other => return Err(unexpected(other)),
-                    },
-                    Effect::LaunchDesk => match server.ask(Ask::LaunchDesk)? {
-                        Reply::Opened { sandbox } => app.attached = Some(sandbox),
-                        Reply::Refused(reason) => app.notice = Some(reason),
-                        other => return Err(unexpected(other)),
-                    },
-                    Effect::Show(work) => {
-                        let show = Command { args: vec!["show".into(), work], dir: env::current_dir()?, stdin: None, sandbox: None };
-                        let ticket = match server.ask(Ask::Run(show))? {
-                            Reply::Output(output) if output.code == 0 => String::from_utf8_lossy(&output.stdout).into_owned(),
-                            Reply::Output(output) => {
-                                app.notice = Some(String::from_utf8_lossy(&output.stderr).trim().to_owned());
-                                continue;
-                            }
-                            other => return Err(unexpected(other)),
-                        };
-                        app.details = Some(Details { ticket, scroll: 0 });
-                    }
-                    Effect::Release(work) => {
-                        let release = Command { args: vec!["release".into(), work], dir: env::current_dir()?, stdin: None, sandbox: None };
-                        match server.ask(Ask::Run(release))? {
-                            Reply::Output(output) if output.code == 0 => {}
-                            Reply::Output(output) => app.notice = Some(String::from_utf8_lossy(&output.stderr).trim().to_owned()),
-                            other => return Err(unexpected(other)),
-                        }
-                    }
-                    Effect::Stop(work) => match server.ask(Ask::Stop { work })? {
-                        Reply::Done => {}
-                        Reply::Refused(reason) => app.notice = Some(reason),
-                        other => return Err(unexpected(other)),
-                    },
-                    Effect::Type { sandbox, bytes } => match server.ask(Ask::Input { sandbox, bytes })? {
-                        Reply::Done | Reply::Refused(_) => {}
-                        other => return Err(unexpected(other)),
-                    },
+                if perform(&mut app, server, effect)? {
+                    return Ok(());
                 }
             }
         }
     }
+}
+
+/// Carries out what the app asked for; true when the TUI should quit.
+fn perform(app: &mut App, server: &mut Server, effect: Effect) -> io::Result<bool> {
+    match effect {
+        Effect::Quit => return Ok(true),
+        Effect::Launch(work) => match server.ask(Ask::Launch { work })? {
+            Reply::Opened { sandbox } => app.attached = Some(sandbox),
+            Reply::Refused(reason) => app.notice = Some(reason),
+            other => return Err(unexpected(other)),
+        },
+        Effect::LaunchDesk => match server.ask(Ask::LaunchDesk)? {
+            Reply::Opened { .. } => {}
+            Reply::Refused(reason) => app.notice = Some(reason),
+            other => return Err(unexpected(other)),
+        },
+        Effect::Show(work) => {
+            let show = Command { args: vec!["show".into(), work], dir: env::current_dir()?, stdin: None, sandbox: None };
+            let ticket = match server.ask(Ask::Run(show))? {
+                Reply::Output(output) if output.code == 0 => String::from_utf8_lossy(&output.stdout).into_owned(),
+                Reply::Output(output) => {
+                    app.notice = Some(String::from_utf8_lossy(&output.stderr).trim().to_owned());
+                    return Ok(false);
+                }
+                other => return Err(unexpected(other)),
+            };
+            app.details = Some(Details { ticket, scroll: 0 });
+        }
+        Effect::Release(work) => {
+            let release = Command { args: vec!["release".into(), work], dir: env::current_dir()?, stdin: None, sandbox: None };
+            match server.ask(Ask::Run(release))? {
+                Reply::Output(output) if output.code == 0 => {}
+                Reply::Output(output) => app.notice = Some(String::from_utf8_lossy(&output.stderr).trim().to_owned()),
+                other => return Err(unexpected(other)),
+            }
+        }
+        Effect::Stop(work) => match server.ask(Ask::Stop { work })? {
+            Reply::Done => {}
+            Reply::Refused(reason) => app.notice = Some(reason),
+            other => return Err(unexpected(other)),
+        },
+        Effect::Type { sandbox, bytes } => match server.ask(Ask::Input { sandbox, bytes })? {
+            Reply::Done | Reply::Refused(_) => {}
+            other => return Err(unexpected(other)),
+        },
+    }
+    Ok(false)
 }
 
 fn overview(server: &mut Server) -> io::Result<workit_protocol::Overview> {
@@ -176,9 +187,11 @@ fn input(app: &App, event: Event, area: ratatui::layout::Rect) -> Option<Input> 
             KeyCode::Enter => Some(Input::Open),
             KeyCode::Char('d') => Some(Input::Pause),
             KeyCode::Char('x') => Some(Input::Release),
-            KeyCode::Char('m') => Some(Input::Desk),
             _ => None,
         },
+        Event::Mouse(mouse) if mouse.kind == MouseEventKind::Down(MouseButton::Left) && view::on_desk(app, area, mouse.column, mouse.row) => {
+            Some(Input::Desk)
+        }
         Event::Mouse(mouse) if mouse.kind == MouseEventKind::Down(MouseButton::Left) => {
             view::work_at(app, area, mouse.column, mouse.row).map(|work| Input::Click { work, at: Instant::now() })
         }

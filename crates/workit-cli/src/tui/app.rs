@@ -34,7 +34,7 @@ pub enum Input {
     Close,
     Open,
     Pause,
-    /// Opens the Desk, starting it if it is not running.
+    /// Moves the keys to the Desk beside the Inbox.
     Desk,
     Release,
     /// The answer to a question the app asked.
@@ -71,9 +71,12 @@ pub struct App {
     pub lines: Vec<Line>,
     /// The Desk's agent, while it runs.
     pub desk: Option<Agent>,
+    /// Asked the server to start the Desk, and has not seen it run since.
+    desk_asked: bool,
     pub tab: Tab,
     pub selected: Option<String>,
-    /// The sandbox whose screen fills the TUI, and its last frame.
+    /// The sandbox the keys go to: a Work's agent filling the TUI, or the Desk
+    /// beside the Inbox. The last frame is of the sandbox shown.
     pub attached: Option<String>,
     pub screen: Option<Frame>,
     pub notice: Option<String>,
@@ -89,7 +92,7 @@ pub struct App {
 
 impl App {
     pub fn new() -> App {
-        App { lines: Vec::new(), desk: None, tab: Tab::Inbox, selected: None, attached: None, screen: None, notice: None, pausing: None, details: None, first_open: 0, last_click: None }
+        App { lines: Vec::new(), desk: None, desk_asked: false, tab: Tab::Inbox, selected: None, attached: None, screen: None, notice: None, pausing: None, details: None, first_open: 0, last_click: None }
     }
 
     /// Works whose agent waits for a person, unseen first, then longest waiting.
@@ -131,6 +134,7 @@ impl App {
             Input::Up => self.step_vertical(-1),
             Input::Down => self.step_vertical(1),
             Input::Left => self.step_column(-1),
+            Input::Right if self.tab == Tab::Inbox => return self.update(Input::Desk),
             Input::Right => self.step_column(1),
             Input::Tab(tab) => self.show_tab(tab),
             Input::Details => return self.selected_line().map(|line| Effect::Show(line.id.clone())).into_iter().collect(),
@@ -141,10 +145,11 @@ impl App {
             }
             Input::Close => self.details = None,
             Input::Open => return self.open(),
-            Input::Desk => match &self.desk {
-                Some(desk) => self.attached = Some(desk.sandbox.clone()),
-                None => return vec![Effect::LaunchDesk],
-            },
+            Input::Desk => {
+                if let Some(desk) = &self.desk {
+                    self.attached = Some(desk.sandbox.clone());
+                }
+            }
             Input::Release => match self.selected_line().filter(|line| line.workspace.is_some()) {
                 Some(line) if line.agent.is_some() => self.notice = Some("pause it first with d".into()),
                 Some(line) => return vec![Effect::Release(line.id.clone())],
@@ -178,10 +183,18 @@ impl App {
         Vec::new()
     }
 
-    /// Takes the server's latest Desk and Works, keeping the selection on one shown.
-    pub fn show(&mut self, overview: Overview) {
+    /// Takes the server's latest Desk and Works, keeping the selection on one
+    /// shown, and starts the Desk once each time it is found not running.
+    pub fn show(&mut self, overview: Overview) -> Vec<Effect> {
         (self.lines, self.desk) = (overview.works, overview.desk);
         self.step_vertical(0);
+        let start = self.desk.is_none() && !self.desk_asked;
+        self.desk_asked = self.desk.is_none();
+        if start { vec![Effect::LaunchDesk] } else { Vec::new() }
+    }
+
+    pub fn desk_focused(&self) -> bool {
+        self.desk.as_ref().is_some_and(|desk| self.attached.as_ref() == Some(&desk.sandbox))
     }
 
     fn show_tab(&mut self, tab: Tab) {
@@ -258,12 +271,7 @@ pub enum Attention {
 
 /// None for a Work without an agent.
 pub fn attention(line: &Line) -> Option<Attention> {
-    attention_of(line.agent.as_ref())
-}
-
-/// What an agent asks of a person; none without one.
-pub fn attention_of(agent: Option<&Agent>) -> Option<Attention> {
-    Some(match agent?.status {
+    Some(match line.agent.as_ref()?.status {
         None => Attention::Leave,
         Some(report) if report.status == ProgramStatus::Working => Attention::Leave,
         Some(report) if report.seen => Attention::Later,
@@ -402,5 +410,21 @@ pub(super) mod tests {
         assert_eq!(app.update(Input::Click { work: "todo".into(), at: at + Duration::from_millis(200) }), [Effect::Launch("todo".into())]);
         app.update(Input::Click { work: "todo".into(), at: at + Duration::from_secs(5) });
         assert_eq!(app.update(Input::Click { work: "short".into(), at: at + Duration::from_millis(5100) }), []);
+    }
+
+    #[test]
+    fn the_desk_starts_once_each_time_it_is_found_stopped_and_takes_the_keys_from_the_inbox() {
+        let mut app = app();
+        let desk = || Agent { sandbox: "x-desk".into(), program: "claude".into(), running: 0, status: None };
+        let stopped = || Overview { desk: None, works: Vec::new() };
+        let running = || Overview { desk: Some(desk()), works: Vec::new() };
+
+        assert_eq!(app.show(stopped()), [Effect::LaunchDesk]);
+        assert_eq!(app.show(stopped()), [], "not again while the first start is on its way");
+        assert_eq!(app.show(running()), []);
+        app.update(Input::Right);
+        assert!(app.desk_focused());
+        app.update(Input::Detach);
+        assert_eq!(app.show(stopped()), [Effect::LaunchDesk], "the Desk ended, so it starts again");
     }
 }

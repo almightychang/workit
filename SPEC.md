@@ -186,6 +186,9 @@ and the disk holds only the work that is active. The formal model is `spec/work.
   or the mouse:
   - **Inbox** lists the Works whose agent waits for a person (any reported status
     but working): those no one has looked at since first, then longest waiting.
+    The Desk's screen fills the right of it. The TUI starts the Desk whenever it
+    finds it stopped; → or a click on it gives it the keys, and Ctrl-] takes them
+    back.
   - **Works** shows backlog, to-do, in-progress, in-review and done, each in a box,
     one line per Work, marking each running agent. Each box's title carries its
     status icon, and the box holding the selected Work is lit.
@@ -212,8 +215,6 @@ and the disk holds only the work that is active. The formal model is `spec/work.
   - d pauses the selected Work's agent, asking first while it works: it stops, ending
     its sandbox, while the workspace and conversation stay.
     Enter resumes it.
-  - m attaches to the Desk, starting it when it does not run; the top line shows
-    what it asks, as a row does.
   - x releases the selected Work's workspace, as `workit release` does: the branch
     stays, and uncommitted changes refuse it, their dropping left to the CLI. A
     running agent is paused first.
