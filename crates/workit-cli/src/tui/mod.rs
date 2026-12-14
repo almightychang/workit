@@ -49,22 +49,21 @@ fn drive(terminal: &mut DefaultTerminal, server: &mut Server) -> io::Result<()> 
             }
             overview_at = Instant::now();
         }
-        let shown = view::screen_area(&app, terminal.size()?.into());
-        if let Some((sandbox, area)) = &shown {
-            match server.ask(Ask::Screen { sandbox: sandbox.clone(), cols: area.width, rows: area.height })? {
+        if let Some(sandbox) = app.attached.clone() {
+            let (cols, rows) = view::screen_size(terminal.size()?.into());
+            match server.ask(Ask::Screen { sandbox, cols, rows })? {
                 Reply::Screen(frame) => app.screen = Some(frame),
-                Reply::Refused(_) if app.attached.is_some() => {
+                Reply::Refused(_) => {
                     app.update(Input::Detach);
                     app.notice = Some("the sandbox closed".into());
                 }
-                Reply::Refused(_) => app.screen = None,
                 other => return Err(unexpected(other)),
             }
         }
         let tick = (started.elapsed().as_millis() / DRAW_EVERY.as_millis()) as usize;
         terminal.draw(|screen| view::draw(screen, &app, tick))?;
 
-        let wait = if shown.is_some() { SCREEN_EVERY } else { DRAW_EVERY };
+        let wait = if app.attached.is_some() { SCREEN_EVERY } else { DRAW_EVERY };
         if !event::poll(wait)? {
             continue;
         }
@@ -187,11 +186,9 @@ fn input(app: &App, event: Event, area: ratatui::layout::Rect) -> Option<Input> 
             KeyCode::Enter => Some(Input::Open),
             KeyCode::Char('d') => Some(Input::Pause),
             KeyCode::Char('x') => Some(Input::Release),
+            KeyCode::Char(' ') => Some(Input::Desk),
             _ => None,
         },
-        Event::Mouse(mouse) if mouse.kind == MouseEventKind::Down(MouseButton::Left) && view::on_desk(app, area, mouse.column, mouse.row) => {
-            Some(Input::Desk)
-        }
         Event::Mouse(mouse) if mouse.kind == MouseEventKind::Down(MouseButton::Left) => {
             view::work_at(app, area, mouse.column, mouse.row).map(|work| Input::Click { work, at: Instant::now() })
         }

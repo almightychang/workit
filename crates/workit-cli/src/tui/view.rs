@@ -9,7 +9,7 @@ use ratatui::widgets::{Block, BorderType, Clear, Padding, Paragraph, Wrap};
 use workit_core::work::Status;
 use workit_protocol::{Frame, Line, ProgramStatus, Workspace};
 
-use super::app::{App, Attention, COLUMNS, Details, OPEN, Tab, attention, report};
+use super::app::{App, Attention, COLUMNS, Details, OPEN, Tab, attention, attention_of, report};
 use super::tree::{Earlier, lineage};
 
 const WAITING: Color = Color::Yellow;
@@ -25,8 +25,6 @@ const FOLDED: u16 = 5;
 
 /// Where the headings and the Works' rows go, and how each row reads.
 struct Layout<'a> {
-    /// Where the list goes, for saying that it is empty.
-    list: Rect,
     headings: Vec<(Rect, Text<'static>)>,
     boxes: Vec<Boxed>,
     /// Folded Works columns, each opening at its first Work when clicked.
@@ -46,16 +44,13 @@ struct Boxed {
 
 /// Draws the app; `tick` counts tenths of a second and moves the icons.
 pub fn draw(screen: &mut Screen, app: &App, tick: usize) {
-    if app.attached.is_some() && !app.desk_focused() {
+    if app.attached.is_some() {
         let [body, foot] = Split::vertical([Constraint::Fill(1), Constraint::Length(1)]).areas(screen.area());
         draw_attached(screen, app, body, foot);
         return;
     }
     let [head, body, foot] = areas(screen.area());
-    screen.render_widget(header(app), head);
-    if app.tab == Tab::Inbox {
-        draw_inbox_boxes(screen, app, body);
-    }
+    screen.render_widget(header(app, tick), head);
     let layout = layout(app, body);
     for (area, text) in &layout.headings {
         screen.render_widget(text.clone(), *area);
@@ -84,7 +79,7 @@ pub fn draw(screen: &mut Screen, app: &App, tick: usize) {
     }
     if layout.rows.is_empty() && app.tab != Tab::Works {
         let empty = if app.tab == Tab::Inbox { "Nothing needs you." } else { "No Work has a workspace." };
-        screen.render_widget(Text::styled(empty, DIM), layout.list);
+        screen.render_widget(Text::styled(empty, DIM), body);
     }
     screen.render_widget(footer(app), foot);
     if let Some(details) = &app.details {
@@ -168,55 +163,15 @@ fn areas(screen: Rect) -> [Rect; 3] {
     [head, body, foot]
 }
 
-/// The sandbox whose screen the TUI shows, and where: a Work's agent over
-/// all but the bottom line, or the running Desk beside the Inbox.
-pub fn screen_area(app: &App, area: Rect) -> Option<(String, Rect)> {
-    match &app.attached {
-        Some(sandbox) if !app.desk_focused() => Some((sandbox.clone(), Rect { height: area.height.saturating_sub(1), ..area })),
-        _ if app.tab == Tab::Inbox => app.desk.as_ref().map(|desk| (desk.sandbox.clone(), desk_box(areas(area)[1]).inner(Margin::new(1, 1)))),
-        _ => None,
-    }
-}
-
-/// The Inbox's box on the left, the Desk's on the right, halves apart.
-fn inbox_split(body: Rect) -> [Rect; 2] {
-    let [list, _, desk] = Split::horizontal([Constraint::Fill(1), Constraint::Length(1), Constraint::Fill(1)]).areas(body);
-    [list, desk]
-}
-
-fn desk_box(body: Rect) -> Rect {
-    inbox_split(body)[1]
-}
-
-/// The Inbox's and the Desk's boxes, the one the keys go to lit, and the
-/// Desk's screen in its box.
-fn draw_inbox_boxes(screen: &mut Screen, app: &App, body: Rect) {
-    let [list, area] = inbox_split(body);
-    let boxed = |title: &'static str, lit: bool| {
-        let border = Style::new().fg(if lit { Color::Cyan } else { DIM });
-        Block::bordered().border_type(BorderType::Rounded).border_style(border).title(title)
-    };
-    screen.render_widget(boxed(" Inbox ", !app.desk_focused()), list);
-    screen.render_widget(boxed(" Desk ", app.desk_focused()), area);
-    let inside = area.inner(Margin::new(1, 1));
-    match (&app.desk, &app.screen) {
-        (Some(_), Some(frame)) => paint(screen, frame, inside),
-        _ => screen.render_widget(Text::styled("Starting the Desk…", DIM), inside),
-    }
-}
-
-/// Whether the point is on the Desk's box.
-pub fn on_desk(app: &App, area: Rect, column: u16, row: u16) -> bool {
-    app.tab == Tab::Inbox && desk_box(areas(area)[1]).contains(Position { x: column, y: row })
+/// The size of an attached sandbox's screen: all but the bottom line.
+pub fn screen_size(area: Rect) -> (u16, u16) {
+    (area.width, area.height.saturating_sub(1))
 }
 
 fn layout<'a>(app: &'a App, body: Rect) -> Layout<'a> {
-    let mut layout = Layout { list: body, headings: Vec::new(), boxes: Vec::new(), folds: Vec::new(), rows: Vec::new() };
+    let mut layout = Layout { headings: Vec::new(), boxes: Vec::new(), folds: Vec::new(), rows: Vec::new() };
     match app.tab {
-        Tab::Inbox => {
-            layout.list = inbox_split(body)[0].inner(Margin::new(1, 1));
-            layout.rows = rows(app.inbox(), layout.list);
-        }
+        Tab::Inbox => layout.rows = rows(app.inbox(), body),
         Tab::Agents => {
             let all = app.all();
             if !all.is_empty() {
@@ -266,7 +221,7 @@ fn bold(color: Color) -> Style {
     Style::new().fg(color).add_modifier(Modifier::BOLD)
 }
 
-fn header(app: &App) -> Text<'static> {
+fn header(app: &App, tick: usize) -> Text<'static> {
     let tab = |key: &str, name: &str, on: bool| {
         let style = if on { Style::new().add_modifier(Modifier::BOLD | Modifier::UNDERLINED) } else { Style::new().fg(DIM) };
         Span::styled(format!("[{key}] {name}"), style)
@@ -287,6 +242,9 @@ fn header(app: &App) -> Text<'static> {
         tab("2", "Works", app.tab == Tab::Works),
         Span::raw("   "),
         tab("3", "Agents", app.tab == Tab::Agents),
+        Span::raw("   "),
+        icon(attention_of(app.desk.as_ref()), tick),
+        Span::styled("Desk", DIM),
         Span::styled(format!("      {totals}"), DIM),
     ])
 }
@@ -366,9 +324,6 @@ fn footer(app: &App) -> Text<'static> {
     if let Some(notice) = &app.notice {
         return Text::styled(notice.clone(), BLOCKED);
     }
-    if app.desk_focused() {
-        return Text::styled("[Ctrl-]] back to the Inbox", DIM);
-    }
     let selected = app.selected_line().map(|line| format!("{} {}  {}   ", line.id, project(line), line.title)).unwrap_or_default();
     let keys = match app.selected_line() {
         Some(line) if line.agent.is_some() => "[Enter] attach  [d] pause",
@@ -376,8 +331,7 @@ fn footer(app: &App) -> Text<'static> {
         Some(line) if line.workspace.is_some() => "[Enter] delegate  [x] release",
         _ => "[Enter] delegate",
     };
-    let desk = if app.tab == Tab::Inbox { "  [→] Desk" } else { "" };
-    Text::from(vec![Span::raw(selected), Span::styled(format!("{keys}  [Tab] details{desk}  [q] quit"), DIM)])
+    Text::from(vec![Span::raw(selected), Span::styled(format!("{keys}  [Tab] details  [Space] Desk  [q] quit"), DIM)])
 }
 
 fn draw_attached(screen: &mut Screen, app: &App, body: Rect, foot: Rect) {
@@ -385,7 +339,11 @@ fn draw_attached(screen: &mut Screen, app: &App, body: Rect, foot: Rect) {
         paint(screen, frame, body);
     }
     let line = app.lines.iter().find(|line| line.agent.as_ref().map(|agent| &agent.sandbox) == app.attached.as_ref());
-    let title = line.map(|line| format!("{}  {}", line.id, line.title)).unwrap_or_else(|| app.attached.clone().unwrap_or_default());
+    let title = match line {
+        Some(line) => format!("{}  {}", line.id, line.title),
+        None if app.desk_focused() => "Desk".into(),
+        None => app.attached.clone().unwrap_or_default(),
+    };
     let bar = Text::from(vec![Span::raw(format!("{title}   ")), Span::styled("[Ctrl-]] detach", DIM)]);
     screen.render_widget(bar.style(Style::new().bg(Color::Rgb(22, 27, 34))), foot);
 }

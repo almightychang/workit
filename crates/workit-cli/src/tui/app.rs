@@ -34,7 +34,7 @@ pub enum Input {
     Close,
     Open,
     Pause,
-    /// Moves the keys to the Desk beside the Inbox.
+    /// Brings up the Desk over the TUI.
     Desk,
     Release,
     /// The answer to a question the app asked.
@@ -75,8 +75,8 @@ pub struct App {
     desk_asked: bool,
     pub tab: Tab,
     pub selected: Option<String>,
-    /// The sandbox the keys go to: a Work's agent filling the TUI, or the Desk
-    /// beside the Inbox. The last frame is of the sandbox shown.
+    /// The sandbox whose screen fills the TUI, a Work's agent or the Desk,
+    /// and its last frame.
     pub attached: Option<String>,
     pub screen: Option<Frame>,
     pub notice: Option<String>,
@@ -134,7 +134,6 @@ impl App {
             Input::Up => self.step_vertical(-1),
             Input::Down => self.step_vertical(1),
             Input::Left => self.step_column(-1),
-            Input::Right if self.tab == Tab::Inbox => return self.update(Input::Desk),
             Input::Right => self.step_column(1),
             Input::Tab(tab) => self.show_tab(tab),
             Input::Details => return self.selected_line().map(|line| Effect::Show(line.id.clone())).into_iter().collect(),
@@ -145,11 +144,10 @@ impl App {
             }
             Input::Close => self.details = None,
             Input::Open => return self.open(),
-            Input::Desk => {
-                if let Some(desk) = &self.desk {
-                    self.attached = Some(desk.sandbox.clone());
-                }
-            }
+            Input::Desk => match &self.desk {
+                Some(desk) => self.attached = Some(desk.sandbox.clone()),
+                None => self.notice = Some("the Desk is starting".into()),
+            },
             Input::Release => match self.selected_line().filter(|line| line.workspace.is_some()) {
                 Some(line) if line.agent.is_some() => self.notice = Some("pause it first with d".into()),
                 Some(line) => return vec![Effect::Release(line.id.clone())],
@@ -271,7 +269,12 @@ pub enum Attention {
 
 /// None for a Work without an agent.
 pub fn attention(line: &Line) -> Option<Attention> {
-    Some(match line.agent.as_ref()?.status {
+    attention_of(line.agent.as_ref())
+}
+
+/// What an agent asks of a person; none without one.
+pub fn attention_of(agent: Option<&Agent>) -> Option<Attention> {
+    Some(match agent?.status {
         None => Attention::Leave,
         Some(report) if report.status == ProgramStatus::Working => Attention::Leave,
         Some(report) if report.seen => Attention::Later,
@@ -413,7 +416,7 @@ pub(super) mod tests {
     }
 
     #[test]
-    fn the_desk_starts_once_each_time_it_is_found_stopped_and_takes_the_keys_from_the_inbox() {
+    fn the_desk_starts_once_each_time_it_is_found_stopped() {
         let mut app = app();
         let desk = || Agent { sandbox: "x-desk".into(), program: "claude".into(), running: 0, status: None };
         let stopped = || Overview { desk: None, works: Vec::new() };
@@ -422,7 +425,7 @@ pub(super) mod tests {
         assert_eq!(app.show(stopped()), [Effect::LaunchDesk]);
         assert_eq!(app.show(stopped()), [], "not again while the first start is on its way");
         assert_eq!(app.show(running()), []);
-        app.update(Input::Right);
+        app.update(Input::Desk);
         assert!(app.desk_focused());
         app.update(Input::Detach);
         assert_eq!(app.show(stopped()), [Effect::LaunchDesk], "the Desk ended, so it starts again");

@@ -186,10 +186,6 @@ and the disk holds only the work that is active. The formal model is `spec/work.
   or the mouse:
   - **Inbox** lists the Works whose agent waits for a person (any reported status
     but working): those no one has looked at since first, then longest waiting.
-    It shares the screen in halves with the Desk's screen, each in a box, the one
-    the keys go to lit. The TUI starts the Desk whenever it
-    finds it stopped; → or a click on it gives it the keys, and Ctrl-] takes them
-    back.
   - **Works** shows backlog, to-do, in-progress, in-review and done, each in a box,
     one line per Work, marking each running agent. Each box's title carries its
     status icon, and the box holding the selected Work is lit.
@@ -213,6 +209,9 @@ and the disk holds only the work that is active. The formal model is `spec/work.
   - Enter or a double-click attaches to the Work's agent, or delegates the Work when
     none runs. Attached, the sandbox's screen fills the TUI and every key goes to it
     but Ctrl-], which detaches.
+  - Space brings up the Desk from any view, filling the TUI like an attached agent,
+    and Ctrl-] puts it away. The TUI starts the Desk whenever it finds it stopped, and
+    the top line shows what it asks, as a row does.
   - d pauses the selected Work's agent, asking first while it works: it stops, ending
     its sandbox, while the workspace and conversation stay.
     Enter resumes it.
