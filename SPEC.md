@@ -66,8 +66,8 @@ and the disk holds only the work that is active. The formal model is `spec/work.
     whether it is blocked, and its running agent's sandbox and last reported status.
   - **Neighbors** answers the Works related to one either way, with how, their status
     and title; `workit graph` prints the same.
-  - **Launch** runs a Work's agent and **Open** a shell in its workspace; both name the
-    new sandbox.
+  - **Launch** runs a Work's agent, resuming its conversation, and names the new
+    sandbox; **Stop** ends it, keeping the workspace and the conversation.
   - **Screen** answers a sandbox's screen frame at the client's size, resizing the
     sandbox's terminal to it; **Input** types bytes into a sandbox.
 - Tickets live in the server's SQLite database and change only through `edit`, which
