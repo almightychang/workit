@@ -133,8 +133,8 @@ fn board_row(line: &Line, tick: usize) -> Text<'static> {
     Text::from(vec![icon(line, tick), Span::styled(format!("{} ", project(line)), Color::Magenta), Span::raw(line.title.clone())])
 }
 
-/// The Work's agent at a glance, moving while it works and blinking while
-/// it waits for an answer; a Work without one shows whether it is blocked.
+/// The Work's agent at a glance, moving while it works; a Work without one
+/// shows whether it is blocked.
 fn icon(line: &Line, tick: usize) -> Span<'static> {
     const SPINNER: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
     let (symbol, style) = match (&line.agent, agent_status(line)) {
@@ -143,8 +143,7 @@ fn icon(line: &Line, tick: usize) -> Span<'static> {
         (Some(_), None) => ("·", Style::new().fg(DIM)),
         (Some(_), Some((status, _))) => match status {
             ProgramStatus::Working => (SPINNER[tick % SPINNER.len()], Style::new().fg(WORKING)),
-            ProgramStatus::Blocked if (tick / 5).is_multiple_of(2) => ("?", Style::new().fg(BLOCKED).add_modifier(Modifier::BOLD)),
-            ProgramStatus::Blocked => ("?", Style::new().fg(DIM)),
+            ProgramStatus::Blocked => ("?", Style::new().fg(BLOCKED).add_modifier(Modifier::BOLD)),
             ProgramStatus::Done => ("✓", Style::new().fg(WAITING)),
             ProgramStatus::Idle => ("○", Style::new().fg(WAITING)),
             ProgramStatus::Error => ("✗", Style::new().fg(BLOCKED)),
