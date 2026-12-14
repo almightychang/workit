@@ -1,4 +1,4 @@
-//! What clients and the server say over `$WORKIT_HOME/workit.sock`. Each
+//! What clients and the server say over `workit.sock` in workit's home. Each
 //! message is its length, four bytes little-endian, then its postcard body.
 //! A connection carries one command and its output.
 

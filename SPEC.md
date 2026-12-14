@@ -43,12 +43,12 @@ and the disk holds only the work that is active. The formal model is `spec/work.
 
 ## Server
 
-- One workit server per `$WORKIT_HOME` owns all state and handles one request at a time.
+- One workit server per home owns all state and handles one request at a time.
 - The server owns the sandboxes: they are its child processes, and only it opens,
   closes and restarts them. Clients ask; attaching only watches and types, and a client
   leaving changes nothing. When the server dies its sandboxes end with it.
 - The CLI and the TUI are both clients of the server over one socket,
-  `$WORKIT_HOME/workit.sock`, also bound into every sandbox. A client that finds no
+  `workit.sock` in the home, also bound into every sandbox. A client that finds no
   server starts `workit server`, which holds `server.lock` so only one runs and writes its
   errors to `server.log`.
 - Connections are answered on a tokio runtime. The state lives on one owner thread, which
@@ -83,8 +83,8 @@ and the disk holds only the work that is active. The formal model is `spec/work.
   `workit project add <name> <url>`. Its id never changes and names it everywhere; its
   name is any one line, unique, for people. workit does not check that a repository is
   added only once or that a name matches its repository; that is up to whoever adds it.
-- workit's home is `$WORKIT_HOME` if set, else `$XDG_DATA_HOME/workit`
-  (`~/.local/share/workit`): data, since workspaces hold uncommitted work and clones hold
+- workit's home is `$XDG_DATA_HOME/workit` (`~/.local/share/workit`); it is not
+  configured. It is data, since workspaces hold uncommitted work and clones hold
   the Works' branches. A `workit` inside a sandbox never starts a server; with no answer
   it is refused, so a home its sandbox cannot see never gets a second server that would
   collect the workspace. Layout:

@@ -24,7 +24,6 @@ const SERVER: &str = "server";
 
 const BIN: &str = env!("CARGO_BIN_NAME");
 const TUTORIAL: &str = include_str!("tutorial.md");
-const HOME: &str = "WORKIT_HOME";
 
 #[derive(Parser)]
 #[command(name = BIN, after_help = rules())]
@@ -107,8 +106,8 @@ fn rules() -> String {
         "Change a Work with `{BIN} edit <id> --<field> <value>`; `{BIN} history <id>` and\n\
          `{BIN} show <id> --at <N>` show what it was before.\n\
          status is one of: {}\n\
-         workit keeps its database, clones and workspaces in ${HOME}, by default\n\
-         $XDG_DATA_HOME/workit (~/.local/share/workit).\n\
+         workit keeps its database, clones and workspaces in $XDG_DATA_HOME/workit\n\
+         (~/.local/share/workit).\n\
          Run `{BIN} tutorial` for the full guide.",
         Status::ALL.map(|status| status.to_string()).join(", "),
     )
@@ -132,11 +131,8 @@ fn main() -> ExitCode {
     }
 }
 
-/// `$WORKIT_HOME` if set, else workit's folder among the user's data.
+/// workit's folder among the user's data.
 fn home() -> Result<PathBuf, Box<dyn Error>> {
-    if let Some(home) = env::var_os(HOME) {
-        return Ok(home.into());
-    }
     let data = match env::var_os("XDG_DATA_HOME") {
         Some(data) if !data.is_empty() => PathBuf::from(data),
         _ => env::home_dir().ok_or("no home directory")?.join(".local/share"),
