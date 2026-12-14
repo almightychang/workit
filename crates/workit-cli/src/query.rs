@@ -8,6 +8,7 @@ const NO_PROJECT: &str = "_";
 pub enum Term {
     Status(Vec<Status>),
     Project(Vec<Option<ProjectName>>),
+    Blocked(Vec<bool>),
 }
 
 impl Term {
@@ -15,6 +16,7 @@ impl Term {
         match self {
             Term::Status(statuses) => statuses.contains(&work.status),
             Term::Project(names) => names.contains(&work.project.as_ref().map(|id| state.projects[id].name.clone())),
+            Term::Blocked(blocked) => blocked.contains(&state.is_blocked(work)),
         }
     }
 }
@@ -28,13 +30,22 @@ impl FromStr for Term {
         match key {
             "status" => values.map(parse_status).collect::<Result<_, _>>().map(Term::Status),
             "project" => values.map(parse_project).collect::<Result<_, _>>().map(Term::Project),
-            _ => Err(format!("unknown key {key:?} (use status or project)")),
+            "blocked" => values.map(parse_blocked).collect::<Result<_, _>>().map(Term::Blocked),
+            _ => Err(format!("unknown key {key:?} (use status, project or blocked)")),
         }
     }
 }
 
 fn parse_status(value: &str) -> Result<Status, String> {
     value.parse::<Status>().map_err(|error| error.to_string())
+}
+
+fn parse_blocked(value: &str) -> Result<bool, String> {
+    match value {
+        "yes" => Ok(true),
+        "no" => Ok(false),
+        _ => Err(format!("blocked is yes or no, not {value:?}")),
+    }
 }
 
 fn parse_project(value: &str) -> Result<Option<ProjectName>, String> {
@@ -60,7 +71,7 @@ mod tests {
 
     #[test]
     fn unknown_keys_and_values_are_refused() {
-        for text in ["status", "owner:sam", "status:doing", "project:"] {
+        for text in ["status", "owner:sam", "status:doing", "project:", "blocked:true"] {
             assert!(text.parse::<Term>().is_err(), "{text}");
         }
     }

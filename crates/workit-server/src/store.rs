@@ -214,7 +214,7 @@ fn relation(row: &Row) -> Result<Relation, Error> {
     let target = parsed(row, 2)?;
     match RelationKind::ALL.into_iter().find(|known| known.to_string() == kind) {
         Some(RelationKind::BlockedBy) => Ok(Relation::BlockedBy(target)),
-        Some(RelationKind::DerivedFrom) => Ok(Relation::DerivedFrom(target)),
+        Some(RelationKind::DerivesFrom) => Ok(Relation::DerivesFrom(target)),
         None => Err(Error::Unreadable(kind)),
     }
 }

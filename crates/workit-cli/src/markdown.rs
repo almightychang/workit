@@ -88,12 +88,12 @@ mod tests {
         let mut ticket = sample();
         let blocker: WorkId = "m0jk70".parse().unwrap();
         let origin: WorkId = "k3x9p2".parse().unwrap();
-        ticket.0.relations = BTreeSet::from([Relation::DerivedFrom(origin), Relation::BlockedBy(blocker)]);
+        ticket.0.relations = BTreeSet::from([Relation::DerivesFrom(origin), Relation::BlockedBy(blocker)]);
         let text = render(&ticket, &state());
         assert_eq!(
             text,
             "---\nstatus: in-progress\nproject: flashinfer-ai/flashinfer\ncreated: 2026-12-01\nrelations:\n\
-             - blocked-by: m0jk70\n- derived-from: k3x9p2\n---\n\n\
+             - blocked-by: m0jk70\n- derives-from: k3x9p2\n---\n\n\
              # fix: \"quoted\" title\n\n# Notes\n\nfirst line\n",
         );
         assert_eq!(parse(&text, &state()).unwrap(), ticket);

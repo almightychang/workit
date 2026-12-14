@@ -45,33 +45,42 @@ serde_plain::derive_fromstr_from_deserialize!(Status);
 #[serde(rename_all = "kebab-case")]
 pub enum Relation {
     BlockedBy(WorkId),
-    DerivedFrom(WorkId),
+    DerivesFrom(WorkId),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum RelationKind {
     BlockedBy,
-    DerivedFrom,
+    DerivesFrom,
 }
 
 serde_plain::derive_display_from_serialize!(RelationKind);
 
 impl RelationKind {
-    pub const ALL: [RelationKind; 2] = [RelationKind::BlockedBy, RelationKind::DerivedFrom];
+    pub const ALL: [RelationKind; 2] = [RelationKind::BlockedBy, RelationKind::DerivesFrom];
+
+    /// The name of the relation read from its target: X is blocked by Y, so
+    /// Y blocks X.
+    pub fn inverse(self) -> &'static str {
+        match self {
+            RelationKind::BlockedBy => "blocks",
+            RelationKind::DerivesFrom => "derives-into",
+        }
+    }
 }
 
 impl Relation {
     pub fn kind(&self) -> RelationKind {
         match self {
             Relation::BlockedBy(_) => RelationKind::BlockedBy,
-            Relation::DerivedFrom(_) => RelationKind::DerivedFrom,
+            Relation::DerivesFrom(_) => RelationKind::DerivesFrom,
         }
     }
 
     pub fn target(&self) -> &WorkId {
         match self {
-            Relation::BlockedBy(target) | Relation::DerivedFrom(target) => target,
+            Relation::BlockedBy(target) | Relation::DerivesFrom(target) => target,
         }
     }
 }

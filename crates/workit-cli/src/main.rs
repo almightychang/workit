@@ -38,9 +38,13 @@ enum Command {
     /// Print matching Works, one per line: id, project, status, title
     List {
         /// Every term must match; a term matches any of its comma-separated values.
-        /// e.g. `status:to-do,in-progress project:flashinfer-ai/flashinfer`, `project:_` for none
+        /// e.g. `status:to-do,in-progress project:flashinfer-ai/flashinfer`, `project:_` for none,
+        /// `blocked:no` for Works none of whose blockers is unfinished
         query: Vec<Term>,
     },
+    /// Print every relation touching a Work, one per line: relation, id, status, title.
+    /// Each line reads as "this Work <relation> <id>"
+    Graph { id: WorkId },
     /// Print a Work's ticket as text
     Show { id: WorkId },
     /// Replace a Work's ticket with the text read from stdin
@@ -152,6 +156,19 @@ fn execute(command: Command, workit: &mut Workit, run: &workit_protocol::Command
             for (id, work) in matching {
                 let project = project_of(work).map_or("-".to_owned(), ToString::to_string);
                 writeln!(out, "{id}\t{project}\t{}\t{}", work.status, titles[id].0)?;
+            }
+        }
+        Command::Graph { id } => {
+            let (state, titles) = (workit.load()?, workit.titles()?);
+            let outgoing = state.work(&id)?.relations.iter().map(|relation| (relation.kind().to_string(), relation.target()));
+            let incoming = state.works.iter().flat_map(|(other, work)| {
+                let pointing = work.relations.iter().filter(|relation| relation.target() == &id);
+                pointing.map(move |relation| (relation.kind().inverse().to_owned(), other))
+            });
+            let mut edges: Vec<(String, &WorkId)> = outgoing.chain(incoming).collect();
+            edges.sort();
+            for (relation, other) in edges {
+                writeln!(out, "{relation}\t{other}\t{}\t{}", state.works[other].status, titles[other].0)?;
             }
         }
         Command::Show { id } => {

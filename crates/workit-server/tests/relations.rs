@@ -21,7 +21,7 @@ struct SpecState {
 struct SpecTicket {
     status: SpecStatus,
     blocked_by: BTreeSet<Id>,
-    derived_from: BTreeSet<Id>,
+    derives_from: BTreeSet<Id>,
 }
 
 fn spec_ticket(work: &Work) -> SpecTicket {
@@ -29,7 +29,7 @@ fn spec_ticket(work: &Work) -> SpecTicket {
     SpecTicket {
         status: spec_status(work.status),
         blocked_by: targets(RelationKind::BlockedBy),
-        derived_from: targets(RelationKind::DerivedFrom),
+        derives_from: targets(RelationKind::DerivesFrom),
     }
 }
 
@@ -37,7 +37,7 @@ fn work(spec: SpecStatus, blockers: BTreeSet<Id>, origins: BTreeSet<Id>) -> Work
     let relations = blockers
         .iter()
         .map(|b| Relation::BlockedBy(work_id(b)))
-        .chain(origins.iter().map(|o| Relation::DerivedFrom(work_id(o))))
+        .chain(origins.iter().map(|o| Relation::DerivesFrom(work_id(o))))
         .collect();
     Work { status: status(spec), project: None, relations }
 }

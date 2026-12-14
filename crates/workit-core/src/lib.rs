@@ -42,6 +42,14 @@ impl State {
         self.works.get(id).is_some_and(|work| work.status.is_finished())
     }
 
+    /// Blocked while any of its blockers is unfinished.
+    pub fn is_blocked(&self, work: &Work) -> bool {
+        work.relations.iter().any(|relation| match relation {
+            Relation::BlockedBy(blocker) => !self.is_finished(blocker),
+            Relation::DerivesFrom(_) => false,
+        })
+    }
+
     pub fn project_named(&self, name: &ProjectName) -> Option<ProjectId> {
         self.projects.iter().find(|(_, project)| &project.name == name).map(|(id, _)| id.clone())
     }

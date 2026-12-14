@@ -1,7 +1,7 @@
 // A ticket's status moves freely among open statuses and may finish; a
 // finished ticket only reopens.
 //
-// Works relate to each other: one is blocked by another, or derived from
+// Works relate to each other: one is blocked by another, or derives from
 // another. Relations are information for people and agents; workit enforces
 // nothing with them. `apply` only keeps their shape: every target exists and
 // no kind of relation runs in a circle. A Work is shown blocked while any of
@@ -11,19 +11,19 @@
 module relations {
   type Id = str
   type Status = Backlog | ToDo | InProgress | InReview | Done | Closed
-  type Ticket = { status: Status, blockedBy: Set[Id], derivedFrom: Set[Id] }
-  type Kind = BlockedBy | DerivedFrom
+  type Ticket = { status: Status, blockedBy: Set[Id], derivesFrom: Set[Id] }
+  type Kind = BlockedBy | DerivesFrom
 
   pure val IDS = Set("a", "b", "c", "d")
   pure val STATUSES = Set(Backlog, ToDo, InProgress, InReview, Done, Closed)
-  pure val KINDS = Set(BlockedBy, DerivedFrom)
-  pure val NEW_TICKET = { status: Backlog, blockedBy: Set(), derivedFrom: Set() }
+  pure val KINDS = Set(BlockedBy, DerivesFrom)
+  pure val NEW_TICKET = { status: Backlog, blockedBy: Set(), derivesFrom: Set() }
 
   pure def isFinished(s: Status): bool = s == Done or s == Closed
 
   pure def targets(t: Ticket, k: Kind): Set[Id] = match k {
     | BlockedBy => t.blockedBy
-    | DerivedFrom => t.derivedFrom
+    | DerivesFrom => t.derivesFrom
   }
 
   pure def reach(works: Id -> Ticket, k: Kind, from: Set[Id]): Set[Id] =
@@ -80,7 +80,7 @@ module relations {
     nondet status = STATUSES.oneOf()
     nondet blockers = IDS.powerset().oneOf()
     nondet origins = IDS.powerset().oneOf()
-    val t = { status: status, blockedBy: blockers, derivedFrom: origins }
+    val t = { status: status, blockedBy: blockers, derivesFrom: origins }
     any { create(i), apply(i, t), applyRefused(i, t) }
   }
 

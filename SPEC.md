@@ -30,8 +30,13 @@ and the disk holds only the work that is active. The formal model is `spec/work.
   through launch.
 - One running session per workspace. Parallel work means separate Works.
 - People work inside sandboxes too, the same way agents do.
-- Relations (blocked-by, derived-from) are information only: apply refuses missing
-  targets and cycles, and nothing else enforces them.
+- Relations are information only: apply refuses missing targets and cycles, and nothing
+  else enforces them. A Work is `blocked-by` another, which `blocks` it, and
+  `derives-from` another, which `derives-into` it. A Work is blocked while any of its
+  blockers is unfinished.
+- Agents set relations in a Work's text and query them two ways: `workit graph <id>`
+  prints every relation touching a Work, both directions, with each neighbour's status
+  and title; `workit list blocked:yes|no` filters the board.
 
 ## Server
 
