@@ -14,7 +14,7 @@ use std::time::Duration;
 use disk::Disk;
 use workit_core::{Refused, SandboxId, State, WorkId, workspace};
 use sandbox::{Programs, Sandboxes};
-use store::{Store, Text, changed};
+use store::{Store, Text, Version, changed};
 use terminal::Terminal;
 
 pub use serve::serve;
@@ -67,8 +67,14 @@ impl Workit {
         self.store.load()
     }
 
-    pub fn text(&self, id: &WorkId) -> Result<Text, Error> {
+    /// The Work's current revision and text.
+    pub fn text(&self, id: &WorkId) -> Result<(u32, Text), Error> {
         self.store.text(id)
+    }
+
+    /// Every version of the Work, oldest first.
+    pub fn versions(&self, id: &WorkId) -> Result<Vec<Version>, Error> {
+        self.store.versions(id)
     }
 
     pub fn titles(&self) -> Result<std::collections::BTreeMap<WorkId, (String, jiff::civil::Date)>, Error> {
@@ -95,20 +101,22 @@ impl Workit {
         self.handle(None, action)
     }
 
-    /// Handles a request that also writes a Work's text, kept only if the
+    /// Handles a request that also writes a new version of a Work, from the
+    /// text read at revision `read_at` (0 for a new Work), kept only if the
     /// request commits.
     pub fn request_with_text(
         &mut self,
         id: &WorkId,
+        read_at: u32,
         text: &Text,
         action: impl FnOnce(&mut State) -> Result<(), Refused>,
     ) -> Result<(), Error> {
-        self.handle(Some((id, text)), action)
+        self.handle(Some((id, read_at, text)), action)
     }
 
     fn handle(
         &mut self,
-        text: Option<(&WorkId, &Text)>,
+        text: Option<(&WorkId, u32, &Text)>,
         action: impl FnOnce(&mut State) -> Result<(), Refused>,
     ) -> Result<(), Error> {
         let pending = self.store.request(text, action)?;

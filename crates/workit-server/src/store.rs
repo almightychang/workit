@@ -1,13 +1,15 @@
 //! Keeps the state in SQLite. Tables follow the core's state, constraints
 //! hold what spec/work.qnt and spec/relations.qnt require of it, and a
-//! request writes only the rows its action changed. Works' texts sit beside
-//! the state: the core never reads them, so a request reads none and writes
-//! only the one it is given.
+//! request writes only the rows its action changed. Every change to a Work
+//! is kept as a version, its facts and text whole, and never removed; the
+//! latest is its current text. The core never reads texts, so a request
+//! reads none and writes only the version it is given.
 
 use std::collections::BTreeMap;
 use std::path::Path;
 
 use crate::Error;
+use jiff::Timestamp;
 use jiff::civil::Date;
 use rusqlite::{Connection, OptionalExtension, Row, Transaction, TransactionBehavior, params};
 use workit_core::{Project, Refused, Relation, RelationKind, SessionId, State, Status, Url, Work, WorkId};
@@ -18,6 +20,15 @@ pub struct Text {
     pub title: String,
     pub created: Date,
     pub body: String,
+}
+
+/// A Work as one change left it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Version {
+    pub revision: u32,
+    pub at: Timestamp,
+    pub work: Work,
+    pub text: Text,
 }
 
 pub struct Store {
@@ -36,30 +47,65 @@ impl Store {
         read(&self.connection)
     }
 
-    pub fn text(&self, id: &WorkId) -> Result<Text, Error> {
+    /// The Work's current revision and text.
+    pub fn text(&self, id: &WorkId) -> Result<(u32, Text), Error> {
         let found = self
             .connection
-            .query_row("SELECT title, created, body FROM texts WHERE work = ?1", [id.to_string()], |row| {
-                Ok((row.get(0)?, row.get::<_, String>(1)?, row.get(2)?))
-            })
+            .query_row(
+                "SELECT revision, title, created, body FROM versions WHERE work = ?1 ORDER BY revision DESC LIMIT 1",
+                [id.to_string()],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get::<_, String>(2)?, row.get(3)?)),
+            )
             .optional()?;
-        let (title, created, body) = found.ok_or(Refused(format!("no Work {id}")))?;
-        Ok(Text { title, created: created.parse().map_err(|_| Error::Unreadable(created))?, body })
+        let (revision, title, created, body) = found.ok_or(Refused(format!("no Work {id}")))?;
+        Ok((revision, Text { title, created: created.parse().map_err(|_| Error::Unreadable(created))?, body }))
     }
 
-    /// Every Work's title and the day it was created.
+    /// Every Work's current title and the day it was created.
     pub fn titles(&self) -> Result<BTreeMap<WorkId, (String, Date)>, Error> {
-        rows(&self.connection, "SELECT work, title, created FROM texts", |row| {
-            Ok((parsed(row, 0)?, (row.get(1)?, parsed(row, 2)?)))
-        })
+        rows(
+            &self.connection,
+            "SELECT work, title, created FROM versions AS v
+             WHERE revision = (SELECT MAX(revision) FROM versions WHERE work = v.work)",
+            |row| Ok((parsed(row, 0)?, (row.get(1)?, parsed(row, 2)?))),
+        )
     }
 
-    /// Runs an action on the state and writes what it changed, and the
-    /// Work's text if it is given. Others wait until the request commits; a
-    /// refused request, or one dropped before it commits, writes nothing.
+    /// Every version of the Work, oldest first.
+    pub fn versions(&self, id: &WorkId) -> Result<Vec<Version>, Error> {
+        let mut versions: Vec<Version> = rows_with(
+            &self.connection,
+            "SELECT revision, at, status, project, title, created, body FROM versions WHERE work = ?1 ORDER BY revision",
+            [id.to_string()],
+            |row| {
+                let project: Option<String> = row.get(3)?;
+                Ok(Version {
+                    revision: row.get(0)?,
+                    at: parsed(row, 1)?,
+                    work: Work { status: parsed(row, 2)?, project: project.map(|id| id.as_str().into()), ..Work::default() },
+                    text: Text { title: row.get(4)?, created: parsed(row, 5)?, body: row.get(6)? },
+                })
+            },
+        )?;
+        let relations: Vec<(u32, Relation)> = rows_with(
+            &self.connection,
+            "SELECT revision, kind, target FROM version_relations WHERE work = ?1",
+            [id.to_string()],
+            |row| Ok((row.get(0)?, relation(row)?)),
+        )?;
+        for (revision, relation) in relations {
+            versions[revision as usize - 1].work.relations.insert(relation);
+        }
+        Ok(versions)
+    }
+
+    /// Runs an action on the state and writes what it changed, and a new
+    /// version of the Work whose text it is given: the Work, the revision the
+    /// text was read at, and the text. Others wait until the request commits;
+    /// a refused request, or one dropped before it commits, writes nothing.
     pub fn request(
         &mut self,
-        text: Option<(&WorkId, &Text)>,
+        text: Option<(&WorkId, u32, &Text)>,
         action: impl FnOnce(&mut State) -> Result<(), Refused>,
     ) -> Result<Pending<'_>, Error> {
         let transaction = self.connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -67,13 +113,8 @@ impl Store {
         let mut after = before.clone();
         action(&mut after)?;
         write(&transaction, &before, &after)?;
-        if let Some((id, text)) = text {
-            transaction.execute(
-                "INSERT INTO texts (work, title, created, body) VALUES (?1, ?2, ?3, ?4)
-                 ON CONFLICT (work) DO UPDATE SET title = excluded.title, created = excluded.created,
-                     body = excluded.body",
-                params![id.to_string(), text.title, text.created.to_string(), text.body],
-            )?;
+        if let Some((id, read_at, text)) = text {
+            add_version(&transaction, id, read_at, &after.works[id], text)?;
         }
         Ok(Pending { transaction, before, after })
     }
@@ -118,11 +159,25 @@ fn schema() -> String {
             status  TEXT NOT NULL CHECK (status IN ({statuses}))
         ) STRICT;
 
-        CREATE TABLE IF NOT EXISTS texts (
-            work    TEXT PRIMARY KEY REFERENCES works,
-            title   TEXT NOT NULL,
-            created TEXT NOT NULL,
-            body    TEXT NOT NULL
+        CREATE TABLE IF NOT EXISTS versions (
+            work     TEXT NOT NULL REFERENCES works,
+            revision INTEGER NOT NULL CHECK (revision > 0),
+            at       TEXT NOT NULL,
+            status   TEXT NOT NULL CHECK (status IN ({statuses})),
+            project  TEXT REFERENCES projects,
+            title    TEXT NOT NULL,
+            created  TEXT NOT NULL,
+            body     TEXT NOT NULL,
+            PRIMARY KEY (work, revision)
+        ) STRICT;
+
+        CREATE TABLE IF NOT EXISTS version_relations (
+            work     TEXT NOT NULL,
+            revision INTEGER NOT NULL,
+            kind     TEXT NOT NULL CHECK (kind IN ({kinds})),
+            target   TEXT NOT NULL,
+            PRIMARY KEY (work, revision, kind, target),
+            FOREIGN KEY (work, revision) REFERENCES versions
         ) STRICT;
 
         CREATE TABLE IF NOT EXISTS relations (
@@ -188,8 +243,17 @@ fn rows<C: FromIterator<T>, T>(
     query: &str,
     each: impl Fn(&Row) -> Result<T, Error>,
 ) -> Result<C, Error> {
+    rows_with(connection, query, [], each)
+}
+
+fn rows_with<C: FromIterator<T>, T>(
+    connection: &Connection,
+    query: &str,
+    values: impl rusqlite::Params,
+    each: impl Fn(&Row) -> Result<T, Error>,
+) -> Result<C, Error> {
     let mut statement = connection.prepare(query)?;
-    let mut found = statement.query([])?;
+    let mut found = statement.query(values)?;
     let mut items = Vec::new();
     while let Some(row) = found.next()? {
         items.push(each(row)?);
@@ -273,6 +337,40 @@ fn write(transaction: &Transaction, before: &State, after: &State) -> Result<(),
     }
     for (work, sandbox) in changed(&before.running, &after.running) {
         execute("INSERT INTO running (work, sandbox) VALUES (?1, ?2)", &[&work.to_string(), &sandbox.to_string()])?;
+    }
+    Ok(())
+}
+
+/// Adds the next version of the Work: its facts as the action left them and
+/// the text the request carries. Refused if the Work changed after the text
+/// was read, so no change is lost unseen.
+fn add_version(transaction: &Transaction, id: &WorkId, read_at: u32, work: &Work, text: &Text) -> Result<(), Error> {
+    let latest: Option<u32> =
+        transaction.query_row("SELECT MAX(revision) FROM versions WHERE work = ?1", [id.to_string()], |row| row.get(0))?;
+    let latest = latest.unwrap_or(0);
+    if latest != read_at {
+        return Err(Refused(format!("{id} changed since revision {read_at}, it is at {latest}; show it again")).into());
+    }
+    let revision = latest + 1;
+    transaction.execute(
+        "INSERT INTO versions (work, revision, at, status, project, title, created, body)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+        params![
+            id.to_string(),
+            revision,
+            Timestamp::now().to_string(),
+            work.status.to_string(),
+            work.project.as_ref().map(ToString::to_string),
+            text.title,
+            text.created.to_string(),
+            text.body,
+        ],
+    )?;
+    for relation in &work.relations {
+        transaction.execute(
+            "INSERT INTO version_relations (work, revision, kind, target) VALUES (?1, ?2, ?3, ?4)",
+            params![id.to_string(), revision, relation.kind().to_string(), relation.target().to_string()],
+        )?;
     }
     Ok(())
 }

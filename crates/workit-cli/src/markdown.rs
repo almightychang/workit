@@ -1,6 +1,7 @@
 //! A ticket as text: YAML frontmatter, a `# title` line, then the body. It
 //! is what `show` prints and `apply` reads. People name a ticket's project
-//! by its current name.
+//! by its current name, and leave its revision as it was read, so `apply`
+//! can tell whether the Work changed since.
 
 use std::collections::BTreeSet;
 
@@ -14,6 +15,7 @@ const TITLE: &str = "# ";
 
 #[derive(Serialize, Deserialize)]
 struct Frontmatter {
+    revision: u32,
     status: Status,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     project: Option<ProjectName>,
@@ -22,8 +24,9 @@ struct Frontmatter {
     relations: BTreeSet<Relation>,
 }
 
-pub fn render(work: &Work, text: &Text, state: &State) -> String {
+pub fn render(revision: u32, work: &Work, text: &Text, state: &State) -> String {
     let frontmatter = Frontmatter {
+        revision,
         status: work.status,
         project: work.project.as_ref().map(|id| state.projects[id].name.clone()),
         created: text.created,
@@ -34,7 +37,7 @@ pub fn render(work: &Work, text: &Text, state: &State) -> String {
     format!("{FENCE}{yaml}{FENCE}\n{TITLE}{}\n\n{}", text.title, text.body)
 }
 
-pub fn parse(text: &str, state: &State) -> Result<(Work, Text), String> {
+pub fn parse(text: &str, state: &State) -> Result<(u32, Work, Text), String> {
     let (yaml, rest) = text
         .strip_prefix(FENCE)
         .and_then(|after| after.split_once(&format!("\n{FENCE}")))
@@ -51,7 +54,7 @@ pub fn parse(text: &str, state: &State) -> Result<(Work, Text), String> {
         .transpose()?;
     let work = Work { status: frontmatter.status, project, relations: frontmatter.relations };
     let body = body.strip_prefix('\n').unwrap_or(body);
-    Ok((work, Text { title: title.to_owned(), created: frontmatter.created, body: body.to_owned() }))
+    Ok((frontmatter.revision, work, Text { title: title.to_owned(), created: frontmatter.created, body: body.to_owned() }))
 }
 
 #[cfg(test)]
@@ -64,21 +67,21 @@ mod tests {
         State { projects: [("f1a5h0".parse().unwrap(), flashinfer)].into(), ..State::default() }
     }
 
-    fn sample() -> (Work, Text) {
+    fn sample() -> (u32, Work, Text) {
         let work = Work { status: Status::InProgress, project: Some("f1a5h0".into()), ..Work::default() };
         let title = "fix: \"quoted\" title".into();
-        (work, Text { title, created: jiff::civil::date(2026, 12, 1), body: "# Notes\n\nfirst line\n".into() })
+        (3, work, Text { title, created: jiff::civil::date(2026, 12, 1), body: "# Notes\n\nfirst line\n".into() })
     }
 
-    fn render(ticket: &(Work, Text), state: &State) -> String {
-        super::render(&ticket.0, &ticket.1, state)
+    fn render(ticket: &(u32, Work, Text), state: &State) -> String {
+        super::render(ticket.0, &ticket.1, &ticket.2, state)
     }
 
     #[test]
     fn title_is_the_first_heading_and_frontmatter_needs_no_quotes() {
         assert_eq!(
             render(&sample(), &state()),
-            "---\nstatus: in-progress\nproject: flashinfer-ai/flashinfer\ncreated: 2026-12-01\n---\n\n\
+            "---\nrevision: 3\nstatus: in-progress\nproject: flashinfer-ai/flashinfer\ncreated: 2026-12-01\n---\n\n\
              # fix: \"quoted\" title\n\n# Notes\n\nfirst line\n",
         );
     }
@@ -88,11 +91,11 @@ mod tests {
         let mut ticket = sample();
         let blocker: WorkId = "m0jk70".parse().unwrap();
         let origin: WorkId = "k3x9p2".parse().unwrap();
-        ticket.0.relations = BTreeSet::from([Relation::DerivesFrom(origin), Relation::BlockedBy(blocker)]);
+        ticket.1.relations = BTreeSet::from([Relation::DerivesFrom(origin), Relation::BlockedBy(blocker)]);
         let text = render(&ticket, &state());
         assert_eq!(
             text,
-            "---\nstatus: in-progress\nproject: flashinfer-ai/flashinfer\ncreated: 2026-12-01\nrelations:\n\
+            "---\nrevision: 3\nstatus: in-progress\nproject: flashinfer-ai/flashinfer\ncreated: 2026-12-01\nrelations:\n\
              - blocked-by: m0jk70\n- derives-from: k3x9p2\n---\n\n\
              # fix: \"quoted\" title\n\n# Notes\n\nfirst line\n",
         );
@@ -102,7 +105,7 @@ mod tests {
     #[test]
     fn ticket_without_a_project_omits_the_field() {
         let mut ticket = sample();
-        ticket.0.project = None;
+        ticket.1.project = None;
         let text = render(&ticket, &state());
         assert!(!text.contains("project:"));
         assert_eq!(parse(&text, &state()).unwrap(), ticket);

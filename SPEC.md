@@ -61,6 +61,11 @@ and the disk holds only the work that is active. The formal model is `spec/work.
     server sends the sandbox list and screen frames.
 - Tickets live in the server's SQLite database and change only through `apply`
   (edit-the-whole-ticket style).
+- Every `new` and `apply` adds a version of the Work, its facts and text whole, kept
+  forever. `show` prints the revision it read, and `apply` is refused if the Work has
+  changed since, so no change is lost unseen. `history` lists the versions, and
+  `show --at N` prints version N with the current revision: applying it restores N as
+  a new version, under the same rules as any change.
 - The core does no IO; the server's store owns persistence. There is no sharing across machines
   and no git backup of tickets. Protecting the database is ordinary file backup, perhaps
   a `VACUUM INTO` snapshot, decided when backup is built.
@@ -156,9 +161,10 @@ and the disk holds only the work that is active. The formal model is `spec/work.
   and the sandboxes follow the same difference: a new project is cloned, a new workspace
   gets a worktree, a new sandbox starts, before the commit; a closed sandbox ends after
   it. A refusal or a failure throws the copy away, rolls back and ends what it started.
-  - Works' texts sit in their own table beside the state. A request reads none of them;
-    `new` and `apply` write the one they carry in the same transaction, and `show` and
-    `list` read texts directly, since they decide nothing.
+  - Works' versions sit in their own tables beside the state; the latest holds a Work's
+    text. A request reads none of them; `new` and `apply` add the one they carry in the
+    same transaction, and `show`, `list` and `history` read them directly, since they
+    decide nothing.
 - `workit-protocol` holds the messages clients and the server exchange over the socket,
   and how they are framed. A client needs nothing else from workit.
 - `workit-cli` is the `workit` binary. As a client it sends the command line over the

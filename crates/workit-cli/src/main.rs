@@ -46,7 +46,14 @@ enum Command {
     /// Each line reads as "this Work <relation> <id>"
     Graph { id: WorkId },
     /// Print a Work's ticket as text
-    Show { id: WorkId },
+    Show {
+        id: WorkId,
+        /// Print the Work as revision N left it, for `apply` to restore
+        #[arg(long, value_name = "N")]
+        at: Option<u32>,
+    },
+    /// List a Work's revisions: revision, time, status and title
+    History { id: WorkId },
     /// Replace a Work's ticket with the text read from stdin. Finishing a Work (done or
     /// closed) deletes its workspace once no sandbox is open in it, so it is refused while
     /// the workspace has uncommitted changes, unless --force drops them
@@ -155,7 +162,7 @@ fn execute(command: Command, workit: &mut Workit, run: &workit_protocol::Command
             };
             let id = WorkId::new();
             let text = Text { title, created: ZonedDateTime::now().date(), body: String::new() };
-            workit.request_with_text(&id, &text, |state| work::create(state, id.clone(), Work { project, ..Work::default() }))?;
+            workit.request_with_text(&id, 0, &text, |state| work::create(state, id.clone(), Work { project, ..Work::default() }))?;
             writeln!(out, "{id}")?;
         }
         Command::List { query } => {
@@ -182,19 +189,37 @@ fn execute(command: Command, workit: &mut Workit, run: &workit_protocol::Command
                 writeln!(out, "{relation}\t{other}\t{}\t{}", state.works[other].status, titles[other].0)?;
             }
         }
-        Command::Show { id } => {
+        Command::Show { id, at: None } => {
             let state = workit.load()?;
-            write!(out, "{}", markdown::render(state.work(&id)?, &workit.text(&id)?, &state))?;
+            let (revision, text) = workit.text(&id)?;
+            write!(out, "{}", markdown::render(revision, state.work(&id)?, &text, &state))?;
+        }
+        Command::Show { id, at: Some(at) } => {
+            let state = workit.load()?;
+            let versions = workit.versions(&id)?;
+            let current = versions.last().ok_or(format!("no Work {id}"))?.revision;
+            let old = versions.iter().find(|version| version.revision == at).ok_or(format!("{id} has no revision {at}"))?;
+            write!(out, "{}", markdown::render(current, &old.work, &old.text, &state))?;
+        }
+        Command::History { id } => {
+            let versions = workit.versions(&id)?;
+            if versions.is_empty() {
+                return Err(format!("no Work {id}").into());
+            }
+            for version in versions {
+                let at = version.at.strftime("%Y-%m-%dT%H:%M:%SZ");
+                writeln!(out, "{}\t{at}\t{}\t{}", version.revision, version.work.status, version.text.title)?;
+            }
         }
         Command::Apply { id, force } => {
             let text = String::from_utf8(run.stdin.clone().ok_or("pipe the ticket into apply")?)?;
             let state = workit.load()?;
-            let (work, text) = markdown::parse(&text, &state)?;
+            let (read_at, work, text) = markdown::parse(&text, &state)?;
             if work.status.is_finished() && !state.is_finished(&id) && !force {
                 check_committed(workit, &state, &id)?;
             }
             let actor = run.sandbox.as_deref().map_or(Actor::Outside, |sandbox| Actor::Inside(sandbox.into()));
-            workit.request_with_text(&id, &text, |state| work::apply(state, &actor, id.clone(), work))?;
+            workit.request_with_text(&id, read_at, &text, |state| work::apply(state, &actor, id.clone(), work))?;
         }
         Command::Release { id, force } => {
             if !force {
