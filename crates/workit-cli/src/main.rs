@@ -15,7 +15,7 @@ use workit_protocol::Output;
 use workit_server::Workit;
 use workit_server::sandbox::Programs;
 use workit_server::store::Text;
-use workit_core::{Actor, Project, ProjectId, ProjectName, Status, Work, WorkId, project, work};
+use workit_core::{Actor, Project, ProjectId, ProjectName, SandboxId, Status, Work, WorkId, project, work};
 
 const SERVER: &str = "server";
 
@@ -45,6 +45,8 @@ enum Command {
     Show { id: WorkId },
     /// Replace a Work's ticket with the text read from stdin
     Apply { id: WorkId },
+    /// Print the Work, sandbox and session this command runs in, from inside a sandbox
+    Me,
     /// Print the full guide for humans and agents
     Tutorial,
 }
@@ -158,6 +160,14 @@ fn execute(command: Command, workit: &mut Workit, run: &workit_protocol::Command
             let (work, text) = markdown::parse(&text, &workit.load()?)?;
             let actor = run.sandbox.as_deref().map_or(Actor::Outside, |sandbox| Actor::Inside(sandbox.into()));
             workit.request_with_text(&id, &text, |state| work::apply(state, &actor, id.clone(), work))?;
+        }
+        Command::Me => {
+            let sandbox = SandboxId::from(run.sandbox.as_deref().ok_or("not in a sandbox")?);
+            let state = workit.load()?;
+            let work = state.sandboxes.get(&sandbox).ok_or(format!("sandbox {sandbox} is not open"))?;
+            let session = state.running.iter().find(|(_, runs_in)| **runs_in == sandbox).map(|(session, _)| session);
+            writeln!(out, "work\t{work}\nsandbox\t{sandbox}")?;
+            writeln!(out, "session\t{}", session.map_or("-".to_owned(), ToString::to_string))?;
         }
         Command::Tutorial => write!(out, "{TUTORIAL}")?,
     }
