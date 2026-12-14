@@ -168,7 +168,7 @@ and the disk holds only the work that is active. The formal model is `spec/work.
   - Each row starts with what its agent asks of the person, not its exact state: !
     to look at it (it asks something, finished its turn, sits idle or failed; Inbox
     says which and for how long), a spinner to leave it be while it works or starts,
-    zzz to wake it when wanted, as it is paused; nothing without an agent. Outside Works, the Work's status follows as a clock face
+    🌙 to wake it when wanted, as it is paused; nothing without an agent. Outside Works, the Work's status follows as a clock face
     filling up: ◌ backlog, ○ to-do, ◔ in-progress, ◕ in-review, ● done, ⊘ closed.
   - **Agents** lists every Work holding a workspace with what it takes: its agent
     program and uptime, its sandboxes, and their CPU, memory and disk. The top line
@@ -179,7 +179,7 @@ and the disk holds only the work that is active. The formal model is `spec/work.
     none runs. Attached, the sandbox's screen fills the TUI and every key goes to it
     but Ctrl-], which detaches.
   - d pauses the selected Work's agent, asking first while it works: it stops, ending
-    its sandbox, while the workspace and conversation stay, and the Work shows zzz.
+    its sandbox, while the workspace and conversation stay, and the Work shows 🌙.
     Enter resumes it.
   - Tab shows the selected Work over most of the screen: first two trees, History
     along derives-from and Dependencies along blocked-by, each holding every Work that
