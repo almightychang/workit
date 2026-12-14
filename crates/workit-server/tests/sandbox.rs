@@ -104,8 +104,9 @@ fn launching_starts_the_works_conversation_and_resumes_it_later() {
     let (mut workit, id) = active_work(&dir);
     let session = SessionId::new();
     workit.request(|state| workspace::launch(state, id.clone(), "x1".into(), session.clone())).unwrap();
-    let started = wait_for_screen(&workit, &"x1".into(), &format!("agent --session-id {session}"));
-    assert!(started.contains(&format!("agent --session-id {session}")), "{started}");
+    let command = format!("agent --session-id {session} --remote-control {id}");
+    let started = wait_for_screen(&workit, &"x1".into(), &command);
+    assert!(started.contains(&command), "{started}");
 
     workit.request(|state| workspace::stop(state, id.clone())).unwrap();
     workit.request(|state| workspace::launch(state, id.clone(), "x2".into(), SessionId::new())).unwrap();
