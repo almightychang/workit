@@ -83,7 +83,11 @@ and the disk holds only the work that is active. The formal model is `spec/work.
   `workit project add <name> <url>`. Its id never changes and names it everywhere; its
   name is any one line, unique, for people. workit does not check that a repository is
   added only once or that a name matches its repository; that is up to whoever adds it.
-- Layout under `$WORKIT_HOME` (its default location is still open):
+- workit's home is `$WORKIT_HOME` if set, else `$XDG_DATA_HOME/workit`
+  (`~/.local/share/workit`): data, since workspaces hold uncommitted work and clones hold
+  the Works' branches. A `workit` inside a sandbox never starts a server; with no answer
+  it is refused, so a home its sandbox cannot see never gets a second server that would
+  collect the workspace. Layout:
 
   ```
   workit.db

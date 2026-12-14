@@ -1674,6 +1674,7 @@ dependencies = [
  "jiff 1.1.1",
  "serde",
  "serde-saphyr",
+ "tempfile",
  "workit-core",
  "workit-protocol",
  "workit-server",

@@ -16,3 +16,6 @@ clap.workspace = true
 jiff = { workspace = true, features = ["tz-system"] }
 serde.workspace = true
 serde-saphyr.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

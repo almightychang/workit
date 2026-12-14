@@ -24,7 +24,7 @@ pub fn run(home: &Path, args: Vec<String>) -> io::Result<u8> {
         stdin: piped()?,
         sandbox: env::var("WORKIT_SANDBOX").ok(),
     };
-    let mut server = connect(home)?;
+    let mut server = connect(home, command.sandbox.is_some())?;
     send(&mut server, &command)?;
     let output: Output = receive(&mut server)?;
     io::stdout().write_all(&output.stdout)?;
@@ -45,10 +45,18 @@ fn piped() -> io::Result<Option<Vec<u8>>> {
     Ok(Some(text))
 }
 
-fn connect(home: &Path) -> io::Result<UnixStream> {
+/// Starts the server when none answers, but never from inside a sandbox:
+/// its home there need not be the server's, and a second server would
+/// collect the Work's workspace as garbage.
+fn connect(home: &Path, in_sandbox: bool) -> io::Result<UnixStream> {
     let socket = home.join(SOCKET);
-    if let Ok(server) = UnixStream::connect(&socket) {
-        return Ok(server);
+    match UnixStream::connect(&socket) {
+        Ok(server) => return Ok(server),
+        Err(error) if in_sandbox => {
+            let outside = format!("no server answers at {}; the server runs outside the sandbox", socket.display());
+            return Err(io::Error::new(error.kind(), outside));
+        }
+        Err(_) => {}
     }
     std::fs::create_dir_all(home)?;
     Command::new(env::current_exe()?)
