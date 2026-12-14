@@ -146,6 +146,10 @@ and the disk holds only the work that is active. The formal model is `spec/work.
 
 - Every agent starts with Claude Code's Remote Control on, named by its Work's id, so a
   person can also reach it from the phone or claude.ai.
+- Every agent starts with workit's guide appended to its system prompt: which Work it is
+  on and the commands to read and move it. The guide lives in the server, so it applies
+  to resumed conversations too and never touches the repository. A sandbox's PATH leads
+  with the server's own folder, so the `workit` an agent runs is the server's version.
 - Agent transcripts are not owned by workit. Resume by session id works from any
   directory, even after the workspace is deleted and recreated (checked with cc 2.1.346
   and codex 0.162.1); only directory-filtered pickers need the same path. Claude saves

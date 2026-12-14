@@ -12,6 +12,9 @@ use crate::claude::Claude;
 use workit_core::{SandboxId, State};
 use crate::terminal::Terminal;
 
+/// What an agent is told about workit on every launch, for its Work `{work}`.
+const GUIDE: &str = include_str!("agent.md");
+
 /// What sandboxes run: a person's shell, or the agent on a session.
 pub struct Programs {
     pub shell: Vec<String>,
@@ -32,7 +35,8 @@ impl Programs {
         let session = &after.sessions[work];
         let saved = self.claude.as_ref().is_none_or(|claude| claude.has_conversation(workspace, session));
         let how = if before.sessions.contains_key(work) && saved { "--resume" } else { "--session-id" };
-        let session = [how.into(), session.to_string(), "--remote-control".into(), work.to_string()];
+        let guide = GUIDE.replace("{work}", &work.to_string());
+        let session = [how.into(), session.to_string(), "--remote-control".into(), work.to_string(), "--append-system-prompt".into(), guide];
         [self.agent.as_slice(), &session].concat()
     }
 }
@@ -108,6 +112,13 @@ pub struct Started {
     terminal: Terminal,
 }
 
+/// The host's PATH, led by the folder of this server's own binary, so the
+/// `workit` a sandbox runs is the server's own version.
+fn path_with_workit() -> String {
+    let own = std::env::current_exe().ok().and_then(|exe| exe.parent().map(|folder| folder.display().to_string()));
+    own.into_iter().chain(std::env::var("PATH").ok()).collect::<Vec<_>>().join(":")
+}
+
 fn bwrap(sandbox: &SandboxId, mounts: &Mounts, program: &[String]) -> CommandBuilder {
     let Mounts { workspace, git, home } = mounts;
     let mut command = CommandBuilder::new("bwrap");
@@ -120,6 +131,7 @@ fn bwrap(sandbox: &SandboxId, mounts: &Mounts, program: &[String]) -> CommandBui
     }
     command.args(["--chdir", workspace]);
     command.args(["--setenv", "WORKIT_SANDBOX", &sandbox.to_string()]);
+    command.args(["--setenv", "PATH", &path_with_workit()]);
     command.args(["--setenv", "CARGO_TARGET_DIR", &format!("{workspace}/target")]);
     command.args(["--setenv", "TERM", "xterm-256color", "--"]);
     command.args(program);

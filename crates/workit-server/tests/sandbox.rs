@@ -153,6 +153,7 @@ fn launching_starts_the_works_conversation_and_resumes_it_later() {
     let command = format!("agent --session-id {session} --remote-control {id}");
     let started = wait_for_screen(&workit, &"x1".into(), &command);
     assert!(started.contains(&command), "{started}");
+    assert!(started.contains(&format!("Your Work is {id}.")), "the agent is told which Work it is on: {started}");
 
     workit.request(|state| workspace::stop(state, id.clone())).unwrap();
     workit.request(|state| workspace::launch(state, id.clone(), "x2".into(), SessionId::new())).unwrap();
