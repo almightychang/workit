@@ -3,12 +3,13 @@
 
 use std::time::{Duration, Instant};
 
-use workit_protocol::{Frame, Line, ProgramStatus};
+use workit_core::work::Status;
+use workit_protocol::{Frame, Line, ProgramStatus, Report};
 
 /// Two clicks on one Work this close together open it.
 const DOUBLE_CLICK: Duration = Duration::from_millis(400);
 /// The statuses the Works view shows; the rest are agents' business, through the CLI.
-pub const COLUMNS: [&str; 5] = ["backlog", "to-do", "in-progress", "in-review", "done"];
+pub const COLUMNS: [Status; 5] = [Status::Backlog, Status::ToDo, Status::InProgress, Status::InReview, Status::Done];
 /// How many Works columns open at once; the rest fold.
 pub const OPEN: usize = 3;
 
@@ -83,10 +84,10 @@ impl App {
         App { lines: Vec::new(), tab: Tab::Inbox, selected: None, attached: None, screen: None, notice: None, pausing: None, details: None, first_open: 0, last_click: None }
     }
 
-    /// Works whose agent waits for a person, longest waiting first.
+    /// Works whose agent waits for a person, unseen first, then longest waiting.
     pub fn inbox(&self) -> Vec<&Line> {
-        let mut waiting: Vec<&Line> = self.lines.iter().filter(|line| is_waiting(line)).collect();
-        waiting.sort_by_key(|line| agent_status(line).map(|(_, seconds)| u64::MAX - seconds));
+        let mut waiting: Vec<&Line> = self.lines.iter().filter(|line| matches!(attention(line), Some(Attention::Look | Attention::Later))).collect();
+        waiting.sort_by_key(|line| report(line).map(|report| (report.seen, u64::MAX - report.ago)));
         waiting
     }
 
@@ -99,7 +100,7 @@ impl App {
 
     /// The Works view's columns, Works with a running agent on top.
     pub fn columns(&self) -> Vec<Vec<&Line>> {
-        let column = |status: &str| {
+        let column = |status: Status| {
             let mut works: Vec<&Line> = self.lines.iter().filter(|line| line.status == status).collect();
             works.sort_by_key(|line| line.agent.is_none());
             works
@@ -133,7 +134,7 @@ impl App {
             Input::Close => self.details = None,
             Input::Open => return self.open(),
             Input::Pause => match self.selected_line().filter(|line| line.agent.is_some()) {
-                Some(line) if agent_status(line).is_some_and(|(status, _)| status == ProgramStatus::Working) => {
+                Some(line) if report(line).is_some_and(|report| report.status == ProgramStatus::Working) => {
                     self.pausing = Some(line.id.clone());
                 }
                 Some(line) => return vec![Effect::Stop(line.id.clone())],
@@ -227,11 +228,29 @@ impl App {
     }
 }
 
-fn is_waiting(line: &Line) -> bool {
-    agent_status(line).is_some_and(|(status, _)| status != ProgramStatus::Working)
+/// What a Work's agent asks of a person.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Attention {
+    /// It waits, and no one has looked since.
+    Look,
+    /// It waits, and someone has looked and left it for later.
+    Later,
+    /// It works, or is starting.
+    Leave,
 }
 
-pub fn agent_status(line: &Line) -> Option<(ProgramStatus, u64)> {
+/// None for a Work without an agent.
+pub fn attention(line: &Line) -> Option<Attention> {
+    line.agent.as_ref()?;
+    Some(match report(line) {
+        None => Attention::Leave,
+        Some(report) if report.status == ProgramStatus::Working => Attention::Leave,
+        Some(report) if report.seen => Attention::Later,
+        Some(_) => Attention::Look,
+    })
+}
+
+pub fn report(line: &Line) -> Option<Report> {
     line.agent.as_ref().and_then(|agent| agent.status)
 }
 
@@ -250,36 +269,46 @@ mod tests {
     use super::*;
     use workit_protocol::{Agent, Workspace};
 
-    fn line(id: &str, status: &str, agent: Option<(ProgramStatus, u64)>) -> Line {
+    fn line(id: &str, status: Status, agent: Option<(ProgramStatus, u64)>) -> Line {
         let workspace = agent.map(|_| Workspace { sandboxes: 1, cpu: None, memory: None, disk: None });
         let conversation = agent.is_some();
-        let agent = agent.map(|status| Agent { sandbox: format!("x-{id}"), program: "claude".into(), running: 0, status: Some(status) });
-        Line { id: id.into(), project: None, status: status.into(), title: id.into(), blocked: false, blocked_by: Vec::new(), derives_from: Vec::new(), workspace, conversation, agent }
+        let agent = agent.map(|status| Agent { sandbox: format!("x-{id}"), program: "claude".into(), running: 0, status: Some(Report { status: status.0, ago: status.1, seen: false }) });
+        Line { id: id.into(), project: None, status, title: id.into(), blocked: false, blocked_by: Vec::new(), derives_from: Vec::new(), workspace, conversation, agent }
     }
 
     fn app() -> App {
         let mut app = App::new();
         app.lines = vec![
-            line("work", "in-progress", Some((ProgramStatus::Working, 5))),
-            line("short", "in-review", Some((ProgramStatus::Done, 30))),
-            line("long", "in-progress", Some((ProgramStatus::Blocked, 600))),
-            line("todo", "to-do", None),
-            line("later", "backlog", None),
+            line("work", Status::InProgress, Some((ProgramStatus::Working, 5))),
+            line("short", Status::InReview, Some((ProgramStatus::Done, 30))),
+            line("long", Status::InProgress, Some((ProgramStatus::Blocked, 600))),
+            line("todo", Status::ToDo, None),
+            line("later", Status::Backlog, None),
         ];
         app
     }
 
     #[test]
-    fn the_inbox_holds_only_agents_waiting_for_a_person_longest_first() {
-        let app = app();
-        let ids: Vec<&str> = app.inbox().iter().map(|line| line.id.as_str()).collect();
-        assert_eq!(ids, ["long", "short"]);
+    fn the_inbox_holds_only_agents_waiting_for_a_person_unseen_then_longest_first() {
+        let mut app = app();
+        let ids = |app: &App| app.inbox().iter().map(|line| line.id.clone()).collect::<Vec<_>>();
+        assert_eq!(ids(&app), ["long", "short"]);
+        let long = app.lines.iter_mut().find(|line| line.id == "long").unwrap();
+        long.agent.as_mut().unwrap().status.as_mut().unwrap().seen = true;
+        assert_eq!(ids(&app), ["short", "long"]);
+        assert_eq!(app.lines.iter().map(attention).collect::<Vec<_>>(), [
+            Some(Attention::Leave),
+            Some(Attention::Look),
+            Some(Attention::Later),
+            None,
+            None
+        ]);
     }
 
     #[test]
     fn the_open_works_columns_slide_only_when_the_selection_leaves_them() {
         let mut app = app();
-        app.lines = COLUMNS.iter().map(|status| line(status, status, None)).collect();
+        app.lines = COLUMNS.map(|status| line(&status.to_string(), status, None)).into();
         app.update(Input::Tab(Tab::Works));
         let mut open = Vec::new();
         for input in [Input::Right, Input::Right, Input::Right, Input::Right, Input::Left, Input::Left, Input::Left] {
@@ -293,11 +322,11 @@ mod tests {
     fn the_works_view_moves_across_columns_past_empty_ones() {
         let mut app = app();
         app.tab = Tab::Works;
-        app.lines.retain(|line| line.status != "in-progress");
+        app.lines.retain(|line| line.status != Status::InProgress);
         app.selected = Some("todo".into());
         app.update(Input::Right);
         assert_eq!(app.selected.as_deref(), Some("short"));
-        app.lines.retain(|line| !["backlog", "to-do"].contains(&line.status.as_str()));
+        app.lines.retain(|line| ![Status::Backlog, Status::ToDo].contains(&line.status));
         app.selected = None;
         app.update(Input::Tab(Tab::Works));
         assert_eq!(app.selected.as_deref(), Some("short"), "an empty first column does not leave nothing selected");

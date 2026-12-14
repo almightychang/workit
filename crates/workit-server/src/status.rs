@@ -3,6 +3,8 @@
 //! program asks first whether the terminal listens with `ESC ] 7501 ; ? ST`;
 //! Claude Code reports only once answered, Codex reports regardless.
 
+use std::time::Instant;
+
 const START: &[u8] = b"\x1b]7501;";
 const QUERY: &[u8] = b"?";
 const ANSWER: &[u8] = b"\x1b]7501;?:states=idle,working,done,blocked,error:kinds=permission,question,auth";
@@ -10,6 +12,29 @@ const ANSWER: &[u8] = b"\x1b]7501;?:states=idle,working,done,blocked,error:kinds
 const MAX_SEQUENCE: usize = 4096;
 
 pub use workit_protocol::ProgramStatus as Status;
+
+/// What the program last reported, since when, and whether a person has
+/// seen its screen since then.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Report {
+    pub status: Status,
+    pub since: Instant,
+    pub seen: bool,
+}
+
+impl Report {
+    /// The report after the program says `status`: a change starts unseen.
+    pub fn heard(last: Option<Report>, status: Option<Status>, now: Instant) -> Option<Report> {
+        match (last, status) {
+            (Some(last), Some(status)) if last.status == status => Some(last),
+            (_, status) => status.map(|status| Report { status, since: now, seen: false }),
+        }
+    }
+
+    pub fn viewed(self) -> Report {
+        Report { seen: true, ..self }
+    }
+}
 
 /// Finds the protocol's sequences in a program's output, which may split
 /// one across reads.

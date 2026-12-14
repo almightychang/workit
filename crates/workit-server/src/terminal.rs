@@ -9,7 +9,7 @@ use std::io::{Read, Write};
 use std::rc::Rc;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use libghostty_vt::render::{CellIterator, RenderState, RowIterator};
 use libghostty_vt::screen::CellWide;
@@ -18,7 +18,7 @@ use libghostty_vt::terminal::{Options, Terminal as Screen};
 use portable_pty::{ChildKiller, CommandBuilder, MasterPty, PtySize, native_pty_system};
 
 use crate::Error;
-use crate::status::{Heard, Reader, Status};
+use crate::status::{Heard, Reader, Report};
 
 const COLS: u16 = 80;
 const ROWS: u16 = 24;
@@ -39,7 +39,7 @@ enum Message {
     Input(Vec<u8>),
     Resize { cols: u16, rows: u16 },
     Frame(Sender<Result<Frame, Error>>),
-    Status(Sender<Option<(Status, Duration)>>),
+    Status(Sender<Option<Report>>),
 }
 
 impl Terminal {
@@ -88,9 +88,8 @@ impl Terminal {
         frame.recv().map_err(|_| stopped())?
     }
 
-    /// The status the program last reported about itself, if any, and how
-    /// long ago it changed to it.
-    pub fn status(&self) -> Result<Option<(Status, Duration)>, Error> {
+    /// The status the program last reported about itself, if any.
+    pub fn status(&self) -> Result<Option<Report>, Error> {
         let (reply, status) = mpsc::channel();
         self.inbox.send(Message::Status(reply)).map_err(|_| stopped())?;
         status.recv().map_err(|_| stopped())
@@ -131,7 +130,7 @@ fn own(
             return;
         }
     };
-    let (mut reader, mut status) = (Reader::default(), None::<(Status, Instant)>);
+    let (mut reader, mut status) = (Reader::default(), None::<Report>);
     let mut current = (COLS, ROWS);
     for message in messages {
         match message {
@@ -141,10 +140,7 @@ fn own(
                         Heard::Query(answer) => {
                             let _ = writer.borrow_mut().write_all(&answer);
                         }
-                        Heard::Report(reported) if reported != status.map(|(was, _)| was) => {
-                            status = reported.map(|now| (now, Instant::now()));
-                        }
-                        Heard::Report(_) => {}
+                        Heard::Report(reported) => status = Report::heard(status, reported, Instant::now()),
                     }
                 }
                 screen.vt_write(&bytes);
@@ -160,10 +156,11 @@ fn own(
             }
             Message::Resize { .. } => {}
             Message::Frame(reply) => {
+                status = status.map(Report::viewed);
                 let _ = reply.send(painter.frame(&screen));
             }
             Message::Status(reply) => {
-                let _ = reply.send(status.map(|(now, since)| (now, since.elapsed())));
+                let _ = reply.send(status);
             }
         }
     }

@@ -211,14 +211,18 @@ impl Workit {
                     sandbox: sandbox.to_string(),
                     program: program.clone().unwrap_or_default(),
                     running: terminal.started.elapsed().as_secs(),
-                    status: terminal.status()?.map(|(now, since)| (now, since.as_secs())),
+                    status: terminal.status()?.map(|report| workit_protocol::Report {
+                        status: report.status,
+                        ago: report.since.elapsed().as_secs(),
+                        seen: report.seen,
+                    }),
                 }),
                 None => None,
             };
             lines.push(Line {
                 id: id.to_string(),
                 project: work.project.as_ref().map(|project| state.projects[project].name.to_string()),
-                status: work.status.to_string(),
+                status: work.status,
                 title: titles.get(id).map(|(title, _)| title.clone()).unwrap_or_default(),
                 blocked: state.is_blocked(work),
                 blocked_by: targets(work, RelationKind::BlockedBy),

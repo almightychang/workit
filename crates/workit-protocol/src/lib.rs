@@ -3,6 +3,7 @@
 //! A connection carries requests one after another, each answered before
 //! the next: the CLI sends one, the TUI keeps asking.
 
+use workit_core::work::Status;
 use std::io::{self, Read, Write};
 use std::path::PathBuf;
 
@@ -70,7 +71,7 @@ pub struct Output {
 pub struct Line {
     pub id: String,
     pub project: Option<String>,
-    pub status: String,
+    pub status: Status,
     pub title: String,
     /// A Work it is blocked by is not finished.
     pub blocked: bool,
@@ -105,8 +106,17 @@ pub struct Agent {
     pub program: String,
     /// Seconds since it started.
     pub running: u64,
-    /// What it last reported, and how many seconds ago; none until it does.
-    pub status: Option<(ProgramStatus, u64)>,
+    /// What it last reported; none until it does.
+    pub status: Option<Report>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct Report {
+    pub status: ProgramStatus,
+    /// Seconds since it changed to this status.
+    pub ago: u64,
+    /// Whether a person has seen the agent's screen since.
+    pub seen: bool,
 }
 
 /// What a program reports about itself through OSC 7501.

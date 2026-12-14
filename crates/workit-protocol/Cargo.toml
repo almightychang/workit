@@ -7,3 +7,4 @@ publish = false
 [dependencies]
 postcard.workspace = true
 serde.workspace = true
+workit-core.workspace = true

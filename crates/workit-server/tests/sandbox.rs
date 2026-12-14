@@ -68,7 +68,7 @@ fn a_program_reports_its_status_and_has_its_question_answered() {
     while terminal.status().unwrap().is_none() && Instant::now() < deadline {
         std::thread::sleep(Duration::from_millis(50));
     }
-    assert_eq!(terminal.status().unwrap().map(|(status, _)| status), Some(Status::Blocked));
+    assert_eq!(terminal.status().unwrap().map(|report| report.status), Some(Status::Blocked));
 
     let ask = "stty raw -echo; printf '\\033]7501;?\\007'; dd bs=1 count=11 2>/dev/null | od -An -c; stty sane\r";
     terminal.input(ask.as_bytes().to_vec());
@@ -98,8 +98,11 @@ fn the_screens_see_every_work_and_drive_its_sandboxes() {
     let wide = |frame: &workit_protocol::Frame| frame.cols == 100 && frame.cells.iter().map(|cell| cell.text.as_str()).collect::<String>().contains("hi-42");
     assert!(eventually(|| wide(&workit.screen(&agent, 100, 30).unwrap())));
     workit.input(&agent, b"printf '\\033]7501;state=blocked\\007'\r".to_vec()).unwrap();
-    let blocked = |line: Line| line.agent.and_then(|agent| agent.status).map(|(status, _)| status);
-    assert!(eventually(|| blocked(line_of(&mut workit)) == Some(Status::Blocked)));
+    let report = |line: Line| line.agent.and_then(|agent| agent.status);
+    assert!(eventually(|| report(line_of(&mut workit)).is_some_and(|report| report.status == Status::Blocked)));
+    assert!(!report(line_of(&mut workit)).unwrap().seen, "no one has looked since it asked");
+    workit.screen(&agent, 100, 30).unwrap();
+    assert!(report(line_of(&mut workit)).unwrap().seen, "showing its screen is looking at it");
 
     let line = line_of(&mut workit);
     assert_eq!(line.agent.unwrap().sandbox, agent.to_string());

@@ -162,17 +162,20 @@ and the disk holds only the work that is active. The formal model is `spec/work.
 - The TUI has three views, switched with 1, 2 or 3, each one list driven by keys
   or the mouse:
   - **Inbox** lists the Works whose agent waits for a person (any reported status
-    but working), longest waiting first.
+    but working): those no one has looked at since first, then longest waiting.
   - **Works** shows backlog, to-do, in-progress, in-review and done, each in a box,
     one line per Work, marking each running agent. Each box's title carries its
     status icon, and the box holding the selected Work is lit.
     Three boxes stay open and the others fold to their icon and count; the open
     ones slide by one only when the selection moves past them, and a click on a
     folded box selects its first Work. Closed Works are left to the CLI.
-  - Each row starts with what its agent asks of the person, not its exact state: !
-    to look at it (it asks something, finished its turn, sits idle or failed; Inbox
-    says which and for how long), a spinner to leave it be while it works or starts,
-    ☾ to wake it when wanted, as it is paused; nothing without an agent. Outside Works, the Work's status follows as a clock face
+  - Each row starts with what its agent asks of the person, not its exact state: a
+    red ! to look at it (it asks something, finished its turn, sits idle or failed;
+    Inbox says which and for how long), a grey ! once someone has looked and left it
+    for later, a spinner to leave it be while it works or starts, and nothing without
+    an agent, paused ones included. Looking means its screen was shown since it
+    last changed status; the server keeps that beside the status, in memory, as both
+    end with the sandbox. Outside Works, the Work's status follows as a clock face
     filling up and ripening from grey to green: ◌ backlog, ○ to-do, ◔ in-progress, ◕ in-review, ● done, ⊘ closed.
   - **Agents** lists every Work holding a workspace with what it takes: its agent
     program and uptime, its sandboxes, and their CPU, memory and disk. The top line
@@ -183,7 +186,7 @@ and the disk holds only the work that is active. The formal model is `spec/work.
     none runs. Attached, the sandbox's screen fills the TUI and every key goes to it
     but Ctrl-], which detaches.
   - d pauses the selected Work's agent, asking first while it works: it stops, ending
-    its sandbox, while the workspace and conversation stay, and the Work shows ☾.
+    its sandbox, while the workspace and conversation stay.
     Enter resumes it.
   - Tab shows the selected Work over most of the screen: first two trees, History
     along derives-from and Dependencies along blocked-by, each holding every Work that
