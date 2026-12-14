@@ -26,10 +26,20 @@ const FOLDED: u16 = 5;
 /// Where the headings and the Works' rows go, and how each row reads.
 struct Layout<'a> {
     headings: Vec<(Rect, Text<'static>)>,
-    boxes: Vec<(Rect, Text<'static>, Color)>,
+    boxes: Vec<Boxed>,
     /// Folded Works columns, each opening at its first Work when clicked.
     folds: Vec<(Rect, &'a Line)>,
     rows: Vec<(Rect, &'a Line)>,
+}
+
+/// A Works column's box, with how many of its Works are scrolled out of
+/// sight above and below.
+struct Boxed {
+    area: Rect,
+    title: Text<'static>,
+    border: Color,
+    above: usize,
+    below: usize,
 }
 
 /// Draws the app; `tick` counts tenths of a second and moves the icons.
@@ -45,8 +55,15 @@ pub fn draw(screen: &mut Screen, app: &App, tick: usize) {
     for (area, text) in &layout.headings {
         screen.render_widget(text.clone(), *area);
     }
-    for (area, title, color) in &layout.boxes {
-        screen.render_widget(Block::bordered().border_type(BorderType::Rounded).border_style(*color).title(title.clone()), *area);
+    for boxed in &layout.boxes {
+        let hidden = |arrow: &str, count: usize| Text::from(if count > 0 { format!(" {arrow} {count} ") } else { String::new() }).right_aligned();
+        let block = Block::bordered()
+            .border_type(BorderType::Rounded)
+            .border_style(boxed.border)
+            .title(boxed.title.clone())
+            .title_top(hidden("↑", boxed.above))
+            .title_bottom(hidden("↓", boxed.below));
+        screen.render_widget(block, boxed.area);
     }
     for (area, line) in &layout.rows {
         let selected = app.selected.as_ref() == Some(&line.id);
@@ -171,7 +188,7 @@ fn layout<'a>(app: &'a App, body: Rect) -> Layout<'a> {
             let areas = Split::horizontal(widths).spacing(1).split(body);
             for (at, ((column, status), area)) in app.columns().into_iter().zip(COLUMNS).zip(areas.iter()).enumerate() {
                 if !wide(at) {
-                    layout.boxes.push((*area, Text::default(), DIM));
+                    layout.boxes.push(Boxed { area: *area, title: Text::default(), border: DIM, above: 0, below: 0 });
                     let inside = area.inner(Margin::new(1, 1));
                     layout.headings.push((Rect { height: 1, ..inside }, Text::from(vec![Span::raw(" "), progress(status)])));
                     layout.headings.push((Rect { y: inside.y + 1, height: 1, ..inside }, Text::raw(format!("{:^3}", column.len()))));
@@ -180,11 +197,12 @@ fn layout<'a>(app: &'a App, body: Rect) -> Layout<'a> {
                 }
                 let (border, heading) = if active == Some(at) { (Color::Cyan, bold(Color::Cyan)) } else { (DIM, bold(Color::Blue)) };
                 let title = Text::from(vec![Span::raw(" "), progress(status), Span::styled(format!("{status} ({}) ", column.len()), heading)]);
-                layout.boxes.push((*area, title, border));
                 let inside = area.inner(Margin::new(1, 1));
                 let height = usize::from(inside.height);
                 let at = column.iter().position(|line| app.selected.as_ref() == Some(&line.id)).unwrap_or(0);
                 let skip = (at + 1).saturating_sub(height);
+                let below = column.len().saturating_sub(skip + height);
+                layout.boxes.push(Boxed { area: *area, title, border, above: skip, below });
                 for (row, line) in column.into_iter().skip(skip).take(height).enumerate() {
                     layout.rows.push((Rect { y: inside.y + row as u16, height: 1, ..inside }, line));
                 }

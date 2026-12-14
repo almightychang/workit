@@ -171,7 +171,8 @@ and the disk holds only the work that is active. The formal model is `spec/work.
     status icon, and the box holding the selected Work is lit.
     Three boxes stay open and the others fold to their icon and count; the open
     ones slide by one only when the selection moves past them, and a click on a
-    folded box selects its first Work. Closed Works are left to the CLI.
+    folded box selects its first Work; a box scrolls with the selection and shows how many
+    Works are out of sight above and below. Closed Works are left to the CLI.
   - Each row starts with what its agent asks of the person, not its exact state: a
     red ! to look at it (it asks something, finished its turn, sits idle or failed;
     Inbox says which and for how long), a grey ! once someone has looked and left it
