@@ -2,7 +2,7 @@
 //! `layout`, so drawing and clicking agree.
 
 use ratatui::Frame as Screen;
-use ratatui::layout::{Constraint, Layout as Split, Position, Rect};
+use ratatui::layout::{Constraint, Layout as Split, Margin, Position, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line as Text, Span};
 use workit_protocol::{Frame, Line, ProgramStatus, Workspace};
@@ -22,12 +22,12 @@ struct Layout<'a> {
 
 /// Draws the app; `tick` counts tenths of a second and moves the icons.
 pub fn draw(screen: &mut Screen, app: &App, tick: usize) {
-    let [body, foot] = Split::vertical([Constraint::Fill(1), Constraint::Length(1)]).areas(screen.area());
     if app.attached.is_some() {
+        let [body, foot] = Split::vertical([Constraint::Fill(1), Constraint::Length(1)]).areas(screen.area());
         draw_attached(screen, app, body, foot);
         return;
     }
-    let [head, body] = Split::vertical([Constraint::Length(1), Constraint::Fill(1)]).areas(body);
+    let [head, body, foot] = areas(screen.area());
     screen.render_widget(header(app), head);
     let layout = layout(app, body);
     for (area, text) in &layout.headings {
@@ -54,10 +54,17 @@ pub fn draw(screen: &mut Screen, app: &App, tick: usize) {
 
 /// The Work whose row is under the pointer.
 pub fn work_at(app: &App, area: Rect, column: u16, row: u16) -> Option<String> {
-    let [body, _] = Split::vertical([Constraint::Fill(1), Constraint::Length(1)]).areas(area);
-    let [_, body] = Split::vertical([Constraint::Length(1), Constraint::Fill(1)]).areas(body);
+    let [_, body, _] = areas(area);
     let at = Position { x: column, y: row };
     layout(app, body).rows.into_iter().find(|(area, _)| area.contains(at)).map(|(_, line)| line.id.clone())
+}
+
+/// The header, the list and the footer, with room around and between them.
+fn areas(screen: Rect) -> [Rect; 3] {
+    let inside = screen.inner(Margin { horizontal: 2, vertical: 1 });
+    let one = Constraint::Length(1);
+    let [head, _, body, _, foot] = Split::vertical([one, one, Constraint::Fill(1), one, one]).areas(inside);
+    [head, body, foot]
 }
 
 /// The size of an attached sandbox's screen: all but the bottom line.
@@ -76,7 +83,7 @@ fn layout<'a>(app: &'a App, body: Rect) -> Layout<'a> {
             layout.rows = rows(app.all(), Rect { y: body.y + 1, height: body.height.saturating_sub(1), ..body });
         }
         Tab::Board => {
-            let areas = Split::horizontal([Constraint::Fill(1); BOARD.len()]).spacing(1).split(body);
+            let areas = Split::horizontal([Constraint::Fill(1); BOARD.len()]).spacing(3).split(body);
             for ((column, status), area) in app.columns().into_iter().zip(BOARD).zip(areas.iter()) {
                 layout.headings.push((Rect { height: 1, ..*area }, Text::styled(format!("{status} ({})", column.len()), bold(Color::Blue))));
                 let height = usize::from(area.height.saturating_sub(1));
