@@ -10,7 +10,7 @@ use std::path::Path;
 use crate::Error;
 use jiff::civil::Date;
 use rusqlite::{Connection, OptionalExtension, Row, Transaction, TransactionBehavior, params};
-use workit_core::{Project, Refused, Relation, RelationKind, Session, SessionId, State, Status, Url, Work, WorkId};
+use workit_core::{Project, Refused, Relation, RelationKind, SessionId, State, Status, Url, Work, WorkId};
 
 /// What people write in a Work.
 #[derive(Debug, Clone, PartialEq)]
@@ -133,9 +133,8 @@ fn schema() -> String {
         ) STRICT;
 
         CREATE TABLE IF NOT EXISTS sessions (
-            id               TEXT PRIMARY KEY,
-            work             TEXT NOT NULL REFERENCES works,
-            awaiting_restore INTEGER NOT NULL DEFAULT 0 CHECK (awaiting_restore IN (0, 1)),
+            id   TEXT PRIMARY KEY,
+            work TEXT NOT NULL REFERENCES works,
             UNIQUE (id, work)
         ) STRICT;
 
@@ -178,8 +177,8 @@ fn read(connection: &Connection) -> Result<State, Error> {
             Ok((parsed(row, 0)?, Project { name: parsed(row, 1)?, url: text::<Url>(row, 2)? }))
         })?,
         works,
-        sessions: rows(connection, "SELECT id, work, awaiting_restore FROM sessions", |row| {
-            Ok((text::<SessionId>(row, 0)?, Session { work: parsed(row, 1)?, awaiting_restore: row.get(2)? }))
+        sessions: rows(connection, "SELECT id, work FROM sessions", |row| {
+            Ok((text::<SessionId>(row, 0)?, parsed(row, 1)?))
         })?,
         workspaces: rows(connection, "SELECT work FROM workspaces", |row| parsed(row, 0))?,
         sandboxes: rows(connection, "SELECT id, work FROM sandboxes", |row| Ok((text(row, 0)?, parsed(row, 1)?)))?,
@@ -266,12 +265,8 @@ fn write(transaction: &Transaction, before: &State, after: &State) -> Result<(),
             )?;
         }
     }
-    for (id, session) in changed(&before.sessions, &after.sessions) {
-        transaction.execute(
-            "INSERT INTO sessions (id, work, awaiting_restore) VALUES (?1, ?2, ?3)
-             ON CONFLICT (id) DO UPDATE SET awaiting_restore = excluded.awaiting_restore",
-            params![id.to_string(), session.work.to_string(), session.awaiting_restore],
-        )?;
+    for (id, work) in changed(&before.sessions, &after.sessions) {
+        execute("INSERT INTO sessions (id, work) VALUES (?1, ?2)", &[&id.to_string(), &work.to_string()])?;
     }
     for work in after.workspaces.difference(&before.workspaces) {
         execute("INSERT INTO workspaces (work) VALUES (?1)", &[&work.to_string()])?;

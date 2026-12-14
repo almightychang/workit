@@ -37,7 +37,7 @@ and the disk holds only the work that is active. The formal model is `spec/work.
 
 - One workit server per `$WORKIT_HOME` owns all state and handles one request at a time.
 - The server owns the sandboxes: they are its child processes, and only it opens,
-  closes and restores them. Clients ask; attaching only watches and types, and a client
+  closes and restarts them. Clients ask; attaching only watches and types, and a client
   leaving changes nothing. When the server dies its sandboxes end with it.
 - The CLI and the TUI are both clients of the server over one socket,
   `$WORKIT_HOME/workit.sock`, also bound into every sandbox. A client that finds no
@@ -55,7 +55,7 @@ and the disk holds only the work that is active. The formal model is `spec/work.
   - **Attach** stays open: the client sends keys, its size and its colors, and the
     server sends the sandbox list and screen frames.
 - Tickets live in the server's SQLite database and change only through `apply`
-  (edit-the-whole-ticket style); sandboxes see a read-only `work.md`.
+  (edit-the-whole-ticket style).
 - The core does no IO; the server's store owns persistence. There is no sharing across machines
   and no git backup of tickets. Protecting the database is ordinary file backup, perhaps
   a `VACUUM INTO` snapshot, decided when backup is built.
@@ -68,7 +68,7 @@ and the disk holds only the work that is active. The formal model is `spec/work.
 
 - A project is a git repository workit clones, from a URL or a local path:
   `workit project add <name> <url>`. Its id never changes and names it everywhere; its
-  name is any one line, unique, for people, and may change at any time.
+  name is any one line, unique, for people.
 - Layout under `$WORKIT_HOME` (its default location is still open):
 
   ```
@@ -81,17 +81,16 @@ and the disk holds only the work that is active. The formal model is `spec/work.
 - Only a Work in a project gets a workspace, and its project is fixed while it has one.
 - A workspace is made by the first shell or agent opened for a Work and ends with its
   release; nothing else makes or ends one.
-- A finished Work is released as soon as nothing holds it: no open sandbox and no
-  session waiting to be restored. An agent may also release a Work that is not finished,
-  with `workit release <work id>`, to free its disk; that is refused while something
-  holds it, and the Work keeps its status.
+- A finished Work is released as soon as no sandbox is open in it. An agent may also
+  release a Work that is not finished, with `workit release <work id>`, to free its
+  disk; that is refused while a sandbox is open in it, and the Work keeps its status.
 - There is no limit on how many Works are Active or how many sessions run at once.
 - What matters is kept in git; everything else in a workspace is dropped on release.
-  There is no dirty check: whoever finishes or releases commits first. The branch is kept, so reopening and
-  launching resumes from it.
+  There is no dirty check: whoever finishes or releases commits first. The branch is
+  kept, so reopening and launching resumes from it.
 - Deleting folders is not part of the domain. Release only removes the workspace from
-  the database; folders of Works that are not Active are garbage, collected when the
-  server starts and before it makes a new folder.
+  the database; folders of Works that are not Active are garbage, collected before every
+  command.
 - Large data outside git will have its own lifecycle; not designed yet.
 
 ## Sandboxes
@@ -107,7 +106,7 @@ and the disk holds only the work that is active. The formal model is `spec/work.
   `~/.claude.json` from inside a sandbox, but it reads what is there: a worktree follows
   its clone's trust, so a person trusts each project's clone once, outside a sandbox.
 
-## Sessions and restore
+## Sessions and restart
 
 - Agent transcripts are not owned by workit. Resume by session id works from any
   directory, even after the workspace is deleted and recreated (checked with cc 2.1.346
@@ -115,7 +114,8 @@ and the disk holds only the work that is active. The formal model is `spec/work.
   not check whether a transcript is still there: a resume that fails ends its sandbox,
   and a person launches again.
 - Terminals do not survive a server restart or a reboot. Sessions that were running come
-  back through restore, which resumes them by session id.
+  back on restart: every agent that was running runs again in a new sandbox, resuming
+  its session by id, and every shell is gone.
 
 ## Terminals
 

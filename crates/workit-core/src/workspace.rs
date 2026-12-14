@@ -2,7 +2,7 @@
 //! the Work is Active, sandboxes in it, each running a person's shell or an
 //! agent's session, and the sessions the host's death interrupted.
 
-use crate::{Refused, SandboxId, Session, SessionId, State, WorkId, refused};
+use crate::{Refused, SandboxId, SessionId, State, WorkId, refused};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Launch {
@@ -39,7 +39,7 @@ pub fn launch(state: &mut State, id: WorkId, sandbox: SandboxId, launch: Launch)
         }
         Launch::Start(session) => session,
         Launch::Resume(session) => {
-            let owner = &state.sessions.get(&session).ok_or(refused!("no session {session}"))?.work;
+            let owner = state.sessions.get(&session).ok_or(refused!("no session {session}"))?;
             if owner != &id {
                 return Err(refused!("session {session} belongs to {owner}"));
             }
@@ -56,30 +56,15 @@ pub fn stop(state: &mut State, session: SessionId) -> Result<(), Refused> {
     close(state, sandbox)
 }
 
-/// Resumes a session that was running when the host died. A session whose
-/// Work has no workspace, or is busy, stops waiting and is left for a person
-/// to launch again.
-pub fn restore(state: &mut State, session: SessionId, sandbox: SandboxId) -> Result<(), Refused> {
-    let waiting = state.sessions.get(&session).filter(|waiting| waiting.awaiting_restore);
-    let id = waiting.ok_or(refused!("session {session} is not waiting to be restored"))?.work.clone();
-    check_closed(state, &sandbox)?;
-    if state.workspaces.contains(&id) && state.is_idle(&id) {
-        run(state, session, sandbox, id);
-    } else {
-        state.sessions.insert(session, Session { work: id.clone(), awaiting_restore: false });
-        settle(state, &id);
-    }
-    Ok(())
-}
-
-/// The host died and the server came back: every sandbox is gone, the
-/// sessions that were running wait to be restored, and what can be released
-/// now is.
-pub fn host_dies(state: &mut State) -> Result<(), Refused> {
-    for session in std::mem::take(&mut state.running).keys() {
-        state.sessions.get_mut(session).expect("a running session is recorded").awaiting_restore = true;
-    }
+/// The host died and the server came back: every agent that was running
+/// runs again in a sandbox of its own, resuming its session, every shell is
+/// gone, and what can be released now is.
+pub fn restart(state: &mut State, mut new_sandbox: impl FnMut() -> SandboxId) -> Result<(), Refused> {
     state.sandboxes.clear();
+    for session in std::mem::take(&mut state.running).into_keys() {
+        let id = state.sessions[&session].clone();
+        run(state, session, new_sandbox(), id);
+    }
     for id in state.workspaces.clone() {
         settle(state, &id);
     }
@@ -108,7 +93,7 @@ pub(crate) fn settle(state: &mut State, id: &WorkId) {
 }
 
 fn run(state: &mut State, session: SessionId, sandbox: SandboxId, id: WorkId) {
-    state.sessions.insert(session.clone(), Session { work: id.clone(), awaiting_restore: false });
+    state.sessions.insert(session.clone(), id.clone());
     state.sandboxes.insert(sandbox.clone(), id);
     state.running.insert(session, sandbox);
 }

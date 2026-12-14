@@ -29,7 +29,6 @@ struct Db {
     works: BTreeMap<Id, SpecStatus>,
     project_of: BTreeMap<Id, SpecProject>,
     sessions: BTreeMap<Id, Id>,
-    to_restore: BTreeSet<Id>,
 }
 
 #[derive(Debug, PartialEq, Deserialize)]
@@ -107,10 +106,6 @@ fn launch(spec: SpecLaunch) -> Launch {
     }
 }
 
-fn names<'a, T: ToString + 'a>(ids: impl IntoIterator<Item = &'a T>) -> BTreeSet<Id> {
-    ids.into_iter().map(ToString::to_string).collect()
-}
-
 /// The server in a new database.
 struct WorkDriver {
     _dir: TempDir,
@@ -165,8 +160,7 @@ impl quint_connect::State<WorkDriver> for SpecState {
                 projects: state.projects.keys().map(spec_project_name).collect(),
                 project_of: state.works.iter().map(|(id, w)| (spec_id(id), spec_place(&w.project))).collect(),
                 works: state.works.iter().map(|(id, w)| (spec_id(id), spec_status(w.status))).collect(),
-                sessions: state.sessions.iter().map(|(s, session)| (s.to_string(), spec_id(&session.work))).collect(),
-                to_restore: names(state.sessions.iter().filter(|(_, s)| s.awaiting_restore).map(|(s, _)| s)),
+                sessions: state.sessions.iter().map(|(s, work)| (s.to_string(), spec_id(work))).collect(),
             },
             host: Host {
                 workspaces: state.workspaces.iter().map(spec_id).collect(),
@@ -244,16 +238,15 @@ impl Driver for WorkDriver {
                 let (id, sandbox, launch) = (work_id(&w), sandbox(&x), self::launch(choice));
                 self.refused(|state| workspace::launch(state, id, sandbox, launch))?
             },
-            restore(s, x) => {
-                let (pending, sandbox) = (session(&s), sandbox(&x));
-                self.request(|state| workspace::restore(state, pending, sandbox))?
+restart => {
+                let mut sandboxes = self.state()?.running.into_values();
+                self.request(|state| workspace::restart(state, || sandboxes.next().expect("one per running session")))?
             },
-            hostDies => self.request(workspace::host_dies)?,
         })
     }
 }
 
-#[quint_run(spec = "../../spec/work.qnt", step = "workitStep", max_samples = 300, max_steps = 20)]
+#[quint_run(spec = "../../spec/work.qnt", max_samples = 300, max_steps = 20)]
 fn server_keeps_works_as_the_spec_says() -> impl Driver {
     WorkDriver::default()
 }

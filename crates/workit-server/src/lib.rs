@@ -12,7 +12,7 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use disk::Disk;
-use workit_core::{Refused, SandboxId, SessionId, State, WorkId, workspace};
+use workit_core::{Refused, SandboxId, State, WorkId, workspace};
 use sandbox::{Programs, Sandboxes};
 use store::{Store, Text, changed};
 use terminal::Terminal;
@@ -59,12 +59,7 @@ impl Workit {
         let disk = Disk::new(home)?;
         let store = Store::open(disk.database().as_ref())?;
         let mut workit = Workit { store, disk, sandboxes: Sandboxes::default(), programs };
-        workit.request(workspace::host_dies)?;
-        let state = workit.load()?;
-        let waiting = state.sessions.iter().filter(|(_, session)| session.awaiting_restore);
-        for id in waiting.map(|(id, _)| id).cloned().collect::<Vec<SessionId>>() {
-            workit.request(|state| workspace::restore(state, id, SandboxId::new()))?;
-        }
+        workit.request(|state| workspace::restart(state, SandboxId::new))?;
         Ok(workit)
     }
 

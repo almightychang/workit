@@ -5,11 +5,10 @@
 //   Project    add: a repository workit clones once; a Work belongs to at
 //              most one, and only a Work in a project gets a workspace
 //   Work       createWork, apply: the server's database holds the ticket;
-//              people and agents change it only through `apply`, and a
-//              sandbox sees it as a read-only file. Open statuses move
+//              agents change it only through `apply`. Open statuses move
 //              freely; Done or Closed finish a Work; reopening is the only
 //              way back
-//   Workspace  create, delete: a worktree of the Work's project, with scratch
+//   Workspace  a worktree of the Work's project, with scratch
 //              and cache, in one folder at a path fixed for the Work; while
 //              it exists the Work is Active and stays in its project.
 //              Only what is committed survives it: releasing keeps the
@@ -29,12 +28,13 @@
 //
 // What a person asks for connects them:
 //
-//   launch     creates the workspace if needed, opens a sandbox, then starts
-//              or resumes a session in it, as the person chooses
-//   release    a finished Work whose sandboxes are all closed loses its
-//              workspace; reopening and launching brings it back and resumes
-//              where it left off
-//   restore    after a reboot, every session that was running resumes
+//   open       a shell, and launch, an agent, make the workspace if needed
+//              and open a sandbox; launch starts or resumes a session in it
+//   release    a finished Work with no sandbox open loses its workspace at
+//              once, and an agent may release an unfinished one; reopening
+//              brings it back and resumes where its branch left off
+//   restart    after a reboot every agent that was running runs again, and
+//              the shells are gone
 //
 // A request says which sandbox it comes from, if any, and the server believes
 // it: the lock guards against mistakes, not against an agent that lies.
@@ -63,7 +63,6 @@ module work {
     works: Id -> Status,
     projectOf: Id -> Project,
     sessions: SessionId -> Id,        // recorded sessions and the Work they belong to
-    toRestore: Set[SessionId],        // sessions the host was running when it died
   }
 
   // What exists on disk and in the host.
@@ -73,16 +72,8 @@ module work {
     running: SessionId -> SandboxId,  // running sessions and the sandbox they run in
   }
 
-  // What went wrong, recorded so the properties can name it.
-  type Trail = {
-    strayDisk: bool,                  // something written outside every workspace
-    intruded: Set[Id],                // Works changed from outside while their session ran
-    closedByRelease: Set[SandboxId],  // sandboxes a release closed under whoever worked in them
-  }
-
   var db: Db
   var host: Host
-  var trail: Trail
 
   // ---- reading the state ----
 
@@ -119,35 +110,19 @@ module work {
     running: restrict(h.running, h.running.keys().filter(s => not(h.running.get(s).in(xs)))),
   }
 
-  // Closes the Work's sandboxes and ends its workspace.
-  pure def releasing(h: Host, w: Id): Host =
-    val closed = closing(h, sandboxesIn(h, w))
-    { ...closed, workspaces: closed.workspaces.exclude(Set(w)) }
-
-  // An open sandbox or a session waiting to be restored keeps a Work from release.
-  pure def isHeld(d: Db, h: Host, w: Id): bool =
-    sandboxesIn(h, w) != Set() or d.toRestore.exists(s => ownerOf(d, s) == w)
+  // An open sandbox keeps a Work from release.
+  pure def isHeld(h: Host, w: Id): bool = sandboxesIn(h, w) != Set()
 
   // A finished Work that nothing holds is released at once.
   pure def settled(d: Db, h: Host, w: Id): Host =
-    if (w.in(h.workspaces) and isFinished(d.works.get(w)) and not(isHeld(d, h, w)))
-      releasing(h, w)
+    if (w.in(h.workspaces) and isFinished(d.works.get(w)) and not(isHeld(h, w)))
+      { ...h, workspaces: h.workspaces.exclude(Set(w)) }
     else h
 
   action become(d: Db, h: Host): bool = all {
     db' = d,
     host' = h,
-    trail' = trail,
   }
-
-  // Settles Work w after h, recording any sandbox the release closed.
-  action becomeSettled(d: Db, h: Host, w: Id): bool =
-    val r = settled(d, h, w)
-    all {
-      db' = d,
-      host' = r,
-      trail' = { ...trail, closedByRelease: trail.closedByRelease.union(h.sandboxes.keys().exclude(r.sandboxes.keys())) },
-    }
 
   // ---- properties ----
 
@@ -162,32 +137,19 @@ module work {
   val oneSessionPerWorkspace = host.running.keys().forall(s1 => host.running.keys().forall(s2 =>
     ownerOf(db, s1) == ownerOf(db, s2) implies s1 == s2))
 
-  // A session waiting to be restored is not running, so it resumes once.
-  val restoreIsPending = db.toRestore.forall(s => not(s.in(host.running.keys())))
+  // A finished Work keeps its workspace only while a sandbox is open in it.
+  val finishedIsReleased = active.forall(w => isFinished(db.works.get(w)) implies isHeld(host, w))
 
-  // A finished Work keeps its workspace only for unfinished business: a
-  // sandbox open or a session waiting to be restored.
-  val finishedIsReleased = active.forall(w => isFinished(db.works.get(w)) implies or {
-    sandboxesIn(host, w) != Set(),
-    db.toRestore.exists(s => ownerOf(db, s) == w),
-  })
-
-  // Releasing never closes a sandbox; only whoever works in it does.
-  val releaseWaitsForPeople = trail.closedByRelease == Set()
-
-  // The rest hold as long as only workit and sandboxed agents act.
   // Every workspace is a worktree of a project workit has cloned.
   val activeHasProject = active.forall(w => db.projectOf.get(w) != NoProject and isKnown(db.projectOf.get(w)))
   val projectsAreKnown = db.works.keys().forall(w => isKnown(db.projectOf.get(w)))
 
+  // Releasing never pulls a workspace from under an open sandbox.
   val sandboxInsideWorkspace = host.sandboxes.keys().forall(x => host.sandboxes.get(x).in(active))
-  val lockHolds = trail.intruded == Set()
-  val allDiskOwned = not(trail.strayDisk)
 
   action init = all {
-    db' = { projects: Set(), works: Map(), projectOf: Map(), sessions: Map(), toRestore: Set() },
+    db' = { projects: Set(), works: Map(), projectOf: Map(), sessions: Map() },
     host' = { workspaces: Set(), sandboxes: Map(), running: Map() },
-    trail' = { strayDisk: false, intruded: Set(), closedByRelease: Set() },
   }
 
   // ---- Project ----
@@ -221,16 +183,7 @@ module work {
     w.in(db.works.keys()),
     accepts(actor, w, s),
     val d = { ...db, works: db.works.set(w, s) }
-    val r = settled(d, host, w)
-    val intruder = not(isIdle(db, host, w)) and not(isInside(host, actor, w))
-    all {
-      db' = d,
-      host' = r,
-      trail' = { ...trail,
-        closedByRelease: trail.closedByRelease.union(host.sandboxes.keys().exclude(r.sandboxes.keys())),
-        intruded: if (intruder) trail.intruded.union(Set(w)) else trail.intruded,
-      },
-    },
+    become(d, settled(d, host, w)),
   }
 
   action applyRefused(actor: Actor, w: Id, s: Status): bool = all {
@@ -261,11 +214,11 @@ module work {
   }
 
   // An agent frees a Work's disk before it is finished; whoever asks commits first.
-  def canRelease(w: Id): bool = w.in(active) and not(isHeld(db, host, w))
+  def canRelease(w: Id): bool = w.in(active) and not(isHeld(host, w))
 
   action release(w: Id): bool = all {
     canRelease(w),
-    become(db, releasing(host, w)),
+    become(db, { ...host, workspaces: host.workspaces.exclude(Set(w)) }),
   }
 
   action releaseRefused(w: Id): bool = all {
@@ -295,7 +248,7 @@ module work {
 
   action closeSandbox(x: SandboxId): bool = all {
     x.in(host.sandboxes.keys()),
-    becomeSettled(db, closing(host, Set(x)), host.sandboxes.get(x)),
+    become(db, settled(db, closing(host, Set(x)), host.sandboxes.get(x))),
   }
 
   // ---- Session ----
@@ -303,7 +256,7 @@ module work {
   // The agent exits or a person stops it, and its sandbox closes with it.
   action stop(s: SessionId): bool = all {
     s.in(host.running.keys()),
-    becomeSettled(db, closing(host, Set(host.running.get(s))), ownerOf(db, s)),
+    become(db, settled(db, closing(host, Set(host.running.get(s))), ownerOf(db, s))),
   }
 
   // ---- what a person asks for ----
@@ -326,7 +279,7 @@ module work {
     }
     match choice {
       | Start(s) => become({ ...db, sessions: db.sessions.put(s, w) }, { ...opened, running: host.running.put(s, x) })
-      | Resume(s) => become({ ...db, toRestore: db.toRestore.exclude(Set(s)) }, { ...opened, running: host.running.put(s, x) })
+      | Resume(s) => become(db, { ...opened, running: host.running.put(s, x) })
     },
   }
 
@@ -335,43 +288,19 @@ module work {
     become(db, host),
   }
 
-  // After a reboot, each session that was running resumes in a new sandbox.
-  // One whose workspace is gone, or busy with a session a person resumed
-  // meanwhile, stays recorded for a person to deal with.
-  action restore(s: SessionId, x: SandboxId): bool = all {
-    s.in(db.toRestore),
-    not(x.in(host.sandboxes.keys())),
-    val w = ownerOf(db, s)
-    val d = { ...db, toRestore: db.toRestore.exclude(Set(s)) }
-    if (w.in(active) and isIdle(db, host, w))
-      become(d, { ...host, sandboxes: host.sandboxes.put(x, w), running: host.running.put(s, x) })
-    else
-      becomeSettled(d, host, w),
-  }
-
   // ---- what happens around the server ----
 
-  // The host dies and comes back: every sandbox has closed, and the server
-  // releases what it now can.
-  action hostDies =
-    val d = { ...db, toRestore: db.toRestore.union(host.running.keys()) }
-    val h = { ...host, sandboxes: Map(), running: Map() }
-    become(d, d.works.keys().fold(h, (acc, w) => settled(d, acc, w)))
-
-  // ---- bypass paths ----
-
-  // An agent hands work to a daemon outside its sandbox, as Codex does
-  // unless started with --no-daemon.
-  action writeThroughDaemon(s: SessionId): bool = all {
-    s.in(host.running.keys()),
-    db' = db,
-    host' = host,
-    trail' = { ...trail, strayDisk: true },
-  }
+  // The host dies and the server comes back: every agent that was running
+  // runs again, resuming its session, and every shell is gone. The spec keeps
+  // each agent's sandbox id; the server may give it a new one.
+  action restart =
+    val agents = host.running.keys().map(s => host.running.get(s))
+    val h = closing(host, host.sandboxes.keys().exclude(agents))
+    become(db, db.works.keys().fold(h, (acc, w) => settled(db, acc, w)))
 
   // ---- steps ----
 
-  action workitStep = {
+  action step = {
     nondet w = IDS.oneOf()
     nondet name = PROJECT_NAMES.oneOf()
     nondet project = Set(NoProject, In(name)).oneOf()
@@ -388,17 +317,10 @@ module work {
       release(w), releaseRefused(w),
       openSandbox(x, w), openSandboxRefused(x, w), closeSandbox(x),
       stop(s),
-      launch(w, x, choice), launchRefused(w, x, choice), restore(s, x),
-      hostDies,
+      launch(w, x, choice), launchRefused(w, x, choice),
+      restart,
     }
   }
-
-  action bypassStep = {
-    nondet s = SESSION_IDS.oneOf()
-    writeThroughDaemon(s)
-  }
-
-  action step = any { workitStep, bypassStep }
 
   // ---- scenarios ----
 
@@ -441,17 +363,15 @@ module work {
   run rebootResumesWhatWasRunningTest =
     init.then(addProject("p")).then(createWork("a", In("p"))).then(createWork("b", In("p")))
       .then(launch("a", "x1", Start("s1"))).then(launch("b", "x2", Start("s2")))
-      .then(stop("s2")).then(hostDies)
-      .expect(db.toRestore == Set("s1") and host.running == Map())
-      .then(restore("s1", "x3"))
-      .expect(host.running.keys() == Set("s1") and db.toRestore == Set())
+      .then(stop("s2")).then(openSandbox("x3", "b")).then(restart)
+      .expect(host.running.keys() == Set("s1") and host.sandboxes.keys() == Set("x1"))
 
   run rebootKeepsAFinishedWorkForItsSessionTest =
     init.then(addProject("p")).then(createWork("a", In("p"))).then(launch("a", "x1", Start("s1")))
-      .then(apply(Inside("x1"), "a", Done)).then(hostDies)
-      .expect(active == Set("a"))
-      .then(restore("s1", "x2"))
-      .expect(host.running.get("s1") == "x2")
+      .then(apply(Inside("x1"), "a", Done)).then(restart)
+      .expect(active == Set("a") and host.running.get("s1") == "x1")
+      .then(stop("s1"))
+      .expect(active == Set())
 
   run workspaceNeedsAProjectTest =
     init.then(addProject("p")).then(createWork("a", NoProject))

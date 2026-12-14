@@ -26,17 +26,11 @@ pub use workspace::Launch;
 pub struct State {
     pub projects: BTreeMap<ProjectId, Project>,
     pub works: BTreeMap<WorkId, Work>,
-    pub sessions: BTreeMap<SessionId, Session>,
+    /// Every session ever started, and the Work it belongs to.
+    pub sessions: BTreeMap<SessionId, WorkId>,
     pub workspaces: BTreeSet<WorkId>,
     pub sandboxes: BTreeMap<SandboxId, WorkId>,
     pub running: BTreeMap<SessionId, SandboxId>,
-}
-
-#[derive(Debug, Clone, PartialEq)]
-pub struct Session {
-    pub work: WorkId,
-    /// It was running when the host died.
-    pub awaiting_restore: bool,
 }
 
 impl State {
@@ -57,17 +51,16 @@ impl State {
     }
 
     pub fn is_idle(&self, id: &WorkId) -> bool {
-        self.running.keys().all(|session| &self.sessions[session].work != id)
+        self.running.keys().all(|session| &self.sessions[session] != id)
     }
 
     pub fn sandboxes_of<'a>(&'a self, id: &'a WorkId) -> impl Iterator<Item = &'a SandboxId> {
         self.sandboxes.iter().filter(move |(_, work)| *work == id).map(|(sandbox, _)| sandbox)
     }
 
-    /// Kept from release by an open sandbox or a session waiting to resume.
+    /// Kept from release by an open sandbox.
     pub fn is_held(&self, id: &WorkId) -> bool {
         self.sandboxes_of(id).next().is_some()
-            || self.sessions.values().any(|session| &session.work == id && session.awaiting_restore)
     }
 }
 
