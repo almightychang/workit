@@ -4,6 +4,7 @@
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::process::Command;
+use std::time::Duration;
 
 use tempfile::TempDir;
 use workit_server::Workit;
@@ -38,7 +39,8 @@ pub fn start(dir: &TempDir) -> Workit {
     Workit::start(dir.path().join("home"), programs).unwrap()
 }
 
-/// A server with one project and one Active Work in it.
+/// A server with one project and one Active Work in it, the shell that
+/// made its workspace already ended.
 pub fn active_work(dir: &TempDir) -> (Workit, WorkId) {
     let url = remote(dir);
     let mut workit = start(dir);
@@ -48,6 +50,8 @@ pub fn active_work(dir: &TempDir) -> (Workit, WorkId) {
     let id = WorkId::new();
     let work = Work { project: Some(project), ..Work::default() };
     workit.request(|state| work::create(state, id.clone(), work)).unwrap();
-    workit.request(|state| workspace::create(state, id.clone())).unwrap();
+    workit.request(|state| workspace::open(state, "x0".into(), id.clone())).unwrap();
+    workit.request(|state| workspace::close(state, "x0".into())).unwrap();
+    assert_eq!(workit.close_exited(Duration::from_secs(10)).unwrap(), Some("x0".into()), "the first shell ends");
     (workit, id)
 }

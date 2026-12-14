@@ -262,31 +262,23 @@ module work {
     become(db, host),
   }
 
-  // ---- Workspace ----
-
-  action createWorkspace(w: Id): bool = all {
-    canCreateWorkspace(w),
-    become(db, { ...host, workspaces: host.workspaces.union(Set(w)) }),
-  }
-
-  action createWorkspaceRefused(w: Id): bool = all {
-    w.in(db.works.keys()),
-    not(canCreateWorkspace(w)),
-    become(db, host),
-  }
-
-  action deleteWorkspace(w: Id): bool = all {
-    w.in(active),
-    become(db, releasing(host, w)),
-  }
-
   // ---- Sandbox ----
 
-  // A shell for a person.
-  action openSandbox(x: SandboxId, w: Id): bool = all {
+  // A shell for a person. Like launching, it makes the workspace if the Work has none.
+  def canOpen(w: Id, x: SandboxId): bool = and {
+    w.in(active) or canCreateWorkspace(w),
     not(x.in(host.sandboxes.keys())),
-    w.in(active),
-    become(db, { ...host, sandboxes: host.sandboxes.put(x, w) }),
+  }
+
+  action openSandbox(x: SandboxId, w: Id): bool = all {
+    canOpen(w, x),
+    become(db, { ...host, workspaces: host.workspaces.union(Set(w)), sandboxes: host.sandboxes.put(x, w) }),
+  }
+
+  action openSandboxRefused(x: SandboxId, w: Id): bool = all {
+    w.in(db.works.keys()),
+    not(canOpen(w, x)),
+    become(db, host),
   }
 
   action closeSandbox(x: SandboxId): bool = all {
@@ -381,8 +373,7 @@ module work {
       createWork(w, project), createWorkRefused(w, project),
       apply(actor, w, status), applyRefused(actor, w, status),
       moveTo(actor, w, project), moveRefused(actor, w, project),
-      createWorkspace(w), createWorkspaceRefused(w), deleteWorkspace(w),
-      openSandbox(x, w), closeSandbox(x),
+      openSandbox(x, w), openSandboxRefused(x, w), closeSandbox(x),
       stop(s),
       launch(w, x, choice), launchRefused(w, x, choice), restore(s, x),
       hostDies,
@@ -428,7 +419,7 @@ module work {
       .expect(active == Set("a") and host.running.get("s1") == "x2")
 
   run personInASandboxHoldsTheReleaseTest =
-    init.then(addProject("p")).then(createWork("a", In("p"))).then(createWorkspace("a")).then(openSandbox("x1", "a"))
+    init.then(addProject("p")).then(createWork("a", In("p"))).then(openSandbox("x1", "a"))
       .then(apply(Outside, "a", Done))
       .expect(active == Set("a") and host.sandboxes.keys() == Set("x1"))
       .then(closeSandbox("x1"))
@@ -452,12 +443,12 @@ module work {
   run workspaceNeedsAProjectTest =
     init.then(addProject("p")).then(createWork("a", NoProject))
       .expect(not(canCreateWorkspace("a")))
-      .then(moveTo(Outside, "a", In("p"))).then(createWorkspace("a"))
+      .then(moveTo(Outside, "a", In("p"))).then(openSandbox("x1", "a"))
       .expect(not(canMove(Outside, "a", NoProject)) and not(canMove(Outside, "a", In("q"))))
 
   run finishedWorkGetsNoWorkspaceUntilReopenedTest =
     init.then(addProject("p")).then(createWork("a", In("p"))).then(apply(Outside, "a", Done))
       .expect(not(canCreateWorkspace("a")))
-      .then(apply(Outside, "a", ToDo)).then(createWorkspace("a"))
+      .then(apply(Outside, "a", ToDo)).then(openSandbox("x1", "a"))
       .expect(active == Set("a"))
 }

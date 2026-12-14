@@ -212,21 +212,13 @@ impl Driver for WorkDriver {
                 let (actor, id, work) = (self::actor(actor), work_id(&w), self.work_with(&w, status)?);
                 self.refused(|state| work::apply(state, &actor, id, work))?
             },
-            createWorkspace(w) => {
-                let id = work_id(&w);
-                self.request(|state| workspace::create(state, id))?
-            },
-            createWorkspaceRefused(w) => {
-                let id = work_id(&w);
-                self.refused(|state| workspace::create(state, id))?
-            },
-            deleteWorkspace(w) => {
-                let id = work_id(&w);
-                self.request(|state| workspace::delete(state, id))?
-            },
             openSandbox(x, w) => {
                 let (sandbox, id) = (sandbox(&x), work_id(&w));
                 self.request(|state| workspace::open(state, sandbox, id))?
+            },
+            openSandboxRefused(x, w) => {
+                let (sandbox, id) = (sandbox(&x), work_id(&w));
+                self.refused(|state| workspace::open(state, sandbox, id))?
             },
             closeSandbox(x) => {
                 let sandbox = sandbox(&x);

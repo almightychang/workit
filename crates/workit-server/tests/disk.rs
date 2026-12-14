@@ -30,7 +30,7 @@ fn released_work_keeps_its_branch_and_resumes_from_it() {
     assert!(!workspace.exists());
 
     finish(&mut workit, &id, Status::InProgress);
-    workit.request(|state| workspace::create(state, id.clone())).unwrap();
+    workit.request(|state| workspace::open(state, "x1".into(), id.clone())).unwrap();
     assert_eq!(git(&workspace, &["log", "-1", "--format=%s"]), "work");
 }
 

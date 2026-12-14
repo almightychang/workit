@@ -10,24 +10,10 @@ pub enum Launch {
     Resume(SessionId),
 }
 
-pub fn create(state: &mut State, id: WorkId) -> Result<(), Refused> {
-    check_creatable(state, &id)?;
-    state.workspaces.insert(id);
-    Ok(())
-}
-
-/// Closes the Work's sandboxes, ending their sessions, and ends its
-/// workspace.
-pub fn delete(state: &mut State, id: WorkId) -> Result<(), Refused> {
-    check_active(state, &id)?;
-    release(state, &id);
-    Ok(())
-}
-
-/// Opens a shell for a person.
+/// Opens a shell for a person, making the workspace if needed.
 pub fn open(state: &mut State, sandbox: SandboxId, id: WorkId) -> Result<(), Refused> {
     check_closed(state, &sandbox)?;
-    check_active(state, &id)?;
+    create(state, &id)?;
     state.sandboxes.insert(sandbox, id);
     Ok(())
 }
@@ -39,12 +25,10 @@ pub fn close(state: &mut State, sandbox: SandboxId) -> Result<(), Refused> {
     Ok(())
 }
 
-/// Creates the workspace if needed, opens a sandbox and starts or resumes
-/// a session in it.
+/// Opens a sandbox and starts or resumes a session in it, making the
+/// workspace if needed.
 pub fn launch(state: &mut State, id: WorkId, sandbox: SandboxId, launch: Launch) -> Result<(), Refused> {
-    if !state.workspaces.contains(&id) {
-        check_creatable(state, &id)?;
-    }
+    create(state, &id)?;
     if !state.is_idle(&id) {
         return Err(refused!("a session is already running in {id}"));
     }
@@ -62,7 +46,6 @@ pub fn launch(state: &mut State, id: WorkId, sandbox: SandboxId, launch: Launch)
             session
         }
     };
-    state.workspaces.insert(id.clone());
     run(state, session, sandbox, id);
     Ok(())
 }
@@ -130,19 +113,18 @@ fn close_in(state: &mut State, sandbox: &SandboxId) {
     state.sandboxes.remove(sandbox);
 }
 
-fn check_creatable(state: &State, id: &WorkId) -> Result<(), Refused> {
+/// Makes the Work's workspace unless it has one: a finished Work, or one
+/// without a project, gets none.
+fn create(state: &mut State, id: &WorkId) -> Result<(), Refused> {
+    if state.workspaces.contains(id) {
+        return Ok(());
+    }
     state.project_of(id)?;
     if state.is_finished(id) {
         return Err(refused!("{id} is finished; reopen it first"));
     }
-    if state.workspaces.contains(id) {
-        return Err(refused!("{id} already has a workspace"));
-    }
+    state.workspaces.insert(id.clone());
     Ok(())
-}
-
-fn check_active(state: &State, id: &WorkId) -> Result<(), Refused> {
-    if state.workspaces.contains(id) { Ok(()) } else { Err(refused!("{id} has no workspace")) }
 }
 
 fn check_closed(state: &State, sandbox: &SandboxId) -> Result<(), Refused> {
