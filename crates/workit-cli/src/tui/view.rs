@@ -13,7 +13,6 @@ const WAITING: Color = Color::Yellow;
 const WORKING: Color = Color::Green;
 const BLOCKED: Color = Color::Red;
 const DIM: Color = Color::DarkGray;
-const SELECTED: Color = Color::Rgb(31, 41, 55);
 
 /// Where the headings and the Works' rows go.
 struct Layout<'a> {
@@ -39,8 +38,10 @@ pub fn draw(screen: &mut Screen, app: &App) {
             Tab::Attention => attention_row(line, area.width),
             Tab::Board => board_row(line),
         };
-        let style = if selected { Style::new().bg(SELECTED) } else { Style::new() };
-        screen.render_widget(text.style(style), *area);
+        screen.render_widget(text, *area);
+        if selected {
+            screen.buffer_mut().set_style(*area, Style::new().fg(Color::Black).bg(Color::Cyan).add_modifier(Modifier::BOLD));
+        }
     }
     if app.tab == Tab::Attention && layout.rows.is_empty() {
         screen.render_widget(Text::styled("No agent is running. Press 2 for the board and Enter to delegate a Work.", DIM), body);
@@ -117,11 +118,10 @@ fn attention_row(line: &Line, width: u16) -> Text<'static> {
         Some((status, seconds)) => (format!("{} {}", word(status), ago(seconds)), WAITING),
         None => ("starting".to_owned(), DIM),
     };
-    let project = line.project.clone().unwrap_or_else(|| "-".into());
     let title_width = usize::from(width).saturating_sub(8 + 16 + 13 + 16);
     Text::from(vec![
         Span::styled(format!("{:<8}", line.id), DIM),
-        Span::styled(format!("{:<16}", clip(&project, 15)), DIM),
+        Span::styled(format!("{:<16}", clip(project(line), 15)), Color::Magenta),
         Span::raw(format!("{:<13}", line.status)),
         Span::raw(format!("{:<title_width$}", clip(&line.title, title_width.saturating_sub(1)))),
         Span::styled(format!("{state:>15} "), color),
@@ -135,14 +135,19 @@ fn board_row(line: &Line) -> Text<'static> {
         Some((ProgramStatus::Working, _)) | None => ("● ", WORKING),
         Some(_) => ("● ", WAITING),
     };
-    Text::from(vec![Span::styled(mark, color), Span::styled(format!("{} ", line.id), DIM), Span::raw(line.title.clone())])
+    Text::from(vec![
+        Span::styled(mark, color),
+        Span::styled(format!("{} ", line.id), DIM),
+        Span::styled(format!("{} ", project(line)), Color::Magenta),
+        Span::raw(line.title.clone()),
+    ])
 }
 
 fn footer(app: &App) -> Text<'static> {
     if let Some(notice) = &app.notice {
         return Text::styled(notice.clone(), BLOCKED);
     }
-    let selected = app.selected_line().map(|line| format!("{}  {}   ", line.id, line.title)).unwrap_or_default();
+    let selected = app.selected_line().map(|line| format!("{} {}  {}   ", line.id, project(line), line.title)).unwrap_or_default();
     let open = if app.selected_line().is_some_and(|line| line.agent.is_some()) { "attach" } else { "delegate" };
     Text::from(vec![
         Span::raw(selected),
@@ -192,6 +197,10 @@ fn paint(screen: &mut Screen, frame: &Frame, area: Rect) {
     if let Some((x, y)) = frame.cursor.filter(|(x, y)| *x < area.width && *y < area.height) {
         screen.set_cursor_position(Position { x: area.x + x, y: area.y + y });
     }
+}
+
+fn project(line: &Line) -> &str {
+    line.project.as_deref().unwrap_or("-")
 }
 
 fn word(status: ProgramStatus) -> &'static str {
