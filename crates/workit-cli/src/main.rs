@@ -17,7 +17,6 @@ use workit_core::{Actor, Project, ProjectId, ProjectName, Status, Ticket, WorkId
 const BIN: &str = env!("CARGO_BIN_NAME");
 const TUTORIAL: &str = include_str!("tutorial.md");
 const HOME: &str = "WORKIT_HOME";
-const ACTIVE_LIMIT: usize = 4;
 
 #[derive(Parser)]
 #[command(name = BIN, after_help = rules())]
@@ -75,7 +74,7 @@ fn open() -> Result<Workit, Box<dyn Error>> {
     let home = env::var_os(HOME).map(PathBuf::from).ok_or(format!("set {HOME} to workit's folder"))?;
     let shell = env::var("SHELL").unwrap_or_else(|_| "/bin/sh".into());
     let programs = Programs { shell: vec![shell], agent: vec!["claude".into(), "--dangerously-skip-permissions".into()] };
-    let workit = Workit::start(home, ACTIVE_LIMIT, programs)?;
+    let workit = Workit::start(home, programs)?;
     for (folder, error) in workit.collect_garbage()? {
         eprintln!("{BIN}: could not remove {folder}: {error}");
     }

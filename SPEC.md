@@ -58,6 +58,7 @@ and the disk holds only the work that is active. The formal model is `spec/work.
   ```
 
 - Only a Work in a project gets a workspace, and its project is fixed while it has one.
+- There is no limit on how many Works are Active or how many sessions run at once.
 - What matters is kept in git; everything else in a workspace is dropped on release.
   Release needs the Work finished, no open sandbox and no pending restore. There is no
   dirty check: whoever finishes commits first. The branch is kept, so reopening and

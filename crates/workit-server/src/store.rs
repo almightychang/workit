@@ -23,8 +23,8 @@ impl Store {
         Ok(Store { connection })
     }
 
-    pub fn load(&self, limit: usize) -> Result<State, Error> {
-        read(&self.connection, limit)
+    pub fn load(&self) -> Result<State, Error> {
+        read(&self.connection)
     }
 
     /// Runs an action on the state and writes what it changed. Others wait
@@ -32,11 +32,10 @@ impl Store {
     /// commits, writes nothing.
     pub fn request(
         &mut self,
-        limit: usize,
         action: impl FnOnce(&mut State) -> Result<(), Refused>,
     ) -> Result<Pending<'_>, Error> {
         let transaction = self.connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let before = read(&transaction, limit)?;
+        let before = read(&transaction)?;
         let mut after = before.clone();
         action(&mut after)?;
         write(&transaction, &before, &after)?;
@@ -123,7 +122,7 @@ fn schema() -> String {
 
 // ---- reading ----
 
-fn read(connection: &Connection, limit: usize) -> Result<State, Error> {
+fn read(connection: &Connection) -> Result<State, Error> {
     let mut tickets: BTreeMap<WorkId, Ticket> =
         rows(connection, "SELECT id, project, title, status, created, body FROM works", |row| {
             Ok((parsed(row, 0)?, ticket(row)?))
@@ -134,7 +133,6 @@ fn read(connection: &Connection, limit: usize) -> Result<State, Error> {
         tickets.get_mut(&work).ok_or_else(|| Error::Unreadable(work.to_string()))?.relations.insert(relation);
     }
     Ok(State {
-        limit,
         projects: rows(connection, "SELECT id, name, url FROM projects", |row| {
             Ok((parsed(row, 0)?, Project { name: parsed(row, 1)?, url: text::<Url>(row, 2)? }))
         })?,

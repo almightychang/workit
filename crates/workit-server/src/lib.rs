@@ -39,7 +39,6 @@ pub enum Error {
 }
 
 pub struct Workit {
-    limit: usize,
     store: Store,
     disk: Disk,
     sandboxes: Sandboxes,
@@ -50,11 +49,11 @@ impl Workit {
     /// Starts the server. Sandboxes end with the server that ran them, so
     /// whatever the last one left open is recorded as gone, and the
     /// sessions that were running resume.
-    pub fn start(home: PathBuf, limit: usize, programs: Programs) -> Result<Workit, Error> {
+    pub fn start(home: PathBuf, programs: Programs) -> Result<Workit, Error> {
         std::fs::create_dir_all(&home)?;
         let disk = Disk::new(home)?;
         let store = Store::open(disk.database().as_ref())?;
-        let mut workit = Workit { limit, store, disk, sandboxes: Sandboxes::default(), programs };
+        let mut workit = Workit { store, disk, sandboxes: Sandboxes::default(), programs };
         workit.request(session::host_dies)?;
         let state = workit.load()?;
         let waiting = state.sessions.iter().filter(|(_, session)| session.awaiting_restore);
@@ -65,7 +64,7 @@ impl Workit {
     }
 
     pub fn load(&self) -> Result<State, Error> {
-        self.store.load(self.limit)
+        self.store.load()
     }
 
     /// Removes what the disk holds for Works that are not Active, and
@@ -80,7 +79,7 @@ impl Workit {
     /// and ends the programs it started; the sandboxes it closes end once it
     /// has committed.
     pub fn request(&mut self, action: impl FnOnce(&mut State) -> Result<(), Refused>) -> Result<(), Error> {
-        let pending = self.store.request(self.limit, action)?;
+        let pending = self.store.request(action)?;
         let (before, after) = (&pending.before, &pending.after);
         for (&id, project) in after.projects.iter().filter(|(id, _)| !before.projects.contains_key(id)) {
             self.disk.clone_project(id, &project.url)?;

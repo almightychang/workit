@@ -53,7 +53,6 @@ module work {
   pure val SANDBOX_IDS = Set("x1", "x2", "x3")
   pure val SESSION_IDS = Set("s1", "s2", "s3")
   pure val STATUSES = Set(Backlog, ToDo, InProgress, InReview, Done, Closed)
-  pure val LIMIT = 2
 
   pure def isFinished(s: Status): bool = s == Done or s == Closed
   pure def restrict(m: a -> b, ks: Set[a]): a -> b = ks.mapBy(k => m.get(k))
@@ -110,7 +109,6 @@ module work {
     db.projectOf.get(w) != NoProject,
     not(isFinished(db.works.get(w))),
     not(w.in(active)),
-    active.size() < LIMIT,
   }
 
   // ---- changing the host ----
@@ -184,7 +182,6 @@ module work {
   val activeHasProject = active.forall(w => db.projectOf.get(w) != NoProject and isKnown(db.projectOf.get(w)))
   val projectsAreKnown = db.works.keys().forall(w => isKnown(db.projectOf.get(w)))
 
-  val withinLimit = active.size() <= LIMIT
   val sandboxInsideWorkspace = host.sandboxes.keys().forall(x => host.sandboxes.get(x).in(active))
   val lockHolds = trail.intruded == Set()
   val allDiskOwned = not(trail.strayDisk)
@@ -458,7 +455,7 @@ module work {
       .then(moveTo(Outside, "a", In("p"))).then(createWorkspace("a"))
       .expect(not(canMove(Outside, "a", NoProject)) and not(canMove(Outside, "a", In("q"))))
 
-  run finishedWorkTakesNoSlotTest =
+  run finishedWorkGetsNoWorkspaceUntilReopenedTest =
     init.then(addProject("p")).then(createWork("a", In("p"))).then(apply(Outside, "a", Done))
       .expect(not(canCreateWorkspace("a")))
       .then(apply(Outside, "a", ToDo)).then(createWorkspace("a"))

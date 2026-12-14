@@ -12,7 +12,6 @@ use crate::{Project, ProjectId, ProjectName, Refused, SandboxId, SessionId, Work
 /// folder is left for the disk to collect.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct State {
-    pub limit: usize,
     pub projects: BTreeMap<ProjectId, Project>,
     pub works: Works,
     pub sessions: BTreeMap<SessionId, Session>,

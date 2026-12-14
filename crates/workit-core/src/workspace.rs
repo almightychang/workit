@@ -25,9 +25,6 @@ pub(crate) fn check_creatable(state: &State, id: WorkId) -> Result<(), Refused> 
     if state.workspaces.contains(&id) {
         return Err(refused!("{id} already has a workspace"));
     }
-    if state.workspaces.len() >= state.limit {
-        return Err(refused!("{} Works are already active", state.limit));
-    }
     Ok(())
 }
 

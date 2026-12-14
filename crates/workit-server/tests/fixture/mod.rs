@@ -35,7 +35,7 @@ pub fn start(dir: &TempDir) -> Workit {
     std::fs::write(&agent, "#!/bin/sh\necho \"agent $*\"\nexec sh\n").unwrap();
     std::fs::set_permissions(&agent, std::fs::Permissions::from_mode(0o755)).unwrap();
     let programs = Programs { shell: vec!["sh".into()], agent: vec![agent.to_str().unwrap().into()] };
-    Workit::start(dir.path().join("home"), 2, programs).unwrap()
+    Workit::start(dir.path().join("home"), programs).unwrap()
 }
 
 /// A server with one project and one Active Work in it.

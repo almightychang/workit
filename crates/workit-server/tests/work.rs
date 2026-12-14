@@ -18,7 +18,6 @@ use quint_connect::*;
 use serde::Deserialize;
 use spec::{Id, SpecStatus, spec_id, spec_status, status, work_id};
 
-const LIMIT: usize = 2;
 
 #[derive(Debug, PartialEq, Deserialize)]
 struct SpecState {
@@ -131,16 +130,16 @@ impl Default for WorkDriver {
 
 impl WorkDriver {
     fn state(&self) -> Result<State> {
-        Ok(self.store.load(LIMIT)?)
+        Ok(self.store.load()?)
     }
 
     fn request(&mut self, decide: impl FnOnce(&mut State) -> std::result::Result<(), Refused>) -> Result {
-        self.store.request(LIMIT, decide)?.commit()?;
+        self.store.request(decide)?.commit()?;
         Ok(())
     }
 
     fn refused(&mut self, decide: impl FnOnce(&mut State) -> std::result::Result<(), Refused>) -> Result {
-        let outcome = self.store.request(LIMIT, decide).map(|_| ());
+        let outcome = self.store.request(decide).map(|_| ());
         anyhow::ensure!(
             matches!(outcome, Err(Error::Refused(_))),
             "the spec refuses this request but the server answered {outcome:?}",
