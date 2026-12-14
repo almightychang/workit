@@ -5,7 +5,7 @@ use ratatui::Frame as Screen;
 use ratatui::layout::{Constraint, Layout as Split, Margin, Position, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line as Text, Span};
-use ratatui::widgets::{Block, BorderType, Clear, Padding, Paragraph, Wrap};
+use ratatui::widgets::{Block, BorderType, Borders, Clear, Padding, Paragraph, Wrap};
 use workit_protocol::{Frame, Line, ProgramStatus, Workspace};
 
 use super::app::{App, COLUMNS, Details, Tab, agent_status};
@@ -23,6 +23,7 @@ const STATUS: usize = 2;
 /// Where the headings and the Works' rows go, and how each row reads.
 struct Layout<'a> {
     headings: Vec<(Rect, Text<'static>)>,
+    dividers: Vec<(Rect, Color)>,
     rows: Vec<(Rect, &'a Line)>,
 }
 
@@ -38,6 +39,9 @@ pub fn draw(screen: &mut Screen, app: &App, tick: usize) {
     let layout = layout(app, body);
     for (area, text) in &layout.headings {
         screen.render_widget(text.clone(), *area);
+    }
+    for (area, color) in &layout.dividers {
+        screen.render_widget(Block::new().borders(Borders::LEFT).border_style(*color), *area);
     }
     for (area, line) in &layout.rows {
         let selected = app.selected.as_ref() == Some(&line.id);
@@ -142,7 +146,7 @@ pub fn screen_size(area: Rect) -> (u16, u16) {
 }
 
 fn layout<'a>(app: &'a App, body: Rect) -> Layout<'a> {
-    let mut layout = Layout { headings: Vec::new(), rows: Vec::new() };
+    let mut layout = Layout { headings: Vec::new(), dividers: Vec::new(), rows: Vec::new() };
     match app.tab {
         Tab::Inbox => layout.rows = rows(app.inbox(), body),
         Tab::Agents => {
@@ -156,8 +160,14 @@ fn layout<'a>(app: &'a App, body: Rect) -> Layout<'a> {
         }
         Tab::Works => {
             let areas = Split::horizontal([Constraint::Fill(1); COLUMNS.len()]).spacing(3).split(body);
-            for ((column, status), area) in app.columns().into_iter().zip(COLUMNS).zip(areas.iter()) {
-                layout.headings.push((Rect { height: 1, ..*area }, Text::from(vec![progress(status), Span::styled(format!("{status} ({})", column.len()), bold(Color::Blue))])));
+            let active = app.active_column();
+            for (at, area) in areas.iter().enumerate().skip(1) {
+                let edges_active = active.is_some_and(|active| active == at || active + 1 == at);
+                layout.dividers.push((Rect { x: area.x - 2, width: 1, ..*area }, if edges_active { Color::Cyan } else { DIM }));
+            }
+            for (at, ((column, status), area)) in app.columns().into_iter().zip(COLUMNS).zip(areas.iter()).enumerate() {
+                let heading = if active == Some(at) { bold(Color::Cyan) } else { bold(Color::Blue) };
+                layout.headings.push((Rect { height: 1, ..*area }, Text::from(vec![progress(status), Span::styled(format!("{status} ({})", column.len()), heading)])));
                 let height = usize::from(area.height.saturating_sub(1));
                 let at = column.iter().position(|line| app.selected.as_ref() == Some(&line.id)).unwrap_or(0);
                 let skip = (at + 1).saturating_sub(height);

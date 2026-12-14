@@ -8,7 +8,7 @@ use workit_protocol::{Frame, Line, ProgramStatus};
 /// Two clicks on one Work this close together open it.
 const DOUBLE_CLICK: Duration = Duration::from_millis(400);
 /// The statuses the Works view shows; the rest are agents' business, through the CLI.
-pub const COLUMNS: [&str; 3] = ["to-do", "in-progress", "in-review"];
+pub const COLUMNS: [&str; 5] = ["backlog", "to-do", "in-progress", "in-review", "done"];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Tab {
@@ -100,6 +100,11 @@ impl App {
             works
         };
         COLUMNS.map(column).into()
+    }
+
+    /// The Works column holding the selected Work.
+    pub fn active_column(&self) -> Option<usize> {
+        self.column_of_selected(&self.columns())
     }
 
     pub fn selected_line(&self) -> Option<&Line> {
@@ -259,18 +264,17 @@ mod tests {
     }
 
     #[test]
-    fn the_works_view_leaves_out_backlog_and_moves_across_columns_past_empty_ones() {
+    fn the_works_view_moves_across_columns_past_empty_ones() {
         let mut app = app();
         app.tab = Tab::Works;
         app.lines.retain(|line| line.status != "in-progress");
         app.selected = Some("todo".into());
         app.update(Input::Right);
         assert_eq!(app.selected.as_deref(), Some("short"));
-        app.lines.retain(|line| line.status != "to-do");
+        app.lines.retain(|line| !["backlog", "to-do"].contains(&line.status.as_str()));
         app.selected = None;
         app.update(Input::Tab(Tab::Works));
         assert_eq!(app.selected.as_deref(), Some("short"), "an empty first column does not leave nothing selected");
-        assert!(app.columns().iter().flatten().all(|line| line.id != "later"));
     }
 
     #[test]
