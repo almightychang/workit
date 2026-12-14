@@ -17,7 +17,7 @@ const BLOCKED: Color = Color::Red;
 const DIM: Color = Color::DarkGray;
 /// The cells the agent's icon and the Work's status icon take, a space after
 /// each included.
-const AGENT: usize = 3;
+const AGENT: usize = 2;
 const STATUS: usize = 2;
 
 /// Where the headings and the Works' rows go, and how each row reads.
@@ -263,17 +263,16 @@ fn work_row(line: &Line, tick: usize) -> Text<'static> {
 }
 
 /// What the Work's agent asks of a person: to look (!), nothing while it
-/// works (a spinner), or to wake it when wanted (🌙); nothing without one.
+/// works (a spinner), or to wake it when wanted (☾); nothing without one.
 fn icon(line: &Line, tick: usize) -> Span<'static> {
     const SPINNER: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
     let (symbol, style) = match (&line.agent, agent_status(line)) {
-        (None, _) if line.workspace.is_some() && line.conversation => ("🌙", Style::new()),
+        (None, _) if line.workspace.is_some() && line.conversation => ("☾", Style::new().fg(WAITING)),
         (None, _) => ("", Style::new()),
         (Some(_), None | Some((ProgramStatus::Working, _))) => (SPINNER[tick % SPINNER.len()], Style::new().fg(WORKING)),
-        (Some(_), Some(_)) => ("!", bold(WAITING)),
+        (Some(_), Some(_)) => ("!", bold(BLOCKED)),
     };
-    let pad = AGENT.saturating_sub(Span::raw(symbol).width());
-    Span::styled(format!("{symbol}{}", " ".repeat(pad)), style)
+    Span::styled(format!("{symbol:<AGENT$}"), style)
 }
 
 fn footer(app: &App) -> Text<'static> {
