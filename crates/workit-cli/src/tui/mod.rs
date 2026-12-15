@@ -138,7 +138,7 @@ fn overview(server: &mut Server) -> io::Result<workit_protocol::Overview> {
 fn input(app: &App, event: Event, area: ratatui::layout::Rect) -> Option<Input> {
     if app.attached.is_some() {
         return match event {
-            Event::Key(key) if is_toggle(key) => Some(Input::Detach),
+            Event::Key(key) if is_leave(key) => Some(Input::Detach),
             Event::Key(key) if key.kind == KeyEventKind::Release => None,
             Event::Paste(text) => Some(Input::Type(text.into_bytes())),
             Event::Key(_) => encode(event).map(Input::Type),
@@ -172,7 +172,6 @@ fn input(app: &App, event: Event, area: ratatui::layout::Rect) -> Option<Input> 
         };
     }
     match event {
-        Event::Key(key) if is_toggle(key) => Some(Input::Desk),
         Event::Key(key) if key.kind != KeyEventKind::Release => match key.code {
             KeyCode::Char('q') => Some(Input::Quit),
             KeyCode::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => Some(Input::Quit),
@@ -187,6 +186,7 @@ fn input(app: &App, event: Event, area: ratatui::layout::Rect) -> Option<Input> 
             KeyCode::Enter => Some(Input::Open),
             KeyCode::Char('d') => Some(Input::Pause),
             KeyCode::Char('x') => Some(Input::Release),
+            KeyCode::Char(' ') if key.modifiers.is_empty() => Some(Input::Desk),
             _ => None,
         },
         Event::Mouse(mouse) if mouse.kind == MouseEventKind::Down(MouseButton::Left) => {
@@ -196,8 +196,8 @@ fn input(app: &App, event: Event, area: ratatui::layout::Rect) -> Option<Input> 
     }
 }
 
-/// Ctrl-Space, which brings up the Desk and leaves any attached screen.
-fn is_toggle(key: KeyEvent) -> bool {
+/// Ctrl-Space, which leaves an attached screen, the Desk's or an agent's.
+fn is_leave(key: KeyEvent) -> bool {
     key.kind == KeyEventKind::Press && key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char(' ')
 }
 

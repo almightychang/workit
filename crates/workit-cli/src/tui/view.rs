@@ -331,7 +331,7 @@ fn footer(app: &App) -> Text<'static> {
         Some(line) if line.workspace.is_some() => "[Enter] delegate  [x] release",
         _ => "[Enter] delegate",
     };
-    Text::from(vec![Span::raw(selected), Span::styled(format!("{keys}  [Tab] details  [^Space] Desk  [q] quit"), DIM)])
+    Text::from(vec![Span::raw(selected), Span::styled(format!("{keys}  [Tab] details  [Space] Desk  [q] quit"), DIM)])
 }
 
 fn draw_attached(screen: &mut Screen, app: &App, body: Rect, foot: Rect) {
