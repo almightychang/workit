@@ -1,0 +1,10 @@
+id: tui-does-no-io
+language: rust
+severity: error
+message: the TUI's core draws and decides; the CLI's event loop does the IO
+files:
+  - crates/workit-tui/**
+rule:
+  kind: scoped_identifier
+  any:
+    - regex: ^std::(fs|process|net|env|io)\b

@@ -2785,11 +2785,10 @@ dependencies = [
  "serde",
  "serde-saphyr",
  "tempfile",
- "terminput",
- "terminput-crossterm",
  "workit-core",
  "workit-protocol",
  "workit-server",
+ "workit-tui",
 ]
 
 [[package]]
@@ -2829,6 +2828,17 @@ dependencies = [
  "tempfile",
  "thiserror 2.0.21",
  "tokio",
+ "workit-core",
+ "workit-protocol",
+]
+
+[[package]]
+name = "workit-tui"
+version = "0.1.0"
+dependencies = [
+ "ratatui",
+ "terminput",
+ "terminput-crossterm",
  "workit-core",
  "workit-protocol",
 ]

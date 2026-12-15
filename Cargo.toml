@@ -11,6 +11,7 @@ anyhow = "1.0.100"
 workit-core = { path = "crates/workit-core" }
 workit-server = { path = "crates/workit-server" }
 workit-protocol = { path = "crates/workit-protocol" }
+workit-tui = { path = "crates/workit-tui" }
 postcard = { version = "1.2.0", default-features = false, features = ["use-std"] }
 tokio = { version = "1.54.2", features = ["rt", "net", "io-util", "sync"] }
 jiff = { version = "1.1.1", default-features = false, features = ["std", "serde"] }
@@ -27,6 +28,9 @@ libghostty-vt = "0.2.2"
 portable-pty = "0.9.0"
 uuid = { version = "1.29.3", features = ["v4"] }
 rustix = { version = "1.1.6", features = ["process"] }
+ratatui = "0.30"
+terminput = "0.5"
+terminput-crossterm = "0.4"
 
 # The build hash reads the whole executable on every command.
 [profile.dev.package.workit-protocol]

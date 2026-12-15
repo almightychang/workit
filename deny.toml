@@ -17,6 +17,7 @@ allow-wildcard-paths = true
 deny = [
     { crate = "rusqlite", wrappers = ["workit-server"], reason = "SQL lives in the server's store" },
     { crate = "serde-saphyr", wrappers = ["workit-cli"], reason = "the ticket text format belongs to the CLI" },
+    { crate = "workit-server", wrappers = ["workit-cli"], reason = "only the CLI's shell reaches the server; the TUI's core returns effects" },
 ]
 
 [sources]

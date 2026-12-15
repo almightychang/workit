@@ -12,13 +12,12 @@ path = "src/main.rs"
 workit-core.workspace = true
 workit-protocol.workspace = true
 workit-server.workspace = true
+workit-tui.workspace = true
 clap.workspace = true
 jiff = { workspace = true, features = ["tz-system"] }
 serde.workspace = true
 serde-saphyr.workspace = true
-ratatui = "0.30"
-terminput = "0.5"
-terminput-crossterm = "0.4"
+ratatui.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true

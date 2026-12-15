@@ -1,0 +1,12 @@
+[package]
+name = "workit-tui"
+version.workspace = true
+edition.workspace = true
+publish = false
+
+[dependencies]
+workit-core.workspace = true
+workit-protocol.workspace = true
+ratatui.workspace = true
+terminput.workspace = true
+terminput-crossterm.workspace = true

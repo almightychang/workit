@@ -12,8 +12,8 @@ use ratatui::widgets::{
 use workit_core::work::Status;
 use workit_protocol::{Frame, Line, ProgramStatus, Workspace};
 
-use super::app::{App, Attention, COLUMNS, Details, OPEN, Tab, attention, attention_of, report};
-use super::tree::{Earlier, lineage};
+use crate::app::{App, Attention, COLUMNS, Details, OPEN, Tab, attention, attention_of, report};
+use crate::tree::{Earlier, lineage};
 
 const WAITING: Color = Color::Yellow;
 const WORKING: Color = Color::Green;
@@ -434,9 +434,9 @@ mod tests {
     use ratatui::backend::TestBackend;
     use ratatui::buffer::Buffer;
 
-    use super::super::app::tests::{app, line};
+    use crate::app::tests::{app, line};
     use super::*;
-    use crate::tui::app::Input;
+    use crate::app::Input;
 
     const SCREEN: Rect = Rect { x: 0, y: 0, width: 120, height: 20 };
 
@@ -492,7 +492,7 @@ mod tests {
 
     #[test]
     fn a_list_longer_than_its_box_scrolls_to_the_selection() {
-        let mut app = App::new();
+        let mut app = app();
         app.lines = (10..40).map(|at| line(&format!("w{at}"), Status::InProgress, Some((ProgramStatus::Done, 100 - at)))).collect();
         app.selected = Some("w39".into());
         let buffer = drawn(&app);

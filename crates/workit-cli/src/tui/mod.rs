@@ -1,10 +1,7 @@
-//! The TUI, `workit` with no arguments: it keeps asking the server for the
-//! Works and, while attached, for the sandbox's screen, and turns keys and
-//! clicks into what `App` asks for.
-
-mod app;
-mod tree;
-mod view;
+//! The TUI's shell, `workit` with no arguments: it keeps asking the server
+//! for the Works and, while attached, for the sandbox's screen, feeds the
+//! terminal's events to `workit_tui`, and carries out the `Effect`s it
+//! returns.
 
 use std::env;
 use std::io;
@@ -12,16 +9,12 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 
 use ratatui::DefaultTerminal;
-use ratatui::crossterm::event::{
-    self, DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste, EnableMouseCapture, Event, KeyCode, KeyEvent,
-    KeyEventKind, KeyModifiers, MouseButton, MouseEventKind,
-};
+use ratatui::crossterm::event::{self, DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste, EnableMouseCapture};
 use ratatui::crossterm::execute;
-use terminput::Encoding;
 use workit_protocol::{Ask, Command, Reply};
+use workit_tui::{App, Details, Effect, Input, view};
 
 use crate::client::{Server, unexpected};
-use app::{App, Details, Effect, Input, Tab};
 
 const OVERVIEW_EVERY: Duration = Duration::from_millis(500);
 const SCREEN_EVERY: Duration = Duration::from_millis(33);
@@ -39,7 +32,7 @@ pub fn run(home: &Path) -> io::Result<u8> {
 }
 
 fn drive(terminal: &mut DefaultTerminal, server: &mut Server) -> io::Result<()> {
-    let mut app = App::new();
+    let mut app = App::default();
     let started = Instant::now();
     let mut overview_at = Instant::now() - OVERVIEW_EVERY;
     loop {
@@ -68,7 +61,7 @@ fn drive(terminal: &mut DefaultTerminal, server: &mut Server) -> io::Result<()> 
             continue;
         }
         let area = terminal.size()?.into();
-        if let Some(input) = input(&app, event::read()?, area) {
+        if let Some(input) = workit_tui::input(&app, event::read()?, area, Instant::now()) {
             for effect in app.update(input) {
                 if perform(&mut app, server, effect)? {
                     return Ok(());
@@ -131,80 +124,4 @@ fn overview(server: &mut Server) -> io::Result<workit_protocol::Overview> {
         Reply::Refused(reason) => Err(io::Error::other(reason)),
         other => Err(unexpected(other)),
     }
-}
-
-/// What a terminal event asks of the app: while attached, everything but
-/// Ctrl-Space goes to the sandbox.
-fn input(app: &App, event: Event, area: ratatui::layout::Rect) -> Option<Input> {
-    if app.attached.is_some() {
-        return match event {
-            Event::Key(key) if is_leave(key) => Some(Input::Detach),
-            Event::Key(key) if key.kind == KeyEventKind::Release => None,
-            Event::Paste(text) => Some(Input::Type(text.into_bytes())),
-            Event::Key(_) => encode(event).map(Input::Type),
-            _ => None,
-        };
-    }
-    if app.details.is_some() {
-        return match event {
-            Event::Key(key) if key.kind == KeyEventKind::Release => None,
-            Event::Key(key) => match key.code {
-                KeyCode::Up => Some(Input::Scroll(-1)),
-                KeyCode::Down => Some(Input::Scroll(1)),
-                KeyCode::PageUp => Some(Input::Scroll(-10)),
-                KeyCode::PageDown | KeyCode::Char(' ') => Some(Input::Scroll(10)),
-                KeyCode::Tab | KeyCode::Esc | KeyCode::Char('q') => Some(Input::Close),
-                _ => None,
-            },
-            Event::Mouse(mouse) => match mouse.kind {
-                MouseEventKind::ScrollUp => Some(Input::Scroll(-3)),
-                MouseEventKind::ScrollDown => Some(Input::Scroll(3)),
-                _ => None,
-            },
-            _ => None,
-        };
-    }
-    if app.pausing.is_some() {
-        return match event {
-            Event::Key(key) if key.kind == KeyEventKind::Release => None,
-            Event::Key(key) => Some(Input::Answer(key.code == KeyCode::Char('y'))),
-            _ => None,
-        };
-    }
-    match event {
-        Event::Key(key) if key.kind != KeyEventKind::Release => match key.code {
-            KeyCode::Char('q') => Some(Input::Quit),
-            KeyCode::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => Some(Input::Quit),
-            KeyCode::Char('1') => Some(Input::Tab(Tab::Inbox)),
-            KeyCode::Char('2') => Some(Input::Tab(Tab::Works)),
-            KeyCode::Char('3') => Some(Input::Tab(Tab::Agents)),
-            KeyCode::Tab => Some(Input::Details),
-            KeyCode::Up => Some(Input::Up),
-            KeyCode::Down => Some(Input::Down),
-            KeyCode::Left => Some(Input::Left),
-            KeyCode::Right => Some(Input::Right),
-            KeyCode::Enter => Some(Input::Open),
-            KeyCode::Char('d') => Some(Input::Pause),
-            KeyCode::Char('x') => Some(Input::Release),
-            KeyCode::Char(' ') if key.modifiers.is_empty() => Some(Input::Desk),
-            _ => None,
-        },
-        Event::Mouse(mouse) if mouse.kind == MouseEventKind::Down(MouseButton::Left) => {
-            view::work_at(app, area, mouse.column, mouse.row).map(|work| Input::Click { work, at: Instant::now() })
-        }
-        _ => None,
-    }
-}
-
-/// Ctrl-Space, which leaves an attached screen, the Desk's or an agent's.
-fn is_leave(key: KeyEvent) -> bool {
-    key.kind == KeyEventKind::Press && key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char(' ')
-}
-
-/// The bytes a terminal sends for the key.
-fn encode(event: Event) -> Option<Vec<u8>> {
-    let event = terminput_crossterm::to_terminput(event).ok()?;
-    let mut buffer = [0; 32];
-    let written = event.encode(&mut buffer, Encoding::Xterm).ok()?;
-    Some(buffer[..written].to_vec())
 }

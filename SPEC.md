@@ -316,8 +316,16 @@ the disk holds only the work that is active. The formal model is in `spec/work.q
     they decide nothing.
 - `workit-protocol` holds the messages clients and the server exchange over the socket,
   and how they are framed. A client needs nothing else from workit.
+- `workit-tui` is the TUI's functional core: what the screen shows and what a person's
+  input asks for.
+  - `App` takes an `Input` and returns the `Effect`s it asks for; drawing reads `App`
+    with ratatui's widgets; a terminal event becomes an `Input` with the time given.
+  - It reads no terminal and talks to no server. ast-grep keeps it off `std`'s IO, and
+    cargo-deny keeps it from depending on `workit-server`.
 - `workit-cli` is the `workit` binary.
   - As a client, it sends the command line over the socket.
+  - Its TUI module is the shell around `workit-tui`: it reads the terminal's events,
+    asks the server, and carries out the effects.
   - `workit server` runs `workit-server`'s `serve` with the CLI's command handler. So
     parsing, the ticket text and output stay in the CLI while they run in the server.
 - Rules between crates are checked by cargo-deny.

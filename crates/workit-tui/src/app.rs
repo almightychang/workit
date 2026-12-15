@@ -13,8 +13,9 @@ pub const COLUMNS: [Status; 5] = [Status::Backlog, Status::ToDo, Status::InProgr
 /// How many Works columns open at once; the rest fold.
 pub const OPEN: usize = 3;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Tab {
+    #[default]
     Inbox,
     Works,
     Agents,
@@ -67,6 +68,7 @@ pub struct Details {
     pub scroll: u16,
 }
 
+#[derive(Default)]
 pub struct App {
     pub lines: Vec<Line>,
     /// The Desk's agent, while it runs.
@@ -91,10 +93,6 @@ pub struct App {
 }
 
 impl App {
-    pub fn new() -> App {
-        App { lines: Vec::new(), desk: None, desk_asked: false, tab: Tab::Inbox, selected: None, attached: None, screen: None, notice: None, pausing: None, details: None, first_open: 0, last_click: None }
-    }
-
     /// Works whose agent waits for a person, unseen first, then longest waiting.
     pub fn inbox(&self) -> Vec<&Line> {
         let mut waiting: Vec<&Line> = self.lines.iter().filter(|line| matches!(attention(line), Some(Attention::Look | Attention::Later))).collect();
@@ -297,27 +295,26 @@ fn step(list: &[&Line], from: Option<&str>, by: isize) -> Option<String> {
 }
 
 #[cfg(test)]
-pub(super) mod tests {
+pub(crate) mod tests {
     use super::*;
     use workit_protocol::{Agent, Workspace};
 
-    pub(in super::super) fn line(id: &str, status: Status, agent: Option<(ProgramStatus, u64)>) -> Line {
+    pub(crate) fn line(id: &str, status: Status, agent: Option<(ProgramStatus, u64)>) -> Line {
         let workspace = agent.map(|_| Workspace { sandboxes: 1, cpu: None, memory: None, disk: None });
         let conversation = agent.is_some();
         let agent = agent.map(|status| Agent { sandbox: format!("x-{id}"), program: "claude".into(), running: 0, status: Some(Report { status: status.0, ago: status.1, seen: false }) });
         Line { id: id.into(), project: None, status, title: id.into(), blocked: false, blocked_by: Vec::new(), derives_from: Vec::new(), workspace, conversation, agent }
     }
 
-    pub(in super::super) fn app() -> App {
-        let mut app = App::new();
-        app.lines = vec![
+    pub(crate) fn app() -> App {
+        let lines = vec![
             line("work", Status::InProgress, Some((ProgramStatus::Working, 5))),
             line("short", Status::InReview, Some((ProgramStatus::Done, 30))),
             line("long", Status::InProgress, Some((ProgramStatus::Blocked, 600))),
             line("todo", Status::ToDo, None),
             line("later", Status::Backlog, None),
         ];
-        app
+        App { lines, ..App::default() }
     }
 
     #[test]
