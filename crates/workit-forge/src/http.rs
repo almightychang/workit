@@ -27,6 +27,11 @@ pub struct Auth {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Etag(String);
 
+/// A resource as last read, and its ETag.
+pub trait Read: Sized {
+    fn etag(&self) -> Option<&Etag>;
+}
+
 pub struct Http {
     agent: Agent,
 }
@@ -44,15 +49,11 @@ impl Http {
         Http { agent: config.into() }
     }
 
-    /// The resource, or none while it is still what `etag` names.
-    pub fn get<T: DeserializeOwned>(
-        &self,
-        url: &str,
-        auth: Option<&Auth>,
-        etag: Option<&Etag>,
-    ) -> Result<Option<(T, Option<Etag>)>, Error> {
+    /// The resource and its ETag, or none while it is still what `last`
+    /// was read as.
+    pub fn get<T: DeserializeOwned>(&self, url: &str, auth: Option<&Auth>, last: Option<&impl Read>) -> Result<Option<(T, Option<Etag>)>, Error> {
         let mut request = self.request(url, auth);
-        if let Some(Etag(etag)) = etag {
+        if let Some(Etag(etag)) = last.and_then(Read::etag) {
             request = request.header("If-None-Match", etag);
         }
         let mut response = answered(url, request.call()?)?;

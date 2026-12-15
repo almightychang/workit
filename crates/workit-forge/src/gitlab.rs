@@ -1,32 +1,29 @@
 //! GitLab's REST API, https://docs.gitlab.com/api/rest/. A merge request is
 //! a pull request here. GitLab answers an ETag with 304 as GitHub does, but
-//! counts the 304 against its rate limit.
+//! counts the 304 against its rate limit. A merge request carries its
+//! latest pipeline, so its ETag covers its CI too.
 
 use jiff::Timestamp;
 use serde::Deserialize;
-use workit_core::watch::{Snapshot, State};
+use workit_core::watch::{Checks, Snapshot, State};
 
-use crate::Error;
+use crate::{Error, Memo, unchanged};
 use crate::address::{Kind, Repository, Thread};
-use crate::http::{Auth, Etag, Http};
+use crate::http::{Auth, Http};
 
-pub fn get(http: &Http, thread: &Thread, auth: Option<&Auth>, etag: Option<&Etag>) -> Result<Option<(Snapshot, Option<Etag>)>, Error> {
+pub fn get(http: &Http, thread: &Thread, auth: Option<&Auth>, last: Option<&Memo>) -> Result<Memo, Error> {
     let url = format!("{}/{}/{}", project(&thread.repository), collection(thread.kind), thread.number);
-    let found = http.get::<Found>(&url, auth, etag)?;
-    Ok(found.map(|(found, etag)| (found.into(), etag)))
+    match http.get::<Found>(&url, auth, last)? {
+        Some((found, etag)) => Ok(Memo { snapshot: found.into(), etag, ci: None }),
+        None => unchanged(last, &url),
+    }
 }
 
 /// The merge requests made from the branch.
 pub fn pull_requests(http: &Http, repository: &Repository, branch: &str, auth: Option<&Auth>) -> Result<Vec<Thread>, Error> {
-    list(http, repository, Kind::PullRequest, &[("source_branch", branch), ("state", "all")], auth)
-}
-
-pub fn changed_since(http: &Http, repository: &Repository, since: Timestamp, auth: Option<&Auth>) -> Result<Vec<Thread>, Error> {
-    let since = since.to_string();
-    let query = [("updated_after", since.as_str()), ("state", "all")];
-    let mut threads = list(http, repository, Kind::Issue, &query, auth)?;
-    threads.extend(list(http, repository, Kind::PullRequest, &query, auth)?);
-    Ok(threads)
+    let url = format!("{}/merge_requests", project(repository));
+    let listed: Vec<Listed> = http.list(&url, &[("source_branch", branch), ("state", "all")], auth)?;
+    Ok(listed.into_iter().map(|listed| Thread { repository: repository.clone(), kind: Kind::PullRequest, number: listed.iid }).collect())
 }
 
 /// The token `glab` reads from `GITLAB_TOKEN`, sent only to the host
@@ -37,11 +34,6 @@ pub fn auth(host: &str) -> Option<Auth> {
     let trusted = trusted.trim_start_matches("https://").trim_end_matches('/');
     let token = std::env::var("GITLAB_TOKEN").ok().filter(|token| !token.is_empty() && host == trusted)?;
     Some(Auth { header: "PRIVATE-TOKEN", value: token })
-}
-
-fn list(http: &Http, repository: &Repository, kind: Kind, query: &[(&str, &str)], auth: Option<&Auth>) -> Result<Vec<Thread>, Error> {
-    let listed: Vec<Listed> = http.list(&format!("{}/{}", project(repository), collection(kind)), query, auth)?;
-    Ok(listed.into_iter().map(|listed| Thread { repository: repository.clone(), kind, number: listed.iid }).collect())
 }
 
 fn project(repository: &Repository) -> String {
@@ -65,13 +57,46 @@ enum Standing {
     Locked,
 }
 
-/// An issue or a merge request, which GitLab describes alike.
+/// An issue or a merge request, which GitLab describes alike; only a merge
+/// request has a pipeline.
 #[derive(Deserialize)]
 struct Found {
     title: String,
     state: Standing,
     updated_at: Timestamp,
     user_notes_count: u32,
+    head_pipeline: Option<Pipeline>,
+}
+
+#[derive(Deserialize)]
+struct Pipeline {
+    status: Run,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum Run {
+    Success,
+    /// Its jobs were skipped, as by a rule.
+    Skipped,
+    /// What runs by itself passed; what is left waits for a person.
+    Manual,
+    Failed,
+    Canceled,
+    /// Created, waiting, preparing, pending, running, scheduled, or a
+    /// status GitLab adds later.
+    #[serde(other)]
+    Running,
+}
+
+impl From<Run> for Checks {
+    fn from(run: Run) -> Checks {
+        match run {
+            Run::Success | Run::Skipped | Run::Manual => Checks::Passed,
+            Run::Failed | Run::Canceled => Checks::Failed,
+            Run::Running => Checks::Pending,
+        }
+    }
 }
 
 impl From<Found> for Snapshot {
@@ -81,7 +106,8 @@ impl From<Found> for Snapshot {
             Standing::Closed => State::Closed,
             Standing::Merged => State::Merged,
         };
-        Snapshot { title: found.title, state, updated: found.updated_at, comments: found.user_notes_count, checks: None }
+        let checks = found.head_pipeline.map(|pipeline| pipeline.status.into());
+        Snapshot { title: found.title, state, updated: found.updated_at, comments: found.user_notes_count, checks }
     }
 }
 
@@ -101,6 +127,18 @@ mod tests {
         )
         .unwrap();
         let snapshot = Snapshot::from(found);
-        assert_eq!((snapshot.state, snapshot.comments), (State::Open, 4));
+        assert_eq!((snapshot.state, snapshot.comments, snapshot.checks), (State::Open, 4, None));
+    }
+
+    #[test]
+    fn a_pipeline_passed_failed_or_still_runs() {
+        let checks = |status: &str| {
+            let json = format!(r#"{{"title": "t", "state": "opened", "updated_at": "2026-12-15T08:22:24Z", "user_notes_count": 0, "head_pipeline": {{"status": "{status}"}}}}"#);
+            Snapshot::from(serde_json::from_str::<Found>(&json).unwrap()).checks
+        };
+        assert_eq!(checks("success"), Some(Checks::Passed));
+        assert_eq!(checks("manual"), Some(Checks::Passed));
+        assert_eq!(checks("canceled"), Some(Checks::Failed));
+        assert_eq!(checks("waiting_for_resource"), Some(Checks::Pending));
     }
 }

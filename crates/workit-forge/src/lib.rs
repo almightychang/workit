@@ -12,13 +12,11 @@ use std::collections::BTreeMap;
 use std::sync::Mutex;
 use std::time::Duration;
 
-use jiff::Timestamp;
 use workit_core::watch::Snapshot;
 
 pub use address::{Kind, Repository, Site, Thread};
-pub use http::Etag;
 
-use http::{Auth, Http};
+use http::{Auth, Etag, Http};
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
@@ -34,10 +32,32 @@ pub enum Error {
     Http(#[from] ureq::Error),
 }
 
-pub enum Fetched {
-    /// Still what the ETag named.
-    Unchanged,
-    Changed { snapshot: Snapshot, etag: Option<Etag> },
+/// What a thread was when last fetched, and the ETags of what it was read
+/// from, so the next fetch is told cheaply what did not change.
+#[derive(Debug, Clone)]
+pub struct Memo {
+    snapshot: Snapshot,
+    etag: Option<Etag>,
+    /// A GitHub pull request's CI, read apart from it.
+    ci: Option<github::Ci>,
+}
+
+impl Memo {
+    pub fn snapshot(&self) -> &Snapshot {
+        &self.snapshot
+    }
+}
+
+impl http::Read for Memo {
+    fn etag(&self) -> Option<&Etag> {
+        self.etag.as_ref()
+    }
+}
+
+/// What `last` was read as, which a 304 says the resource still is.
+fn unchanged<T: Clone>(last: Option<&T>, url: &str) -> Result<T, Error> {
+    let message = "not modified, though no ETag was sent".to_owned();
+    last.cloned().ok_or_else(|| Error::Status { url: url.to_owned(), status: 304, message })
 }
 
 pub struct Forge {
@@ -52,14 +72,14 @@ impl Forge {
         Forge { http: Http::new(), tokens: Mutex::default() }
     }
 
-    /// What the thread is now, unless it is still what `etag` names.
-    pub fn get(&self, thread: &Thread, etag: Option<&Etag>) -> Result<Fetched, Error> {
+    /// What the thread is now, asking only for what may have changed since
+    /// `last`.
+    pub fn get(&self, thread: &Thread, last: Option<&Memo>) -> Result<Memo, Error> {
         let auth = self.auth(&thread.repository);
-        let found = match thread.repository.site {
-            Site::GitHub => github::get(&self.http, thread, auth.as_ref(), etag)?,
-            Site::GitLab => gitlab::get(&self.http, thread, auth.as_ref(), etag)?,
-        };
-        Ok(found.map_or(Fetched::Unchanged, |(snapshot, etag)| Fetched::Changed { snapshot, etag }))
+        match thread.repository.site {
+            Site::GitHub => github::get(&self.http, thread, auth.as_ref(), last),
+            Site::GitLab => gitlab::get(&self.http, thread, auth.as_ref(), last),
+        }
     }
 
     /// The pull requests made from the repository's branch, of any state.
@@ -68,15 +88,6 @@ impl Forge {
         match repository.site {
             Site::GitHub => github::pull_requests(&self.http, repository, branch, auth.as_ref()),
             Site::GitLab => gitlab::pull_requests(&self.http, repository, branch, auth.as_ref()),
-        }
-    }
-
-    /// The issues and pull requests of the repository that changed since.
-    pub fn changed_since(&self, repository: &Repository, since: Timestamp) -> Result<Vec<Thread>, Error> {
-        let auth = self.auth(repository);
-        match repository.site {
-            Site::GitHub => github::changed_since(&self.http, repository, since, auth.as_ref()),
-            Site::GitLab => gitlab::changed_since(&self.http, repository, since, auth.as_ref()),
         }
     }
 

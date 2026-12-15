@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 
 use workit_core::watch::{self, Snapshot};
 use workit_core::{Refused, State, Url, WorkId, refused};
-use workit_forge::{Etag, Fetched, Forge, Repository, Thread};
+use workit_forge::{Forge, Memo, Repository, Thread};
 
 use crate::Error;
 use crate::event::{Ended, Event};
@@ -30,8 +30,8 @@ pub struct Watcher {
     forge: Arc<Forge>,
     inbox: Sender<Event>,
     /// What each page was when last fetched, so an unchanged one costs
-    /// nothing; forgotten with the server, when every page is fetched anew.
-    etags: BTreeMap<Url, Etag>,
+    /// little; forgotten with the server, when every page is fetched anew.
+    memos: BTreeMap<Url, Memo>,
     schedule: Schedule,
 }
 
@@ -47,7 +47,7 @@ pub struct Seen {
 /// A look that ended: what it saw, and what is the watcher's own.
 pub struct Looked {
     seen: Seen,
-    etags: Vec<(Url, Etag)>,
+    memos: Vec<(Url, Memo)>,
     /// How long until the next look: longer when a forge asked to wait.
     wait: Duration,
 }
@@ -98,7 +98,7 @@ impl Watcher {
     /// A watcher whose looks end in the inbox. The first look is due at once.
     pub fn new(inbox: Sender<Event>) -> Watcher {
         let schedule = Schedule { due: Instant::now(), looking: false, again: false };
-        Watcher { forge: Arc::new(Forge::new()), inbox, etags: BTreeMap::new(), schedule }
+        Watcher { forge: Arc::new(Forge::new()), inbox, memos: BTreeMap::new(), schedule }
     }
 
     /// Starts a look at what `state` says to watch, if one is due, and says
@@ -129,7 +129,7 @@ impl Watcher {
     /// Takes back what the look kept for the next one, and hands on what it
     /// saw.
     pub fn looked(&mut self, looked: Looked) -> Seen {
-        self.etags.extend(looked.etags);
+        self.memos.extend(looked.memos);
         self.schedule.looked(Instant::now(), looked.wait);
         looked.seen
     }
@@ -139,12 +139,13 @@ impl Watcher {
         self.schedule.soon(Instant::now());
     }
 
-    /// What a look at `state` asks of the forges. Etags of pages no longer
-    /// watched are dropped; a project not on a forge has no pull requests.
+    /// What a look at `state` asks of the forges. What was fetched of pages
+    /// no longer watched is dropped; a project not on a forge has no pull
+    /// requests.
     fn round(&mut self, state: &State) -> Round {
         let pages = watch::pages(state);
-        self.etags.retain(|page, _| pages.contains(page));
-        let threads = pages.into_iter().filter_map(|page| Some((page.to_string().parse().ok()?, self.etags.get(&page).cloned(), page)));
+        self.memos.retain(|page, _| pages.contains(page));
+        let threads = pages.into_iter().filter_map(|page| Some((page.to_string().parse().ok()?, self.memos.get(&page).cloned(), page)));
         let branches = watch::branches(state).into_iter().filter_map(|(work, url)| Some((work, url.to_string().parse().ok()?)));
         Round { pages: threads.collect(), branches: branches.collect() }
     }
@@ -152,7 +153,7 @@ impl Watcher {
 
 #[derive(Default)]
 struct Round {
-    pages: Vec<(Thread, Option<Etag>, Url)>,
+    pages: Vec<(Thread, Option<Memo>, Url)>,
     branches: Vec<(WorkId, Repository)>,
 }
 
@@ -164,7 +165,7 @@ impl Round {
     /// Asks the forges, page by page. A forge that asks to wait ends the
     /// look; any other failure skips only what failed.
     fn run(self, forge: &Forge) -> Looked {
-        let mut looked = Looked { seen: Seen::default(), etags: Vec::new(), wait: EVERY };
+        let mut looked = Looked { seen: Seen::default(), memos: Vec::new(), wait: EVERY };
         for (work, repository) in self.branches {
             match forge.pull_requests(&repository, &format!("workit/{work}")) {
                 Ok(threads) => looked.seen.found.extend(threads.iter().map(|thread| (work.clone(), thread.to_string().as_str().into()))),
@@ -172,12 +173,13 @@ impl Round {
                 Err(_) => {}
             }
         }
-        for (thread, etag, page) in self.pages {
-            match forge.get(&thread, etag.as_ref()) {
-                Ok(Fetched::Unchanged) => {}
-                Ok(Fetched::Changed { snapshot, etag }) => {
-                    looked.etags.extend(etag.map(|etag| (page.clone(), etag)));
-                    looked.seen.snapshots.push((page, snapshot));
+        for (thread, last, page) in self.pages {
+            match forge.get(&thread, last.as_ref()) {
+                Ok(memo) => {
+                    if last.as_ref().map(Memo::snapshot) != Some(memo.snapshot()) {
+                        looked.seen.snapshots.push((page.clone(), memo.snapshot().clone()));
+                    }
+                    looked.memos.push((page, memo));
                 }
                 Err(error) if looked.failed(&error) => return looked,
                 Err(_) => {}

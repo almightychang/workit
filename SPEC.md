@@ -372,8 +372,7 @@ the disk holds only the work that is active. The formal model is in `spec/work.q
   look: the state, comments added, and the CI's result. The first look only sets what
   later ones are told apart from. What changed is kept for good, and
   `workit events <id>` prints it.
-- Acting on what changed, such as telling the Work's agent, comes next. So does reading
-  the CI's result, which a snapshot has room for.
+- Acting on what changed, such as telling the Work's agent, comes next.
 - workit polls; it takes no webhooks. Both forges ask for webhooks first, but a server on
   a person's machine has no address the forge can reach.
 - An issue or a pull request is read from its own REST resource, with the ETag of the
@@ -385,14 +384,21 @@ the disk holds only the work that is active. The formal model is in `spec/work.q
   - A snapshot of it holds its title, state (open, closed or merged), when it last
     changed, how many comments it has, and its CI's result (pending, passed or
     failed). Whether it changed is the core's to decide.
-  - A pull request's CI is its latest commit's checks, a resource of their own that
-    the pull request's ETag does not cover. Once built, they are asked again, with
-    their own ETag, unless the pull request is unchanged and they last passed. A
-    check-runs request answered 304 did not count against GitHub's rate limit
-    (2026-12).
+  - On GitHub, a pull request's CI is its latest commit's check runs (GitHub Actions)
+    and statuses (other CI services), resources of their own that the pull request's
+    ETag does not cover. While the pull request is open they are asked at every look,
+    each with its own ETag; a check-runs request answered 304 did not count against
+    the rate limit (2026-12).
+  - The worst check decides: any failure, then any check still running. A commit with
+    no statuses is said to be pending by GitHub; workit reads it as having none.
+  - On GitLab, a merge request carries its latest pipeline, so its own ETag covers
+    its CI: the ETag is the start of the answer's SHA-256 (seen on gitlab.com,
+    2026-12). A pipeline left waiting for a person's manual job has passed what runs by
+    itself.
+  - What the forge keeps between two fetches of a thread, the last snapshot and its
+    ETags, is the forge's own; the server holds it in memory and hands it back.
 - A repository is asked for its pull requests by branch, which finds a Work's own from
-  `workit/<id>`, and for the threads changed since a time, which GitLab needs to poll a
-  project in one request rather than one per thread.
+  `workit/<id>`.
 - Neither forge publishes a Rust client; their documentation lists only third-party
   ones. The forge calls the REST APIs with ureq, through the system's OpenSSL, so no
   TLS crate needs a licence beyond the allowed ones.
