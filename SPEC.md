@@ -218,8 +218,9 @@ the disk holds only the work that is active. The formal model is in `spec/work.q
 ## TUI
 
 - The TUI has three views, switched with 1, 2 or 3, driven by the arrow keys or the
-  mouse. Every list of Works sits in a box that scrolls with the selection, counts the
-  Works out of sight above and below, and is lit while it holds the selected Work.
+  mouse. Every list of Works is a table in a box that scrolls with the selection,
+  with a scrollbar on its border when it does, and is lit while it holds the selected
+  Work. The TUI is drawn with ratatui's own widgets wherever one fits.
   - **Inbox** lists the Works whose agent waits for a person: any reported status but
     working. Works no one has looked at come first, then the longest waiting.
   - **Works** shows backlog, to-do, in-progress, in-review and done, one box each, one

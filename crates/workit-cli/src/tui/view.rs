@@ -4,8 +4,11 @@
 use ratatui::Frame as Screen;
 use ratatui::layout::{Constraint, Layout as Split, Margin, Position, Rect};
 use ratatui::style::{Color, Modifier, Style};
+use ratatui::symbols::scrollbar;
 use ratatui::text::{Line as Text, Span};
-use ratatui::widgets::{Block, BorderType, Cell, Clear, Padding, Paragraph, Row, Table, TableState, Wrap};
+use ratatui::widgets::{
+    Block, BorderType, Cell, Clear, Padding, Paragraph, Row, Scrollbar, ScrollbarOrientation, ScrollbarState, Table, TableState, Tabs, Wrap,
+};
 use workit_core::work::Status;
 use workit_protocol::{Frame, Line, ProgramStatus, Workspace};
 
@@ -16,10 +19,6 @@ const WAITING: Color = Color::Yellow;
 const WORKING: Color = Color::Green;
 const BLOCKED: Color = Color::Red;
 const DIM: Color = Color::DarkGray;
-/// The cells the agent's icon and the Work's status icon take, a space after
-/// each included.
-const AGENT: usize = 2;
-const STATUS: usize = 2;
 /// The width of a folded Works column, which shows its icon and count.
 const FOLDED: u16 = 5;
 
@@ -31,7 +30,7 @@ struct Layout<'a> {
 }
 
 /// A box of Works drawn as a table, scrolled to keep the selected one in
-/// sight, lit when it holds it, and counting the Works out of sight.
+/// sight and lit when it holds it.
 struct Panel<'a> {
     area: Rect,
     title: Text<'static>,
@@ -58,16 +57,15 @@ pub fn draw(screen: &mut Screen, app: &App, tick: usize) {
         return;
     }
     let [head, body, foot] = areas(screen.area());
-    screen.render_widget(header(app, tick), head);
+    draw_header(screen, app, tick, head);
     let layout = layout(app, body);
     for panel in &layout.panels {
         draw_panel(screen, app.tab, panel, tick);
     }
     for fold in &layout.folds {
-        screen.render_widget(Block::bordered().border_type(BorderType::Rounded).border_style(DIM), fold.area);
-        let [icon, count] = Split::vertical([Constraint::Length(1); 2]).areas(fold.area.inner(Margin::new(1, 1)));
-        screen.render_widget(Text::from(vec![Span::raw(" "), progress(fold.status)]), icon);
-        screen.render_widget(Text::raw(format!("{:^3}", fold.count)), count);
+        let block = Block::bordered().border_type(BorderType::Rounded).border_style(DIM);
+        let text = vec![Text::from(progress(fold.status)), Text::raw(fold.count.to_string())];
+        screen.render_widget(Paragraph::new(text).centered().block(block), fold.area);
     }
     screen.render_widget(footer(app), foot);
     if let Some(details) = &app.details {
@@ -83,7 +81,7 @@ pub fn draw(screen: &mut Screen, app: &App, tick: usize) {
 fn show_details(screen: &mut Screen, app: &App, details: &Details) {
     let area = screen.area().centered(Constraint::Percentage(85), Constraint::Percentage(85));
     let title = app.selected_line().map(|line| format!(" {} ", line.title)).unwrap_or_default();
-    let keys = Text::styled(" [j/k] scroll  [Tab] close ", DIM).right_aligned();
+    let keys = Text::styled(" [↑↓] scroll  [Tab] close ", DIM).right_aligned();
     let block = Block::bordered().border_type(BorderType::Rounded).border_style(Style::new().fg(Color::Blue)).title(title).title_bottom(keys);
     let mut lines = app.selected.as_deref().map_or(Vec::new(), |focus| lineages(app, focus));
     lines.extend(details.ticket.lines().map(Text::raw));
@@ -110,6 +108,7 @@ fn lineages(app: &App, focus: &str) -> Vec<Text<'static>> {
             lines.push(Text::from(vec![
                 Span::styled(format!("  {}", node.branches), DIM),
                 progress(node.line.status),
+                Span::raw(" "),
                 Span::styled(if here { "▶ " } else { "" }, bold(Color::Cyan)),
                 Span::styled(title, if here { bold(Color::Cyan) } else { Style::new() }),
             ]));
@@ -123,9 +122,8 @@ fn lineages(app: &App, focus: &str) -> Vec<Text<'static>> {
 fn ask_to_pause(screen: &mut Screen, line: &Line) {
     let question = Text::from("It is still working. Pause it?");
     let keys = Text::from(vec![Span::styled("[y] pause", bold(BLOCKED)), Span::raw("    "), Span::styled("[n] keep going", bold(WORKING))]);
-    let title = format!(" {} ", clip(&line.title, 40));
-    let width = (title.chars().count().max(question.width()) + 6) as u16;
-    let area = screen.area().centered(Constraint::Length(width), Constraint::Length(6));
+    let title = format!(" {} ", line.title);
+    let area = screen.area().centered(Constraint::Length(question.width() as u16 + 6), Constraint::Length(6));
     let block = Block::bordered().border_type(BorderType::Rounded).border_style(Style::new().fg(WAITING)).title(title);
     let inside = block.inner(area).inner(Margin { horizontal: 2, vertical: 1 });
     screen.render_widget(Clear, area);
@@ -186,8 +184,10 @@ impl<'a> Panel<'a> {
     fn new(name: &str, icon: Option<Span<'static>>, lines: Vec<&'a Line>, selected: Option<&str>, labelled: bool, area: Rect) -> Panel<'a> {
         let selected = lines.iter().position(|line| Some(line.id.as_str()) == selected);
         let heading = if selected.is_some() { bold(Color::Cyan) } else { bold(Color::Blue) };
-        let title = [Span::raw(" ")].into_iter().chain(icon).chain([Span::styled(format!("{name} ({}) ", lines.len()), heading)]);
-        Panel { area, title: Text::from(title.collect::<Vec<_>>()), labels: labelled && !lines.is_empty(), lines, selected }
+        let mut title = vec![Span::raw(" ")];
+        title.extend(icon.map(|icon| [icon, Span::raw(" ")]).into_iter().flatten());
+        title.push(Span::styled(format!("{name} ({}) ", lines.len()), heading));
+        Panel { area, title: Text::from(title), labels: labelled && !lines.is_empty(), lines, selected }
     }
 
     /// Where the rows go: inside the border, under the labels.
@@ -197,41 +197,37 @@ impl<'a> Panel<'a> {
         Rect { y: inside.y + top, height: inside.height.saturating_sub(top), ..inside }
     }
 
-    /// How many Works are scrolled out of sight above and below: the
-    /// selected one sits at the bottom once it would fall below.
-    fn hidden(&self) -> (usize, usize) {
-        let height = usize::from(self.rows().height);
-        let above = (self.selected.unwrap_or(0) + 1).saturating_sub(height);
-        (above, self.lines.len().saturating_sub(above + height))
+    /// How many Works are scrolled out of sight above: the selected one sits
+    /// at the bottom once it would fall below.
+    fn skip(&self) -> usize {
+        (self.selected.unwrap_or(0) + 1).saturating_sub(usize::from(self.rows().height))
     }
 
     fn line_at(&self, at: Position) -> Option<&'a Line> {
         let rows = self.rows();
-        rows.contains(at).then(|| self.lines.get(self.hidden().0 + usize::from(at.y - rows.y)).copied()).flatten()
+        rows.contains(at).then(|| self.lines.get(self.skip() + usize::from(at.y - rows.y)).copied()).flatten()
     }
 }
 
 /// A panel's box and its table, the view's columns, the selected row lit.
 fn draw_panel(screen: &mut Screen, tab: Tab, panel: &Panel, tick: usize) {
-    let (above, below) = panel.hidden();
-    let hidden = |arrow: &str, count: usize| Text::from(if count > 0 { format!(" {arrow} {count} ") } else { String::new() }).right_aligned();
     let border = if panel.selected.is_some() { Color::Cyan } else { DIM };
-    let block = Block::bordered()
-        .border_type(BorderType::Rounded)
-        .border_style(border)
-        .title(panel.title.clone())
-        .title_top(hidden("↑", above))
-        .title_bottom(hidden("↓", below));
+    let block = Block::bordered().border_type(BorderType::Rounded).border_style(border).title(panel.title.clone());
     let fields = fields(tab);
     let rows = panel.lines.iter().map(|line| Row::new(cells(tab, line, tick)));
     let mut table = Table::new(rows, fields.iter().map(|field| field.0))
-        .column_spacing(0)
         .block(block)
         .row_highlight_style(Style::new().fg(Color::Black).bg(Color::Cyan).add_modifier(Modifier::BOLD));
     if panel.labels {
         table = table.header(Row::new(fields.iter().map(|(_, label)| Cell::from(label.clone()))).style(DIM));
     }
     screen.render_stateful_widget(table, panel.area, &mut TableState::new().with_selected(panel.selected));
+    let rows = panel.rows();
+    if panel.lines.len() > usize::from(rows.height) {
+        let mut scrolled = ScrollbarState::new(panel.lines.len() - usize::from(rows.height)).position(panel.skip());
+        let bar = Scrollbar::new(ScrollbarOrientation::VerticalRight).symbols(scrollbar::VERTICAL).begin_symbol(None).end_symbol(None);
+        screen.render_stateful_widget(bar, Rect { y: rows.y, height: rows.height, ..panel.area }, &mut scrolled);
+    }
     if panel.lines.is_empty() && tab != Tab::Works {
         let empty = if tab == Tab::Inbox { "Nothing needs you." } else { "No Work has a workspace." };
         screen.render_widget(Text::styled(empty, DIM), panel.rows());
@@ -243,18 +239,18 @@ fn fields(tab: Tab) -> Vec<(Constraint, Text<'static>)> {
     let left = |width: u16, label: &'static str| (Constraint::Length(width), Text::raw(label));
     let right = |width: u16, label: &'static str| (Constraint::Length(width), Text::raw(label).right_aligned());
     let title = (Constraint::Fill(1), Text::default());
-    let work = [left(2, ""), left(2, ""), left(16, ""), title];
+    let work = [left(1, ""), left(1, ""), left(15, ""), title];
     match tab {
-        Tab::Works => vec![left(2, ""), (Constraint::Fill(1), Text::default())],
-        Tab::Inbox => [work.to_vec(), vec![right(16, "")]].concat(),
-        Tab::Agents => [work.to_vec(), vec![left(9, "agent"), right(3, "sbx"), right(6, "up"), right(6, "cpu"), right(7, "mem"), right(7, "disk")]].concat(),
+        Tab::Works => vec![left(1, ""), (Constraint::Fill(1), Text::default())],
+        Tab::Inbox => [work.to_vec(), vec![right(15, "")]].concat(),
+        Tab::Agents => [work.to_vec(), vec![left(8, "agent"), right(3, "sbx"), right(5, "up"), right(5, "cpu"), right(6, "mem"), right(6, "disk")]].concat(),
     }
 }
 
 /// A Work's cells in a view's table, as `fields` lays them out.
 fn cells(tab: Tab, line: &Line, tick: usize) -> Vec<Cell<'static>> {
     let agent = icon(attention(line), tick);
-    let work = || [agent.clone().into(), progress(line.status).into(), Span::styled(clip(project(line), 15), Color::Magenta).into(), Cell::from(line.title.clone())];
+    let work = || [agent.clone().into(), progress(line.status).into(), Span::styled(project(line).to_owned(), Color::Magenta).into(), Cell::from(line.title.clone())];
     match tab {
         Tab::Works => vec![agent.clone().into(), Text::from(vec![Span::styled(format!("{} ", project(line)), Color::Magenta), Span::raw(line.title.clone())]).into()],
         Tab::Inbox => {
@@ -271,7 +267,7 @@ fn cells(tab: Tab, line: &Line, tick: usize) -> Vec<Cell<'static>> {
             [
                 work().to_vec(),
                 vec![
-                    Cell::from(clip(&agent.map_or("-".into(), |agent| agent.program.clone()), 8)),
+                    Cell::from(agent.map_or("-".into(), |agent| agent.program.clone())),
                     right(workspace.map_or(0, |workspace| workspace.sandboxes).to_string()),
                     right(agent.map_or("-".into(), |agent| ago(agent.running))),
                     right(workspace.and_then(|workspace| workspace.cpu).map_or("-".into(), |cpu| format!("{cpu}%"))),
@@ -288,32 +284,28 @@ fn bold(color: Color) -> Style {
     Style::new().fg(color).add_modifier(Modifier::BOLD)
 }
 
-fn header(app: &App, tick: usize) -> Text<'static> {
-    let tab = |key: &str, name: &str, on: bool| {
-        let style = if on { Style::new().add_modifier(Modifier::BOLD | Modifier::UNDERLINED) } else { Style::new().fg(DIM) };
-        Span::styled(format!("[{key}] {name}"), style)
-    };
+/// The views as tabs, then the Desk and what the workspaces take.
+fn draw_header(screen: &mut Screen, app: &App, tick: usize, area: Rect) {
     let workspaces: Vec<&Workspace> = app.lines.iter().filter_map(|line| line.workspace.as_ref()).collect();
     let total = |of: fn(&Workspace) -> Option<u64>| bytes(workspaces.iter().filter_map(|workspace| of(workspace)).reduce(|a, b| a + b));
     let sandboxes: u16 = workspaces.iter().map(|workspace| workspace.sandboxes).sum();
-    let totals = format!(
-        "workspaces {}  sandboxes {sandboxes}  mem {}  disk {}",
-        workspaces.len(),
-        total(|workspace| workspace.memory),
-        total(|workspace| workspace.disk),
-    );
-    Text::from(vec![
-        Span::styled("workit  ", Style::new().add_modifier(Modifier::BOLD)),
-        tab("1", "Inbox", app.tab == Tab::Inbox),
-        Span::styled(format!(" {}   ", app.inbox().len()), Style::new().fg(WAITING)),
-        tab("2", "Works", app.tab == Tab::Works),
-        Span::raw("   "),
-        tab("3", "Agents", app.tab == Tab::Agents),
-        Span::raw("   "),
+    let status = Text::from(vec![
         icon(attention_of(app.desk.as_ref()), tick),
-        Span::styled("Desk", DIM),
-        Span::styled(format!("      {totals}"), DIM),
-    ])
+        Span::styled(" Desk", DIM),
+        Span::styled(format!("   workspaces {}  sandboxes {sandboxes}  mem {}  disk {}", workspaces.len(), total(|w| w.memory), total(|w| w.disk)), DIM),
+    ]);
+    let inbox = Text::from(vec![Span::raw("[1] Inbox "), Span::styled(app.inbox().len().to_string(), WAITING)]);
+    let titles = [inbox, Text::raw("[2] Works"), Text::raw("[3] Agents")];
+    let tabs_width = titles.iter().map(|title| title.width() as u16 + 4).sum();
+    let tabs = Tabs::new(titles)
+        .select([Tab::Inbox, Tab::Works, Tab::Agents].iter().position(|tab| *tab == app.tab))
+        .style(DIM)
+        .highlight_style(Style::new().fg(Color::Reset).add_modifier(Modifier::BOLD | Modifier::UNDERLINED))
+        .divider("  ");
+    let [name, tabs_area, status_area] = Split::horizontal([Constraint::Length(7), Constraint::Length(tabs_width), Constraint::Fill(1)]).areas(area);
+    screen.render_widget(Text::styled("workit", Style::new().add_modifier(Modifier::BOLD)), name);
+    screen.render_widget(tabs, tabs_area);
+    screen.render_widget(status.right_aligned(), status_area);
 }
 
 fn bytes(bytes: Option<u64>) -> String {
@@ -336,7 +328,7 @@ fn icon(attention: Option<Attention>, tick: usize) -> Span<'static> {
         Some(Attention::Look) => ("!", bold(BLOCKED)),
         Some(Attention::Later) => ("!", Style::new().fg(DIM)),
     };
-    Span::styled(format!("{symbol:<AGENT$}"), style)
+    Span::styled(symbol, style)
 }
 
 fn footer(app: &App) -> Text<'static> {
@@ -415,7 +407,7 @@ fn progress(status: Status) -> Span<'static> {
         Status::Done => ("●", Color::Green),
         Status::Closed => ("⊘", DIM),
     };
-    Span::styled(format!("{symbol:<STATUS$}"), color)
+    Span::styled(symbol, color)
 }
 
 fn word(status: ProgramStatus) -> &'static str {
@@ -433,13 +425,6 @@ fn ago(seconds: u64) -> String {
         0..60 => format!("{seconds}s"),
         60..3600 => format!("{}m", seconds / 60),
         _ => format!("{}h", seconds / 3600),
-    }
-}
-
-fn clip(text: &str, width: usize) -> String {
-    match text.char_indices().nth(width) {
-        Some((cut, _)) if width > 0 => format!("{}…", &text[..text.char_indices().nth(width - 1).map_or(cut, |(at, _)| at)]),
-        _ => text.to_owned(),
     }
 }
 
@@ -480,11 +465,11 @@ mod tests {
         app.selected = Some("todo".into());
         let buffer = drawn(&app);
         let first = find(&buffer, "│").unwrap().0 + 1;
-        let title_at = first + (AGENT + STATUS + 16) as u16;
+        let [status_at, title_at] = [first + 2, first + 20];
         let row = |title: &str| {
             let reads = |y: u16| (0..title.len() as u16).map(|x| buffer[(title_at + x, y)].symbol()).collect::<String>() == title;
             let y = (0..SCREEN.height).find(|&y| reads(y)).unwrap();
-            let [agent, status] = [first, first + AGENT as u16].map(|x| &buffer[(x, y)]);
+            let [agent, status] = [first, status_at].map(|x| &buffer[(x, y)]);
             ((agent.symbol().to_owned(), agent.fg), (status.symbol().to_owned(), status.fg))
         };
         assert_eq!(row("work"), (("⠋".into(), WORKING), ("◔".into(), Color::Yellow)), "working: leave it");
@@ -506,14 +491,13 @@ mod tests {
     }
 
     #[test]
-    fn a_list_longer_than_its_box_scrolls_to_the_selection_and_counts_the_rest() {
+    fn a_list_longer_than_its_box_scrolls_to_the_selection() {
         let mut app = App::new();
         app.lines = (10..40).map(|at| line(&format!("w{at}"), Status::InProgress, Some((ProgramStatus::Done, 100 - at)))).collect();
         app.selected = Some("w39".into());
         let buffer = drawn(&app);
         assert!(find(&buffer, "w39").is_some(), "the selected Work is in sight");
         assert!(find(&buffer, "w10").is_none());
-        let in_sight = SCREEN.height - 6;
-        assert!(find(&buffer, &format!("↑ {}", 30 - in_sight)).is_some(), "the border counts the Works above");
+        assert!(find(&buffer, "█").is_some(), "a scrollbar shows where the list is");
     }
 }
