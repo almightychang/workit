@@ -158,7 +158,7 @@ fn home() -> Result<PathBuf, Box<dyn Error>> {
 fn serve(home: PathBuf) -> Result<(), Box<dyn Error>> {
     let shell = env::var("SHELL").unwrap_or_else(|_| "/bin/sh".into());
     let claude = env::home_dir().map(|home| Claude { home });
-    let programs = Programs { shell: vec![shell], agent: vec!["claude".into(), "--dangerously-skip-permissions".into()], claude };
+    let programs = Programs { shell: vec![shell], agent: vec!["claude".into(), "--permission-mode".into(), "auto".into()], claude };
     Ok(workit_server::serve(home, programs, answer)?)
 }
 

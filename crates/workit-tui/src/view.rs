@@ -82,7 +82,7 @@ pub fn draw(screen: &mut Screen, app: &App, tick: usize) {
 fn draw_desk(screen: &mut Screen, app: &App) {
     let area = desk_area(screen.area());
     let keys = Text::styled(" [^Space] back ", DIM).right_aligned();
-    let block = Block::bordered().border_type(BorderType::Rounded).border_style(Style::new().fg(Color::Cyan)).title(" Desk ").title_bottom(keys);
+    let block = Block::bordered().border_type(BorderType::Rounded).border_style(Style::new().fg(Color::Cyan)).title(" Desk ").title(keys);
     screen.render_widget(Clear, area);
     if let Some(frame) = &app.screen {
         paint(screen, frame, sandbox_area(app, screen.area()));

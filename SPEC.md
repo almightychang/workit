@@ -121,8 +121,9 @@ the disk holds only the work that is active. The formal model is in `spec/work.q
   - gets a fresh `/tmp`, `--unshare-pid` and `--die-with-parent`
   - points `CARGO_TARGET_DIR` into its folder
 - A sandbox runs on a terminal the server keeps. A person's sandbox runs their shell.
-- Claude runs with `--dangerously-skip-permissions`, since the sandbox keeps it in
-  bounds.
+- Claude runs in auto mode, `--permission-mode auto`.
+- A sandbox sets `DISABLE_AUTOUPDATER`, since Claude cannot update itself there: its
+  install folder is read-only, and the failed update shows as a warning.
 - Codex is not supported yet: it gets no guide and reports no status. What is known of
   it is kept here for when it is.
 - Codex runs with `--no-daemon`, because its daemon escapes the sandbox. Its own
