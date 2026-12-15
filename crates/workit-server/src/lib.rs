@@ -307,6 +307,26 @@ impl Workit {
         terminal.frame()
     }
 
+    /// The sandbox a process runs in; none for a process outside them all,
+    /// a person's.
+    pub fn sandbox_of(&self, pid: u32) -> Option<SandboxId> {
+        self.sandboxes.holding(pid)
+    }
+
+    /// The sandbox's screen, read without counting as a person seeing it.
+    pub fn peek(&self, sandbox: &SandboxId) -> Result<Frame, Error> {
+        self.terminal(sandbox).ok_or(refused!("sandbox {sandbox} is not open"))?.peek()
+    }
+
+    /// Pastes the text into the sandbox's program and presses Enter.
+    pub fn poke(&self, sandbox: &SandboxId, text: &str) -> Result<(), Error> {
+        let terminal = self.terminal(sandbox).ok_or(refused!("sandbox {sandbox} is not open"))?;
+        if !terminal.paste(text)? {
+            return Err(refused!("the program in sandbox {sandbox} takes no pastes").into());
+        }
+        Ok(())
+    }
+
     pub fn input(&self, sandbox: &SandboxId, bytes: Vec<u8>) -> Result<(), Error> {
         self.terminal(sandbox).ok_or(refused!("sandbox {sandbox} is not open"))?.input(bytes);
         Ok(())

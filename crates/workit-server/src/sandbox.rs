@@ -11,6 +11,7 @@ use crate::Error;
 use crate::claude::Claude;
 use workit_core::{SandboxId, SessionId, State};
 use crate::terminal::Terminal;
+use crate::usage;
 
 /// What a Work's agent is told about workit on every launch, for its Work `{work}`.
 const GUIDE: &str = include_str!("agent.md");
@@ -103,6 +104,13 @@ impl Sandboxes {
 
     pub fn end(&mut self, sandbox: &SandboxId) {
         self.open.remove(sandbox);
+    }
+
+    /// The open sandbox the process runs in: the one whose program is the
+    /// process or one of its ancestors.
+    pub fn holding(&self, pid: u32) -> Option<SandboxId> {
+        let programs: BTreeMap<u32, &SandboxId> = self.open.iter().filter_map(|(sandbox, (_, terminal))| Some((terminal.pid?, sandbox))).collect();
+        usage::ancestry(pid).iter().find_map(|pid| programs.get(pid)).map(|sandbox| (*sandbox).clone())
     }
 
     pub fn terminal(&self, sandbox: &SandboxId) -> Option<&Terminal> {

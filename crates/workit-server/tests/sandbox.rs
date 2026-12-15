@@ -252,3 +252,47 @@ fn the_mouse_reaches_a_program_only_once_it_asks_for_the_mouse() {
     assert!(eventually(|| workit.mouse(&sandbox, click).is_ok() && read().len() == 9), "{}", screen_text(&workit, &sandbox));
     assert_eq!(read(), b"\x1b[<0;3;4M", "a left press at the third column of the fourth row, in SGR");
 }
+
+/// Every process the one at `root` started, and theirs, in the order /proc lists them.
+fn descendants(root: u32) -> Vec<u32> {
+    let children = |pid: u32| std::fs::read_to_string(format!("/proc/{pid}/task/{pid}/children")).unwrap_or_default();
+    let mut found = vec![root];
+    let mut at = 0;
+    while let Some(&pid) = found.get(at) {
+        found.extend(children(pid).split_whitespace().filter_map(|child| child.parse::<u32>().ok()));
+        at += 1;
+    }
+    found.split_off(1)
+}
+
+#[test]
+fn a_process_is_known_by_the_sandbox_it_runs_in_however_deep() {
+    let dir = workdir();
+    let mut workit = start(&dir);
+    let sandbox = workit.launch_desk().unwrap();
+    wait_for_screen(&workit, &sandbox, "You are the Desk");
+    workit.input(&sandbox, b"sh -c 'sleep 30'\n".to_vec()).unwrap();
+    let program = workit.terminal(&sandbox).unwrap().pid.unwrap();
+    let deepest = || descendants(program).last().copied();
+    assert!(eventually(|| descendants(program).len() >= 3), "the sleep runs under the Desk's shell");
+
+    assert_eq!(workit.sandbox_of(deepest().unwrap()), Some(sandbox));
+    assert_eq!(workit.sandbox_of(std::process::id()), None, "this test runs in no sandbox");
+}
+
+#[test]
+fn a_poke_is_pasted_whole_and_sent_only_to_a_program_that_takes_pastes() {
+    let dir = workdir();
+    let mut workit = start(&dir);
+    let sandbox = workit.launch_desk().unwrap();
+    wait_for_screen(&workit, &sandbox, "You are the Desk");
+    assert!(workit.poke(&sandbox, "echo typed").is_err(), "a shell would run each line it is sent");
+
+    let takes_pastes = "stty raw -echo; printf '\\033[?2004h'; dd bs=1 count=22 of=heard 2>/dev/null\n";
+    workit.input(&sandbox, takes_pastes.as_bytes().to_vec()).unwrap();
+    let heard = dir.path().join("home/desk/heard");
+    let read = || std::fs::read(&heard).unwrap_or_default();
+    assert!(eventually(|| workit.poke(&sandbox, "a\n\x1b[201~b").is_ok()), "{}", screen_text(&workit, &sandbox));
+    assert!(eventually(|| read().len() == 22));
+    assert_eq!(read(), b"\x1b[200~a\n [201~b\x1b[201~\r", "one paste, its escape blanked so it cannot end the paste early, then Enter");
+}

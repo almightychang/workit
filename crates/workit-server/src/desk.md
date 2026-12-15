@@ -14,5 +14,8 @@ folder. Use the `workit` command for everything about Works.
   in-review, done, closed), `--title`, `--body -` from stdin, `--project`, and
   `--blocked-by` or `--derives-from` with comma-separated ids.
 - `workit launch <id>` delegates a Work: its agent starts in its own sandbox, or resumes.
+- `workit peek <id>` prints what a Work's agent shows; `workit poke <id> "<message>"`
+  sends it a message. A message that starts with `# workit poke from <sender>` came that
+  way: its first line names who sent it.
 - While a Work's agent runs, only that agent changes its ticket; ask the person to talk
   to it instead.

@@ -118,8 +118,6 @@ pub struct Command {
     pub dir: PathBuf,
     /// What was piped in, if anything was.
     pub stdin: Option<Vec<u8>>,
-    /// The sandbox the command comes from, as its `WORKIT_SANDBOX` says.
-    pub sandbox: Option<String>,
 }
 
 #[derive(Debug, Default, Serialize, Deserialize)]

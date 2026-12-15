@@ -12,10 +12,11 @@ use std::thread;
 use std::time::Instant;
 
 use libghostty_vt::mouse::{self, EncoderSize, Position};
+use libghostty_vt::paste;
 use libghostty_vt::render::{CellIterator, RenderState, RowIterator};
 use libghostty_vt::screen::CellWide;
 use libghostty_vt::style::{RgbColor, Underline};
-use libghostty_vt::terminal::{Options, Terminal as Screen};
+use libghostty_vt::terminal::{Mode, Options, Terminal as Screen};
 use portable_pty::{ChildKiller, CommandBuilder, MasterPty, PtySize, native_pty_system};
 
 use crate::Error;
@@ -42,8 +43,13 @@ enum Message {
     Output(Vec<u8>),
     Input(Vec<u8>),
     Mouse(Mouse),
+    /// Text pasted as one piece and sent with Enter, if the program takes
+    /// pastes; answers whether it did.
+    Paste(Vec<u8>, Sender<bool>),
     Resize { cols: u16, rows: u16 },
-    Frame(Sender<Result<Frame, Error>>),
+    /// The screen, and whether a person sees it, which marks the program's
+    /// last report as seen.
+    Frame { reply: Sender<Result<Frame, Error>>, seen: bool },
     Status(Sender<Option<Report>>),
 }
 
@@ -91,10 +97,28 @@ impl Terminal {
         let _ = self.inbox.send(Message::Resize { cols: cols.max(1), rows: rows.max(1) });
     }
 
+    /// The screen as a person sees it.
     pub fn frame(&self) -> Result<Frame, Error> {
+        self.screen(true)
+    }
+
+    /// The screen, read without a person seeing it.
+    pub fn peek(&self) -> Result<Frame, Error> {
+        self.screen(false)
+    }
+
+    fn screen(&self, seen: bool) -> Result<Frame, Error> {
         let (reply, frame) = mpsc::channel();
-        self.inbox.send(Message::Frame(reply)).map_err(|_| stopped())?;
+        self.inbox.send(Message::Frame { reply, seen }).map_err(|_| stopped())?;
         frame.recv().map_err(|_| stopped())?
+    }
+
+    /// Pastes the text and presses Enter; false, sending nothing, if the
+    /// program does not take pastes, since each line would then run alone.
+    pub fn paste(&self, text: &str) -> Result<bool, Error> {
+        let (reply, pasted) = mpsc::channel();
+        self.inbox.send(Message::Paste(text.as_bytes().to_vec(), reply)).map_err(|_| stopped())?;
+        pasted.recv().map_err(|_| stopped())
     }
 
     /// The status the program last reported about itself, if any.
@@ -169,9 +193,22 @@ fn own(
                 current = (cols, rows);
             }
             Message::Resize { .. } => {}
-            Message::Frame(reply) => {
-                status = status.map(Report::viewed);
+            Message::Frame { reply, seen } => {
+                if seen {
+                    status = status.map(Report::viewed);
+                }
                 let _ = reply.send(painter.frame(&screen));
+            }
+            Message::Paste(mut text, reply) => {
+                let takes_pastes = screen.mode(Mode::BRACKETED_PASTE).unwrap_or(false);
+                let mut pasted = vec![0; text.len() + 16];
+                let written = takes_pastes.then(|| paste::encode(&mut text, true, &mut pasted).ok()).flatten();
+                if let Some(written) = written {
+                    pasted.truncate(written);
+                    pasted.push(b'\r');
+                    let _ = writer.borrow_mut().write_all(&pasted);
+                }
+                let _ = reply.send(written.is_some());
             }
             Message::Status(reply) => {
                 let _ = reply.send(status);

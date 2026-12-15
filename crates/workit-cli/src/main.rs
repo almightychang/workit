@@ -97,6 +97,12 @@ enum Command {
     /// Print the Work, sandbox and session this command runs in, from inside a sandbox;
     /// in the Desk, that it is the Desk and how to use workit from it
     Me,
+    /// Print what an agent's screen shows: a Work's agent by the Work's id, or `desk`
+    Peek { agent: String },
+    /// Send an agent a message, pasted as one piece and sent with Enter. Its first line,
+    /// `# workit poke from <sender>`, names who sends it: a Work's id, `desk` or `person`.
+    /// - reads the message from stdin
+    Poke { agent: String, message: String },
     /// Print the full guide for humans and agents
     Tutorial,
 }
@@ -163,7 +169,7 @@ fn serve(home: PathBuf) -> Result<(), Box<dyn Error>> {
 }
 
 /// Carries out one client's command inside the server.
-fn answer(workit: &mut Workit, run: workit_protocol::Command) -> Output {
+fn answer(workit: &mut Workit, caller: Option<SandboxId>, run: workit_protocol::Command) -> Output {
     let mut output = Output::default();
     match Command::try_parse_from(std::iter::once(BIN.to_owned()).chain(run.args.clone())) {
         Err(error) => {
@@ -172,7 +178,7 @@ fn answer(workit: &mut Workit, run: workit_protocol::Command) -> Output {
             output.code = error.exit_code() as u8;
         }
         Ok(command) => {
-            if let Err(error) = execute(command, workit, &run, &mut output) {
+            if let Err(error) = execute(command, workit, caller.as_ref(), &run, &mut output) {
                 writeln!(output.stderr, "{BIN}: {error}").unwrap();
                 output.code = 1;
             }
@@ -181,7 +187,13 @@ fn answer(workit: &mut Workit, run: workit_protocol::Command) -> Output {
     output
 }
 
-fn execute(command: Command, workit: &mut Workit, run: &workit_protocol::Command, output: &mut Output) -> Result<(), Box<dyn Error>> {
+fn execute(
+    command: Command,
+    workit: &mut Workit,
+    caller: Option<&SandboxId>,
+    run: &workit_protocol::Command,
+    output: &mut Output,
+) -> Result<(), Box<dyn Error>> {
     for (folder, error) in workit.collect_garbage()? {
         writeln!(output.stderr, "{BIN}: could not remove {folder}: {error}")?;
     }
@@ -272,7 +284,7 @@ fn execute(command: Command, workit: &mut Workit, run: &workit_protocol::Command
             if work.status.is_finished() && !state.is_finished(&id) && !force {
                 check_committed(workit, &state, &id)?;
             }
-            let actor = run.sandbox.as_deref().map_or(Actor::Outside, |sandbox| Actor::Inside(sandbox.into()));
+            let actor = caller.map_or(Actor::Outside, |sandbox| Actor::Inside(sandbox.clone()));
             workit.request_with_text(&id, &text, |state| work::apply(state, &actor, id.clone(), work))?;
         }
         Command::Launch { id } => {
@@ -285,7 +297,7 @@ fn execute(command: Command, workit: &mut Workit, run: &workit_protocol::Command
             workit.request(|state| workspace::release(state, id))?;
         }
         Command::Me => {
-            let sandbox = SandboxId::from(run.sandbox.as_deref().ok_or("not in a sandbox")?);
+            let sandbox = caller.ok_or("not in a sandbox")?.clone();
             let state = workit.load()?;
             if state.desk.sandbox.as_ref() == Some(&sandbox) {
                 let session = state.desk.session.as_ref().map_or("-".to_owned(), ToString::to_string);
@@ -297,9 +309,49 @@ fn execute(command: Command, workit: &mut Workit, run: &workit_protocol::Command
                 writeln!(out, "session\t{}", session.map_or("-".to_owned(), ToString::to_string))?;
             }
         }
+        Command::Peek { agent } => {
+            let frame = workit.peek(&agent_sandbox(&workit.load()?, &agent)?)?;
+            let rows: Vec<String> = frame
+                .cells
+                .chunks(usize::from(frame.cols))
+                .map(|row| row.iter().filter(|cell| !cell.spacer).map(|cell| if cell.text.is_empty() { " " } else { &cell.text }).collect::<String>().trim_end().to_owned())
+                .collect();
+            let shown = rows.iter().rposition(|row| !row.is_empty()).map_or(0, |last| last + 1);
+            rows[..shown].iter().try_for_each(|row| writeln!(out, "{row}"))?;
+        }
+        Command::Poke { agent, message } => {
+            let message = match message.as_str() {
+                "-" => String::from_utf8(run.stdin.clone().ok_or("pipe the message into -")?)?,
+                _ => message,
+            };
+            let state = workit.load()?;
+            let sender = sender(&state, caller);
+            workit.poke(&agent_sandbox(&state, &agent)?, &format!("# workit poke from {sender}\n\n{message}"))?;
+            eprintln!("workit server: {sender} poked {agent}");
+        }
         Command::Tutorial => write!(out, "{TUTORIAL}")?,
     }
     Ok(())
+}
+
+/// The sandbox an agent runs in: the Desk's for `desk`, else that of the Work
+/// whose id it is.
+fn agent_sandbox(state: &State, agent: &str) -> Result<SandboxId, Box<dyn Error>> {
+    let sandbox = match agent {
+        "desk" => state.desk.sandbox.clone(),
+        work => state.running.get(&work.parse::<WorkId>()?).cloned(),
+    };
+    Ok(sandbox.ok_or(format!("no agent runs for {agent}"))?)
+}
+
+/// Who a command comes from, as a poke names it: the Work whose sandbox it
+/// runs in, the Desk, or a person outside every sandbox.
+fn sender(state: &State, caller: Option<&SandboxId>) -> String {
+    match caller {
+        None => "person".into(),
+        Some(sandbox) if state.desk.sandbox.as_ref() == Some(sandbox) => "desk".into(),
+        Some(sandbox) => state.sandboxes.get(sandbox).map_or(sandbox.to_string(), ToString::to_string),
+    }
 }
 
 /// Refuses to drop a workspace's uncommitted changes without --force.

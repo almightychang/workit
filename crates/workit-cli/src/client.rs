@@ -17,13 +17,8 @@ use workit_protocol::{Ask, Reply, Request, receive, send};
 const STARTING: Duration = Duration::from_secs(5);
 
 pub fn run(home: &Path, args: Vec<String>) -> io::Result<u8> {
-    let command = workit_protocol::Command {
-        args,
-        dir: env::current_dir()?,
-        stdin: piped()?,
-        sandbox: env::var("WORKIT_SANDBOX").ok(),
-    };
-    let mut server = Server::connect(home, command.sandbox.is_some())?;
+    let command = workit_protocol::Command { args, dir: env::current_dir()?, stdin: piped()? };
+    let mut server = Server::connect(home, env::var_os("WORKIT_SANDBOX").is_some())?;
     match server.ask(Ask::Run(command))? {
         Reply::Output(output) => {
             io::stdout().write_all(&output.stdout)?;

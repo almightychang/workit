@@ -50,9 +50,8 @@ the disk holds only the work that is active. The formal model is in `spec/work.q
   forever, so an overwritten change can still be read. `history` lists the versions and
   `show --at N` prints one. Restoring is editing the fields back.
 - A running agent locks its Work's ticket: only requests from that Work's own sandboxes
-  may change it. A sandbox's programs carry `WORKIT_SANDBOX`, and the server believes
-  the sandbox a request names. The lock guards against mistakes, not against an agent
-  that lies.
+  may change it. The server tells which sandbox a request comes from itself, so a
+  program cannot pass for another sandbox or for a person.
 
 ## Desk
 
@@ -68,6 +67,23 @@ the disk holds only the work that is active. The formal model is in `spec/work.q
   does. A person may run it too.
 - `workit me` in its sandbox says it is the Desk and prints its guide.
 - Nothing stops it. If its program exits, the TUI starts it again.
+
+## Peek and poke
+
+- Agents and people reach a running agent with two commands, named by the Work's id or
+  `desk`. Anyone may peek or poke any agent.
+  - `workit peek <agent>` prints its screen. Peeking is not seeing: the report a person
+    has not seen stays unseen.
+  - `workit poke <agent> <message>` sends it a message, pasted whole and sent with Enter.
+    Its first line, `# workit poke from <sender>`, names the sender as the server tells
+    it: a Work's id, `desk`, or `person`.
+- A poke goes only to a program that turned on bracketed paste, as Claude Code does,
+  since a shell would run each line by itself. libghostty encodes the paste and blanks
+  its control bytes, so a message cannot end the paste early and type past its sender.
+- The server logs each poke, sender and agent, to `server.log`.
+- Nothing limits who pokes whom or how often. Agents may wake each other in a loop, and
+  an agent that read a bad instruction may pass it on; the sender line only says where
+  a message came from.
 
 ## Projects and disk
 
@@ -180,6 +196,10 @@ the disk holds only the work that is active. The formal model is in `spec/work.q
   - When the server dies, its sandboxes end with it.
 - The CLI and the TUI are both clients of the server over one socket, `run/workit.sock`,
   whose folder is also bound into every sandbox.
+- The server tells who asks from the connection: the peer process, by `SO_PEERCRED`,
+  and the open sandbox whose program it descends from, or none for a person. Clients
+  claim nothing; the kernel gives the process id as the server sees it, even from a
+  sandbox's own pid namespace.
 - A client that finds no server starts `workit server`.
   - The server holds `server.lock`, so only one runs, writes its process id there, and
     writes its errors to `server.log`.

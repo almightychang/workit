@@ -101,6 +101,12 @@ fn parse_stat(stat: &str) -> Option<Process> {
     Some(Process { parent: number(1)? as u32, ticks: number(11)? + number(12)? })
 }
 
+/// The process and every process above it, up to the first.
+pub fn ancestry(pid: u32) -> Vec<u32> {
+    let parent = |pid: u32| Some(parse_stat(&fs::read_to_string(format!("/proc/{pid}/stat")).ok()?)?.parent);
+    std::iter::successors(Some(pid), |pid| parent(*pid).filter(|parent| *parent != 0)).collect()
+}
+
 fn descendants(table: &BTreeMap<u32, Process>, root: u32) -> Vec<u32> {
     let mut tree: Vec<u32> = table.contains_key(&root).then_some(root).into_iter().collect();
     let mut at = 0;

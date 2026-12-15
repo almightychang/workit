@@ -1,6 +1,8 @@
 //! The server process. Connections are answered on a tokio runtime; the
 //! `Workit` lives on one owner thread, which answers their requests one at a
-//! time and closes sandboxes whose programs ended in between.
+//! time and closes sandboxes whose programs ended in between. Who asks is the
+//! server's to tell: the process at the other end of the connection, and the
+//! sandbox it runs in, if any.
 
 use std::fs::File;
 use std::io::{self, Write};
@@ -29,7 +31,12 @@ const STOPPING: Duration = Duration::from_secs(10);
 /// How long an ended sandbox may wait to be closed while no command comes.
 const EXITS_EVERY: Duration = Duration::from_millis(100);
 
-type Job = (Ask, oneshot::Sender<Reply>);
+/// A request, with the process that sent it.
+type Job = (Option<u32>, Ask, oneshot::Sender<Reply>);
+
+/// Carries out a command line for the sandbox it comes from, none for a person.
+pub trait Run: FnMut(&mut Workit, Option<SandboxId>, Command) -> Output {}
+impl<F: FnMut(&mut Workit, Option<SandboxId>, Command) -> Output> Run for F {}
 
 /// Ends the server serving `home`, if one runs, and waits until it has.
 /// Its agents run again when the next server starts. Returns whether one ran.
@@ -56,7 +63,7 @@ pub fn stop(home: &Path) -> Result<bool, Error> {
 pub fn serve(
     home: PathBuf,
     programs: Programs,
-    run: impl FnMut(&mut Workit, Command) -> Output + Send + 'static,
+    run: impl Run + Send + 'static,
 ) -> Result<(), Error> {
     std::fs::create_dir_all(&home)?;
     let mut lock = File::options().create(true).truncate(false).write(true).open(home.join(LOCK))?;
@@ -92,7 +99,7 @@ fn own(
     home: PathBuf,
     programs: Programs,
     queue: Receiver<Job>,
-    mut run: impl FnMut(&mut Workit, Command) -> Output,
+    mut run: impl Run,
     started: Sender<Result<(), Error>>,
 ) {
     let mut workit = match Workit::start(home, programs) {
@@ -102,7 +109,10 @@ fn own(
     started.send(Ok(())).unwrap_or(());
     loop {
         match queue.recv_timeout(EXITS_EVERY) {
-            Ok((ask, reply)) => reply.send(answer_ask(&mut workit, &mut run, ask)).unwrap_or(()),
+            Ok((peer, ask, reply)) => {
+                let caller = peer.and_then(|pid| workit.sandbox_of(pid));
+                reply.send(answer_ask(&mut workit, &mut run, caller, ask)).unwrap_or(())
+            }
             Err(RecvTimeoutError::Timeout) => {}
             Err(RecvTimeoutError::Disconnected) => return,
         }
@@ -117,9 +127,9 @@ fn own(
 }
 
 /// Answers one request; a command line is the CLI's to run.
-fn answer_ask(workit: &mut Workit, run: &mut impl FnMut(&mut Workit, Command) -> Output, ask: Ask) -> Reply {
+fn answer_ask(workit: &mut Workit, run: &mut impl Run, caller: Option<SandboxId>, ask: Ask) -> Reply {
     let replied = match ask {
-        Ask::Run(command) => return Reply::Output(run(workit, command)),
+        Ask::Run(command) => return Reply::Output(run(workit, caller, command)),
         Ask::Overview => workit.overview().map(Reply::Overview),
         Ask::LaunchDesk => workit.launch_desk().map(opened),
         Ask::Launch { work } => collect_garbage(workit).and_then(|()| workit.launch(work.as_str().into())).map(opened),
@@ -146,6 +156,7 @@ fn collect_garbage(workit: &Workit) -> Result<(), Error> {
 
 /// Answers the connection's requests until the client closes it.
 async fn answer(mut stream: UnixStream, jobs: Sender<Job>, build: u64) -> io::Result<()> {
+    let peer = stream.peer_cred()?.pid().and_then(|pid| u32::try_from(pid).ok());
     loop {
         let length = match stream.read_u32_le().await {
             Ok(length) => length,
@@ -158,7 +169,7 @@ async fn answer(mut stream: UnixStream, jobs: Sender<Job>, build: u64) -> io::Re
         let reply = if request.build == build {
             let (reply, replied) = oneshot::channel();
             let stopped = || io::Error::other("the server stopped");
-            jobs.send((request.ask, reply)).map_err(|_| stopped())?;
+            jobs.send((peer, request.ask, reply)).map_err(|_| stopped())?;
             replied.await.map_err(|_| stopped())?
         } else {
             Reply::Refused("the server runs another build of workit; run `workit server stop` and try again".into())
