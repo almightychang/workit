@@ -249,8 +249,8 @@ the disk holds only the work that is active. The formal model is in `spec/work.q
 - Enter or a double-click attaches to the Work's agent. If no agent runs, it delegates
   the Work. Attached, the sandbox's screen fills the TUI and every key goes to it except
   Ctrl-Space, which leaves it.
-- Space brings up the Desk from any view, filling the TUI like an attached agent, and
-  Ctrl-Space leaves it as it leaves an agent.
+- Space brings up the Desk from any view, in a box over the list, and Ctrl-Space leaves
+  it as it leaves an agent. Every key but Ctrl-Space goes to the Desk while it is up.
   - The TUI starts the Desk whenever it finds it stopped.
   - The top line shows what the Desk asks, the same way a row does.
 - d pauses the selected Work's agent, asking first if it is working. The agent stops

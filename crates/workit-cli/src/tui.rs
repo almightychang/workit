@@ -43,7 +43,7 @@ fn drive(terminal: &mut DefaultTerminal, server: &mut Server) -> io::Result<()> 
             overview_at = Instant::now();
         }
         if let Some(sandbox) = app.attached.clone() {
-            let (cols, rows) = view::screen_size(terminal.size()?.into());
+            let (cols, rows) = view::screen_size(&app, terminal.size()?.into());
             match server.ask(Ask::Screen { sandbox, cols, rows })? {
                 Reply::Screen(frame) => app.screen = Some(frame),
                 Reply::Refused(_) => {

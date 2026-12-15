@@ -51,7 +51,7 @@ struct Fold<'a> {
 
 /// Draws the app; `tick` counts tenths of a second and moves the icons.
 pub fn draw(screen: &mut Screen, app: &App, tick: usize) {
-    if app.attached.is_some() {
+    if app.attached.is_some() && !app.desk_focused() {
         let [body, foot] = Split::vertical([Constraint::Fill(1), Constraint::Length(1)]).areas(screen.area());
         draw_attached(screen, app, body, foot);
         return;
@@ -74,6 +74,25 @@ pub fn draw(screen: &mut Screen, app: &App, tick: usize) {
     if let Some(line) = app.pausing.as_ref().and_then(|id| app.lines.iter().find(|line| &line.id == id)) {
         ask_to_pause(screen, line);
     }
+    if app.desk_focused() {
+        draw_desk(screen, app);
+    }
+}
+
+/// The Desk, over the list it works on.
+fn draw_desk(screen: &mut Screen, app: &App) {
+    let area = desk_area(screen.area());
+    let keys = Text::styled(" [^Space] back ", DIM).right_aligned();
+    let block = Block::bordered().border_type(BorderType::Rounded).border_style(Style::new().fg(Color::Cyan)).title(" Desk ").title_bottom(keys);
+    screen.render_widget(Clear, area);
+    if let Some(frame) = &app.screen {
+        paint(screen, frame, block.inner(area));
+    }
+    screen.render_widget(block, area);
+}
+
+fn desk_area(screen: Rect) -> Rect {
+    screen.centered(Constraint::Percentage(85), Constraint::Percentage(85))
 }
 
 /// The selected Work's history and dependencies, then its ticket, over most
@@ -151,8 +170,13 @@ fn areas(screen: Rect) -> [Rect; 3] {
     [head, body, foot]
 }
 
-/// The size of an attached sandbox's screen: all but the bottom line.
-pub fn screen_size(area: Rect) -> (u16, u16) {
+/// The size of the attached sandbox's screen: inside the Desk's box, or all
+/// but the bottom line for a Work's agent.
+pub fn screen_size(app: &App, area: Rect) -> (u16, u16) {
+    if app.desk_focused() {
+        let inside = desk_area(area).inner(Margin { horizontal: 1, vertical: 1 });
+        return (inside.width, inside.height);
+    }
     (area.width, area.height.saturating_sub(1))
 }
 
@@ -335,14 +359,13 @@ fn footer(app: &App) -> Text<'static> {
     if let Some(notice) = &app.notice {
         return Text::styled(notice.clone(), BLOCKED);
     }
-    let selected = app.selected_line().map(|line| format!("{} {}  {}   ", line.id, project(line), line.title)).unwrap_or_default();
     let keys = match app.selected_line() {
         Some(line) if line.agent.is_some() => "[Enter] attach  [d] pause",
         Some(line) if line.workspace.is_some() && line.conversation => "[Enter] resume  [x] release",
         Some(line) if line.workspace.is_some() => "[Enter] delegate  [x] release",
         _ => "[Enter] delegate",
     };
-    Text::from(vec![Span::raw(selected), Span::styled(format!("{keys}  [Tab] details  [Space] Desk  [q] quit"), DIM)])
+    Text::styled(format!("{keys}  [Tab] details  [Space] Desk  [q] quit"), DIM)
 }
 
 fn draw_attached(screen: &mut Screen, app: &App, body: Rect, foot: Rect) {
@@ -352,7 +375,6 @@ fn draw_attached(screen: &mut Screen, app: &App, body: Rect, foot: Rect) {
     let line = app.lines.iter().find(|line| line.agent.as_ref().map(|agent| &agent.sandbox) == app.attached.as_ref());
     let title = match line {
         Some(line) => format!("{}  {}", line.id, line.title),
-        None if app.desk_focused() => "Desk".into(),
         None => app.attached.clone().unwrap_or_default(),
     };
     let bar = Text::from(vec![Span::raw(format!("{title}   ")), Span::styled("[^Space] back", DIM)]);
