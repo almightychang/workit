@@ -5,7 +5,7 @@ use ratatui::Frame as Screen;
 use ratatui::layout::{Constraint, Layout as Split, Margin, Position, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line as Text, Span};
-use ratatui::widgets::{Block, BorderType, Clear, Padding, Paragraph, Wrap};
+use ratatui::widgets::{Block, BorderType, Cell, Clear, Padding, Paragraph, Row, Table, TableState, Wrap};
 use workit_core::work::Status;
 use workit_protocol::{Frame, Line, ProgramStatus, Workspace};
 
@@ -23,25 +23,31 @@ const STATUS: usize = 2;
 /// The width of a folded Works column, which shows its icon and count.
 const FOLDED: u16 = 5;
 
-/// Where the headings and the Works' rows go, and how each row reads.
+/// Where each list of Works goes, so drawing and clicking agree.
 struct Layout<'a> {
-    headings: Vec<(Rect, Text<'static>)>,
-    boxes: Vec<Boxed>,
+    panels: Vec<Panel<'a>>,
     /// Folded Works columns, each opening at its first Work when clicked.
-    folds: Vec<(Rect, &'a Line)>,
-    rows: Vec<(Rect, &'a Line)>,
+    folds: Vec<Fold<'a>>,
 }
 
-/// A Works column's box, with how many of its Works are scrolled out of
-/// sight above and below.
-struct Boxed {
+/// A box of Works drawn as a table, scrolled to keep the selected one in
+/// sight, lit when it holds it, and counting the Works out of sight.
+struct Panel<'a> {
     area: Rect,
     title: Text<'static>,
-    /// A table's column names, on the box's first line.
-    labels: Option<Text<'static>>,
-    border: Color,
-    above: usize,
-    below: usize,
+    lines: Vec<&'a Line>,
+    /// Where the selected Work is among `lines`, if it is there.
+    selected: Option<usize>,
+    /// Whether the table's first line names its columns.
+    labels: bool,
+}
+
+/// A folded Works column: its status icon and how many Works it holds.
+struct Fold<'a> {
+    area: Rect,
+    status: Status,
+    count: usize,
+    first: Option<&'a Line>,
 }
 
 /// Draws the app; `tick` counts tenths of a second and moves the icons.
@@ -54,37 +60,14 @@ pub fn draw(screen: &mut Screen, app: &App, tick: usize) {
     let [head, body, foot] = areas(screen.area());
     screen.render_widget(header(app, tick), head);
     let layout = layout(app, body);
-    for (area, text) in &layout.headings {
-        screen.render_widget(text.clone(), *area);
+    for panel in &layout.panels {
+        draw_panel(screen, app.tab, panel, tick);
     }
-    for boxed in &layout.boxes {
-        let hidden = |arrow: &str, count: usize| Text::from(if count > 0 { format!(" {arrow} {count} ") } else { String::new() }).right_aligned();
-        let block = Block::bordered()
-            .border_type(BorderType::Rounded)
-            .border_style(boxed.border)
-            .title(boxed.title.clone())
-            .title_top(hidden("↑", boxed.above))
-            .title_bottom(hidden("↓", boxed.below));
-        screen.render_widget(block, boxed.area);
-        if let Some(labels) = &boxed.labels {
-            screen.render_widget(labels.clone(), boxed.area.inner(Margin::new(1, 1)));
-        }
-    }
-    for (area, line) in &layout.rows {
-        let selected = app.selected.as_ref() == Some(&line.id);
-        let text = match app.tab {
-            Tab::Inbox => inbox_row(line, area.width, tick),
-            Tab::Works => work_row(line, tick),
-            Tab::Agents => resources_row(line, area.width, tick),
-        };
-        screen.render_widget(text, *area);
-        if selected {
-            screen.buffer_mut().set_style(*area, Style::new().fg(Color::Black).bg(Color::Cyan).add_modifier(Modifier::BOLD));
-        }
-    }
-    if let Some(boxed) = layout.boxes.first().filter(|_| layout.rows.is_empty() && app.tab != Tab::Works) {
-        let empty = if app.tab == Tab::Inbox { "Nothing needs you." } else { "No Work has a workspace." };
-        screen.render_widget(Text::styled(empty, DIM), boxed.area.inner(Margin::new(1, 1)));
+    for fold in &layout.folds {
+        screen.render_widget(Block::bordered().border_type(BorderType::Rounded).border_style(DIM), fold.area);
+        let [icon, count] = Split::vertical([Constraint::Length(1); 2]).areas(fold.area.inner(Margin::new(1, 1)));
+        screen.render_widget(Text::from(vec![Span::raw(" "), progress(fold.status)]), icon);
+        screen.render_widget(Text::raw(format!("{:^3}", fold.count)), count);
     }
     screen.render_widget(footer(app), foot);
     if let Some(details) = &app.details {
@@ -157,7 +140,9 @@ pub fn work_at(app: &App, area: Rect, column: u16, row: u16) -> Option<String> {
     let [_, body, _] = areas(area);
     let at = Position { x: column, y: row };
     let layout = layout(app, body);
-    layout.rows.into_iter().chain(layout.folds).find(|(area, _)| area.contains(at)).map(|(_, line)| line.id.clone())
+    let in_panel = layout.panels.iter().find_map(|panel| panel.line_at(at));
+    let in_fold = || layout.folds.iter().find(|fold| fold.area.contains(at)).and_then(|fold| fold.first);
+    in_panel.or_else(in_fold).map(|line| line.id.clone())
 }
 
 /// The header, the list and the footer, with room around and between them.
@@ -174,66 +159,129 @@ pub fn screen_size(area: Rect) -> (u16, u16) {
 }
 
 fn layout<'a>(app: &'a App, body: Rect) -> Layout<'a> {
-    let mut layout = Layout { headings: Vec::new(), boxes: Vec::new(), folds: Vec::new(), rows: Vec::new() };
+    let panel = |name: &str, icon: Option<Span<'static>>, lines: Vec<&'a Line>, area: Rect| {
+        Panel::new(name, icon, lines, app.selected.as_deref(), app.tab == Tab::Agents, area)
+    };
     match app.tab {
-        Tab::Inbox => layout.place(column(None, "Inbox", None, app.inbox(), app.selected.as_deref(), body)),
-        Tab::Agents => {
-            let names = resource_columns(["agent", "sbx", "up", "cpu", "mem", "disk"].map(String::from));
-            let indent = usize::from(body.width.saturating_sub(2)).saturating_sub(RESOURCES);
-            let all = app.all();
-            let labels = (!all.is_empty()).then(|| Text::styled(format!("{:indent$}{names}", ""), DIM));
-            layout.place(column(None, "Agents", labels, all, app.selected.as_deref(), body));
-        }
+        Tab::Inbox => Layout { panels: vec![panel("Inbox", None, app.inbox(), body)], folds: Vec::new() },
+        Tab::Agents => Layout { panels: vec![panel("Agents", None, app.all(), body)], folds: Vec::new() },
         Tab::Works => {
             let wide = |at: usize| (app.first_open..app.first_open + OPEN).contains(&at);
             let widths = (0..COLUMNS.len()).map(|at| if wide(at) { Constraint::Fill(1) } else { Constraint::Length(FOLDED) });
             let areas = Split::horizontal(widths).spacing(1).split(body);
-            for (at, ((column, status), area)) in app.columns().into_iter().zip(COLUMNS).zip(areas.iter()).enumerate() {
-                if !wide(at) {
-                    layout.boxes.push(Boxed { area: *area, title: Text::default(), labels: None, border: DIM, above: 0, below: 0 });
-                    let inside = area.inner(Margin::new(1, 1));
-                    layout.headings.push((Rect { height: 1, ..inside }, Text::from(vec![Span::raw(" "), progress(status)])));
-                    layout.headings.push((Rect { y: inside.y + 1, height: 1, ..inside }, Text::raw(format!("{:^3}", column.len()))));
-                    layout.folds.extend(column.first().map(|line| (*area, *line)));
-                    continue;
+            let mut layout = Layout { panels: Vec::new(), folds: Vec::new() };
+            for (at, ((lines, status), area)) in app.columns().into_iter().zip(COLUMNS).zip(areas.iter()).enumerate() {
+                if wide(at) {
+                    layout.panels.push(panel(&status.to_string(), Some(progress(status)), lines, *area));
+                } else {
+                    layout.folds.push(Fold { area: *area, status, count: lines.len(), first: lines.first().copied() });
                 }
-                layout.place(self::column(Some(progress(status)), &status.to_string(), None, column, app.selected.as_deref(), *area));
             }
+            layout
         }
     }
-    layout
 }
 
-/// One line per Work from the top of `area`, as many as fit.
-impl<'a> Layout<'a> {
-    fn place(&mut self, (boxed, rows): (Boxed, Vec<(Rect, &'a Line)>)) {
-        self.boxes.push(boxed);
-        self.rows.extend(rows);
+impl<'a> Panel<'a> {
+    fn new(name: &str, icon: Option<Span<'static>>, lines: Vec<&'a Line>, selected: Option<&str>, labelled: bool, area: Rect) -> Panel<'a> {
+        let selected = lines.iter().position(|line| Some(line.id.as_str()) == selected);
+        let heading = if selected.is_some() { bold(Color::Cyan) } else { bold(Color::Blue) };
+        let title = [Span::raw(" ")].into_iter().chain(icon).chain([Span::styled(format!("{name} ({}) ", lines.len()), heading)]);
+        Panel { area, title: Text::from(title.collect::<Vec<_>>()), labels: labelled && !lines.is_empty(), lines, selected }
+    }
+
+    /// Where the rows go: inside the border, under the labels.
+    fn rows(&self) -> Rect {
+        let inside = self.area.inner(Margin::new(1, 1));
+        let top = u16::from(self.labels);
+        Rect { y: inside.y + top, height: inside.height.saturating_sub(top), ..inside }
+    }
+
+    /// How many Works are scrolled out of sight above and below: the
+    /// selected one sits at the bottom once it would fall below.
+    fn hidden(&self) -> (usize, usize) {
+        let height = usize::from(self.rows().height);
+        let above = (self.selected.unwrap_or(0) + 1).saturating_sub(height);
+        (above, self.lines.len().saturating_sub(above + height))
+    }
+
+    fn line_at(&self, at: Position) -> Option<&'a Line> {
+        let rows = self.rows();
+        rows.contains(at).then(|| self.lines.get(self.hidden().0 + usize::from(at.y - rows.y)).copied()).flatten()
     }
 }
 
-/// A box of Works in `area`, one per line under its labels if it has any,
-/// scrolled to keep the selected one in sight and lit when it holds it:
-/// where its border and each row go.
-fn column<'a>(
-    icon: Option<Span<'static>>,
-    name: &str,
-    labels: Option<Text<'static>>,
-    lines: Vec<&'a Line>,
-    selected: Option<&str>,
-    area: Rect,
-) -> (Boxed, Vec<(Rect, &'a Line)>) {
-    let at = lines.iter().position(|line| Some(line.id.as_str()) == selected);
-    let (border, heading) = if at.is_some() { (Color::Cyan, bold(Color::Cyan)) } else { (DIM, bold(Color::Blue)) };
-    let title = Text::from([Span::raw(" ")].into_iter().chain(icon).chain([Span::styled(format!("{name} ({}) ", lines.len()), heading)]).collect::<Vec<_>>());
-    let inside = area.inner(Margin::new(1, 1));
-    let top = u16::from(labels.is_some());
-    let inside = Rect { y: inside.y + top, height: inside.height.saturating_sub(top), ..inside };
-    let height = usize::from(inside.height);
-    let skip = (at.unwrap_or(0) + 1).saturating_sub(height);
-    let below = lines.len().saturating_sub(skip + height);
-    let rows = (inside.y..).map(|y| Rect { y, height: 1, ..inside }).zip(lines.into_iter().skip(skip).take(height)).collect();
-    (Boxed { area, title, labels, border, above: skip, below }, rows)
+/// A panel's box and its table, the view's columns, the selected row lit.
+fn draw_panel(screen: &mut Screen, tab: Tab, panel: &Panel, tick: usize) {
+    let (above, below) = panel.hidden();
+    let hidden = |arrow: &str, count: usize| Text::from(if count > 0 { format!(" {arrow} {count} ") } else { String::new() }).right_aligned();
+    let border = if panel.selected.is_some() { Color::Cyan } else { DIM };
+    let block = Block::bordered()
+        .border_type(BorderType::Rounded)
+        .border_style(border)
+        .title(panel.title.clone())
+        .title_top(hidden("↑", above))
+        .title_bottom(hidden("↓", below));
+    let fields = fields(tab);
+    let rows = panel.lines.iter().map(|line| Row::new(cells(tab, line, tick)));
+    let mut table = Table::new(rows, fields.iter().map(|field| field.0))
+        .column_spacing(0)
+        .block(block)
+        .row_highlight_style(Style::new().fg(Color::Black).bg(Color::Cyan).add_modifier(Modifier::BOLD));
+    if panel.labels {
+        table = table.header(Row::new(fields.iter().map(|(_, label)| Cell::from(label.clone()))).style(DIM));
+    }
+    screen.render_stateful_widget(table, panel.area, &mut TableState::new().with_selected(panel.selected));
+    if panel.lines.is_empty() && tab != Tab::Works {
+        let empty = if tab == Tab::Inbox { "Nothing needs you." } else { "No Work has a workspace." };
+        screen.render_widget(Text::styled(empty, DIM), panel.rows());
+    }
+}
+
+/// Each column of a view's table: its width, and its label.
+fn fields(tab: Tab) -> Vec<(Constraint, Text<'static>)> {
+    let left = |width: u16, label: &'static str| (Constraint::Length(width), Text::raw(label));
+    let right = |width: u16, label: &'static str| (Constraint::Length(width), Text::raw(label).right_aligned());
+    let title = (Constraint::Fill(1), Text::default());
+    let work = [left(2, ""), left(2, ""), left(16, ""), title];
+    match tab {
+        Tab::Works => vec![left(2, ""), (Constraint::Fill(1), Text::default())],
+        Tab::Inbox => [work.to_vec(), vec![right(16, "")]].concat(),
+        Tab::Agents => [work.to_vec(), vec![left(9, "agent"), right(3, "sbx"), right(6, "up"), right(6, "cpu"), right(7, "mem"), right(7, "disk")]].concat(),
+    }
+}
+
+/// A Work's cells in a view's table, as `fields` lays them out.
+fn cells(tab: Tab, line: &Line, tick: usize) -> Vec<Cell<'static>> {
+    let agent = icon(attention(line), tick);
+    let work = || [agent.clone().into(), progress(line.status).into(), Span::styled(clip(project(line), 15), Color::Magenta).into(), Cell::from(line.title.clone())];
+    match tab {
+        Tab::Works => vec![agent.clone().into(), Text::from(vec![Span::styled(format!("{} ", project(line)), Color::Magenta), Span::raw(line.title.clone())]).into()],
+        Tab::Inbox => {
+            let (state, color) = match report(line) {
+                Some(report) if report.status == ProgramStatus::Working => ("working".to_owned(), WORKING),
+                Some(report) => (format!("{} {}", word(report.status), ago(report.ago)), WAITING),
+                None => ("starting".to_owned(), DIM),
+            };
+            [work().to_vec(), vec![Text::styled(state, color).right_aligned().into()]].concat()
+        }
+        Tab::Agents => {
+            let (agent, workspace) = (line.agent.as_ref(), line.workspace.as_ref());
+            let right = |text: String| Cell::from(Text::raw(text).right_aligned());
+            [
+                work().to_vec(),
+                vec![
+                    Cell::from(clip(&agent.map_or("-".into(), |agent| agent.program.clone()), 8)),
+                    right(workspace.map_or(0, |workspace| workspace.sandboxes).to_string()),
+                    right(agent.map_or("-".into(), |agent| ago(agent.running))),
+                    right(workspace.and_then(|workspace| workspace.cpu).map_or("-".into(), |cpu| format!("{cpu}%"))),
+                    right(bytes(workspace.and_then(|workspace| workspace.memory))),
+                    right(bytes(workspace.and_then(|workspace| workspace.disk))),
+                ],
+            ]
+            .concat()
+        }
+    }
 }
 
 fn bold(color: Color) -> Style {
@@ -268,50 +316,6 @@ fn header(app: &App, tick: usize) -> Text<'static> {
     ])
 }
 
-fn inbox_row(line: &Line, width: u16, tick: usize) -> Text<'static> {
-    let (state, color) = match report(line) {
-        Some(report) if report.status == ProgramStatus::Working => ("working".to_owned(), WORKING),
-        Some(report) => (format!("{} {}", word(report.status), ago(report.ago)), WAITING),
-        None => ("starting".to_owned(), DIM),
-    };
-    let title_width = usize::from(width).saturating_sub(AGENT + STATUS + 16 + 16);
-    Text::from(vec![
-        icon(attention(line), tick),
-        progress(line.status),
-        Span::styled(format!("{:<16}", clip(project(line), 15)), Color::Magenta),
-        Span::raw(format!("{:<title_width$}", clip(&line.title, title_width.saturating_sub(1)))),
-        Span::styled(format!("{state:>15} "), color),
-    ])
-}
-
-/// The width of the resource columns at the right of the All table.
-const RESOURCES: usize = 9 + 4 + 6 + 6 + 7 + 7;
-
-fn resources_row(line: &Line, width: u16, tick: usize) -> Text<'static> {
-    let title_width = usize::from(width).saturating_sub(AGENT + STATUS + 16 + RESOURCES);
-    let agent = line.agent.as_ref();
-    let workspace = line.workspace.as_ref();
-    let columns = [
-        agent.map_or("-".into(), |agent| agent.program.clone()),
-        workspace.map_or(0, |workspace| workspace.sandboxes).to_string(),
-        agent.map_or("-".into(), |agent| ago(agent.running)),
-        workspace.and_then(|workspace| workspace.cpu).map_or("-".into(), |cpu| format!("{cpu}%")),
-        bytes(workspace.and_then(|workspace| workspace.memory)),
-        bytes(workspace.and_then(|workspace| workspace.disk)),
-    ];
-    Text::from(vec![
-        icon(attention(line), tick),
-        progress(line.status),
-        Span::styled(format!("{:<16}", clip(project(line), 15)), Color::Magenta),
-        Span::raw(format!("{:<title_width$}", clip(&line.title, title_width.saturating_sub(1)))),
-        Span::raw(resource_columns(columns)),
-    ])
-}
-
-fn resource_columns([agent, sandboxes, up, cpu, memory, disk]: [String; 6]) -> String {
-    format!("{:<9}{sandboxes:>3} {up:>5} {cpu:>5} {memory:>6} {disk:>6} ", clip(&agent, 8))
-}
-
 fn bytes(bytes: Option<u64>) -> String {
     let Some(bytes) = bytes else { return "-".into() };
     let units = [("G", 1 << 30), ("M", 1 << 20), ("K", 1 << 10)];
@@ -320,10 +324,6 @@ fn bytes(bytes: Option<u64>) -> String {
         Some((unit, size)) => format!("{}{unit}", bytes / size),
         None => format!("{bytes}B"),
     }
-}
-
-fn work_row(line: &Line, tick: usize) -> Text<'static> {
-    Text::from(vec![icon(attention(line), tick), Span::styled(format!("{} ", project(line)), Color::Magenta), Span::raw(line.title.clone())])
 }
 
 /// What an agent asks of a person: to look (red !), nothing for now
