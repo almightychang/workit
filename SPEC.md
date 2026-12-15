@@ -67,6 +67,7 @@ the disk holds only the work that is active. The formal model is in `spec/work.q
 - It delegates with `workit launch <id>`, which runs a Work's agent as the TUI's Enter
   does. A person may run it too.
 - `workit me` in its sandbox says it is the Desk and prints its guide.
+- Nothing stops it. If its program exits, the TUI starts it again.
 
 ## Projects and disk
 
@@ -122,6 +123,8 @@ the disk holds only the work that is active. The formal model is in `spec/work.q
 - A sandbox runs on a terminal the server keeps. A person's sandbox runs their shell.
 - Claude runs with `--dangerously-skip-permissions`, since the sandbox keeps it in
   bounds.
+- Codex is not supported yet: it gets no guide and reports no status. What is known of
+  it is kept here for when it is.
 - Codex runs with `--no-daemon`, because its daemon escapes the sandbox. Its own
   sandbox is off.
 - Claude cannot save `~/.claude.json` from inside a sandbox. It writes a new file
