@@ -37,6 +37,8 @@ struct Layout<'a> {
 struct Boxed {
     area: Rect,
     title: Text<'static>,
+    /// A table's column names, on the box's first line.
+    labels: Option<Text<'static>>,
     border: Color,
     above: usize,
     below: usize,
@@ -64,6 +66,9 @@ pub fn draw(screen: &mut Screen, app: &App, tick: usize) {
             .title_top(hidden("↑", boxed.above))
             .title_bottom(hidden("↓", boxed.below));
         screen.render_widget(block, boxed.area);
+        if let Some(labels) = &boxed.labels {
+            screen.render_widget(labels.clone(), boxed.area.inner(Margin::new(1, 1)));
+        }
     }
     for (area, line) in &layout.rows {
         let selected = app.selected.as_ref() == Some(&line.id);
@@ -171,14 +176,13 @@ pub fn screen_size(area: Rect) -> (u16, u16) {
 fn layout<'a>(app: &'a App, body: Rect) -> Layout<'a> {
     let mut layout = Layout { headings: Vec::new(), boxes: Vec::new(), folds: Vec::new(), rows: Vec::new() };
     match app.tab {
-        Tab::Inbox => layout.place(column(None, "Inbox", app.inbox(), app.selected.as_deref(), body)),
+        Tab::Inbox => layout.place(column(None, "Inbox", None, app.inbox(), app.selected.as_deref(), body)),
         Tab::Agents => {
-            let [labels, list] = Split::vertical([Constraint::Length(1), Constraint::Fill(1)]).areas(body);
-            let labels = labels.inner(Margin::new(1, 0));
             let names = resource_columns(["agent", "sbx", "up", "cpu", "mem", "disk"].map(String::from));
-            let indent = usize::from(labels.width).saturating_sub(RESOURCES);
-            layout.headings.push((labels, Text::styled(format!("{:indent$}{names}", ""), DIM)));
-            layout.place(column(None, "Agents", app.all(), app.selected.as_deref(), list));
+            let indent = usize::from(body.width.saturating_sub(2)).saturating_sub(RESOURCES);
+            let all = app.all();
+            let labels = (!all.is_empty()).then(|| Text::styled(format!("{:indent$}{names}", ""), DIM));
+            layout.place(column(None, "Agents", labels, all, app.selected.as_deref(), body));
         }
         Tab::Works => {
             let wide = |at: usize| (app.first_open..app.first_open + OPEN).contains(&at);
@@ -186,14 +190,14 @@ fn layout<'a>(app: &'a App, body: Rect) -> Layout<'a> {
             let areas = Split::horizontal(widths).spacing(1).split(body);
             for (at, ((column, status), area)) in app.columns().into_iter().zip(COLUMNS).zip(areas.iter()).enumerate() {
                 if !wide(at) {
-                    layout.boxes.push(Boxed { area: *area, title: Text::default(), border: DIM, above: 0, below: 0 });
+                    layout.boxes.push(Boxed { area: *area, title: Text::default(), labels: None, border: DIM, above: 0, below: 0 });
                     let inside = area.inner(Margin::new(1, 1));
                     layout.headings.push((Rect { height: 1, ..inside }, Text::from(vec![Span::raw(" "), progress(status)])));
                     layout.headings.push((Rect { y: inside.y + 1, height: 1, ..inside }, Text::raw(format!("{:^3}", column.len()))));
                     layout.folds.extend(column.first().map(|line| (*area, *line)));
                     continue;
                 }
-                layout.place(self::column(Some(progress(status)), &status.to_string(), column, app.selected.as_deref(), *area));
+                layout.place(self::column(Some(progress(status)), &status.to_string(), None, column, app.selected.as_deref(), *area));
             }
         }
     }
@@ -208,18 +212,28 @@ impl<'a> Layout<'a> {
     }
 }
 
-/// A box of Works in `area`, one per line, scrolled to keep the selected one
-/// in sight and lit when it holds it: where its border and each row go.
-fn column<'a>(icon: Option<Span<'static>>, name: &str, lines: Vec<&'a Line>, selected: Option<&str>, area: Rect) -> (Boxed, Vec<(Rect, &'a Line)>) {
+/// A box of Works in `area`, one per line under its labels if it has any,
+/// scrolled to keep the selected one in sight and lit when it holds it:
+/// where its border and each row go.
+fn column<'a>(
+    icon: Option<Span<'static>>,
+    name: &str,
+    labels: Option<Text<'static>>,
+    lines: Vec<&'a Line>,
+    selected: Option<&str>,
+    area: Rect,
+) -> (Boxed, Vec<(Rect, &'a Line)>) {
     let at = lines.iter().position(|line| Some(line.id.as_str()) == selected);
     let (border, heading) = if at.is_some() { (Color::Cyan, bold(Color::Cyan)) } else { (DIM, bold(Color::Blue)) };
     let title = Text::from([Span::raw(" ")].into_iter().chain(icon).chain([Span::styled(format!("{name} ({}) ", lines.len()), heading)]).collect::<Vec<_>>());
     let inside = area.inner(Margin::new(1, 1));
+    let top = u16::from(labels.is_some());
+    let inside = Rect { y: inside.y + top, height: inside.height.saturating_sub(top), ..inside };
     let height = usize::from(inside.height);
     let skip = (at.unwrap_or(0) + 1).saturating_sub(height);
     let below = lines.len().saturating_sub(skip + height);
     let rows = (inside.y..).map(|y| Rect { y, height: 1, ..inside }).zip(lines.into_iter().skip(skip).take(height)).collect();
-    (Boxed { area, title, border, above: skip, below }, rows)
+    (Boxed { area, title, labels, border, above: skip, below }, rows)
 }
 
 fn bold(color: Color) -> Style {
