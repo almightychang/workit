@@ -217,19 +217,17 @@ the disk holds only the work that is active. The formal model is in `spec/work.q
 
 ## TUI
 
-- The TUI has three views, switched with 1, 2 or 3. Each is one list, driven by the
-  arrow keys or the mouse.
+- The TUI has three views, switched with 1, 2 or 3, driven by the arrow keys or the
+  mouse. Every list of Works sits in a box that scrolls with the selection, counts the
+  Works out of sight above and below, and is lit while it holds the selected Work.
   - **Inbox** lists the Works whose agent waits for a person: any reported status but
     working. Works no one has looked at come first, then the longest waiting.
   - **Works** shows backlog, to-do, in-progress, in-review and done, one box each, one
     line per Work.
-    - Each box's title carries its status icon, and the box holding the selected Work
-      is lit.
+    - Each box's title carries its status icon.
     - Three boxes stay open and the others fold to their icon and count. The open boxes
       slide by one only when the selection moves past them.
     - A click on a folded box selects its first Work.
-    - A box scrolls with the selection and shows how many Works are out of sight above
-      and below.
     - Closed Works are left to the CLI.
   - **Agents** lists every Work holding a workspace with what it uses: its agent
     program and uptime, its sandboxes, and their CPU, memory and disk.

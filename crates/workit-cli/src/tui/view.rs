@@ -77,9 +77,9 @@ pub fn draw(screen: &mut Screen, app: &App, tick: usize) {
             screen.buffer_mut().set_style(*area, Style::new().fg(Color::Black).bg(Color::Cyan).add_modifier(Modifier::BOLD));
         }
     }
-    if layout.rows.is_empty() && app.tab != Tab::Works {
+    if let Some(boxed) = layout.boxes.first().filter(|_| layout.rows.is_empty() && app.tab != Tab::Works) {
         let empty = if app.tab == Tab::Inbox { "Nothing needs you." } else { "No Work has a workspace." };
-        screen.render_widget(Text::styled(empty, DIM), body);
+        screen.render_widget(Text::styled(empty, DIM), boxed.area.inner(Margin::new(1, 1)));
     }
     screen.render_widget(footer(app), foot);
     if let Some(details) = &app.details {
@@ -171,18 +171,16 @@ pub fn screen_size(area: Rect) -> (u16, u16) {
 fn layout<'a>(app: &'a App, body: Rect) -> Layout<'a> {
     let mut layout = Layout { headings: Vec::new(), boxes: Vec::new(), folds: Vec::new(), rows: Vec::new() };
     match app.tab {
-        Tab::Inbox => layout.rows = rows(app.inbox(), body),
+        Tab::Inbox => layout.place(column(None, "Inbox", app.inbox(), app.selected.as_deref(), body)),
         Tab::Agents => {
-            let all = app.all();
-            if !all.is_empty() {
-                let labels = resource_columns(["agent", "sbx", "up", "cpu", "mem", "disk"].map(String::from));
-                let indent = usize::from(body.width).saturating_sub(RESOURCES);
-                layout.headings.push((Rect { height: 1, ..body }, Text::styled(format!("{:indent$}{labels}", ""), DIM)));
-            }
-            layout.rows = rows(all, Rect { y: body.y + 1, height: body.height.saturating_sub(1), ..body });
+            let [labels, list] = Split::vertical([Constraint::Length(1), Constraint::Fill(1)]).areas(body);
+            let labels = labels.inner(Margin::new(1, 0));
+            let names = resource_columns(["agent", "sbx", "up", "cpu", "mem", "disk"].map(String::from));
+            let indent = usize::from(labels.width).saturating_sub(RESOURCES);
+            layout.headings.push((labels, Text::styled(format!("{:indent$}{names}", ""), DIM)));
+            layout.place(column(None, "Agents", app.all(), app.selected.as_deref(), list));
         }
         Tab::Works => {
-            let active = app.active_column();
             let wide = |at: usize| (app.first_open..app.first_open + OPEN).contains(&at);
             let widths = (0..COLUMNS.len()).map(|at| if wide(at) { Constraint::Fill(1) } else { Constraint::Length(FOLDED) });
             let areas = Split::horizontal(widths).spacing(1).split(body);
@@ -195,17 +193,7 @@ fn layout<'a>(app: &'a App, body: Rect) -> Layout<'a> {
                     layout.folds.extend(column.first().map(|line| (*area, *line)));
                     continue;
                 }
-                let (border, heading) = if active == Some(at) { (Color::Cyan, bold(Color::Cyan)) } else { (DIM, bold(Color::Blue)) };
-                let title = Text::from(vec![Span::raw(" "), progress(status), Span::styled(format!("{status} ({}) ", column.len()), heading)]);
-                let inside = area.inner(Margin::new(1, 1));
-                let height = usize::from(inside.height);
-                let at = column.iter().position(|line| app.selected.as_ref() == Some(&line.id)).unwrap_or(0);
-                let skip = (at + 1).saturating_sub(height);
-                let below = column.len().saturating_sub(skip + height);
-                layout.boxes.push(Boxed { area: *area, title, border, above: skip, below });
-                for (row, line) in column.into_iter().skip(skip).take(height).enumerate() {
-                    layout.rows.push((Rect { y: inside.y + row as u16, height: 1, ..inside }, line));
-                }
+                layout.place(self::column(Some(progress(status)), &status.to_string(), column, app.selected.as_deref(), *area));
             }
         }
     }
@@ -213,8 +201,25 @@ fn layout<'a>(app: &'a App, body: Rect) -> Layout<'a> {
 }
 
 /// One line per Work from the top of `area`, as many as fit.
-fn rows(lines: Vec<&Line>, area: Rect) -> Vec<(Rect, &Line)> {
-    (area.y..area.bottom()).map(|y| Rect { y, height: 1, ..area }).zip(lines).collect()
+impl<'a> Layout<'a> {
+    fn place(&mut self, (boxed, rows): (Boxed, Vec<(Rect, &'a Line)>)) {
+        self.boxes.push(boxed);
+        self.rows.extend(rows);
+    }
+}
+
+/// A box of Works in `area`, one per line, scrolled to keep the selected one
+/// in sight and lit when it holds it: where its border and each row go.
+fn column<'a>(icon: Option<Span<'static>>, name: &str, lines: Vec<&'a Line>, selected: Option<&str>, area: Rect) -> (Boxed, Vec<(Rect, &'a Line)>) {
+    let at = lines.iter().position(|line| Some(line.id.as_str()) == selected);
+    let (border, heading) = if at.is_some() { (Color::Cyan, bold(Color::Cyan)) } else { (DIM, bold(Color::Blue)) };
+    let title = Text::from([Span::raw(" ")].into_iter().chain(icon).chain([Span::styled(format!("{name} ({}) ", lines.len()), heading)]).collect::<Vec<_>>());
+    let inside = area.inner(Margin::new(1, 1));
+    let height = usize::from(inside.height);
+    let skip = (at.unwrap_or(0) + 1).saturating_sub(height);
+    let below = lines.len().saturating_sub(skip + height);
+    let rows = (inside.y..).map(|y| Rect { y, height: 1, ..inside }).zip(lines.into_iter().skip(skip).take(height)).collect();
+    (Boxed { area, title, border, above: skip, below }, rows)
 }
 
 fn bold(color: Color) -> Style {
@@ -430,7 +435,7 @@ mod tests {
     use ratatui::backend::TestBackend;
     use ratatui::buffer::Buffer;
 
-    use super::super::app::tests::app;
+    use super::super::app::tests::{app, line};
     use super::*;
     use crate::tui::app::Input;
 
@@ -460,11 +465,12 @@ mod tests {
         app.update(Input::Tab(Tab::Agents));
         app.selected = Some("todo".into());
         let buffer = drawn(&app);
-        let title_at = 1 + (AGENT + STATUS + 16) as u16;
+        let first = find(&buffer, "│").unwrap().0 + 1;
+        let title_at = first + (AGENT + STATUS + 16) as u16;
         let row = |title: &str| {
             let reads = |y: u16| (0..title.len() as u16).map(|x| buffer[(title_at + x, y)].symbol()).collect::<String>() == title;
             let y = (0..SCREEN.height).find(|&y| reads(y)).unwrap();
-            let [agent, status] = [1, 1 + AGENT as u16].map(|x| &buffer[(x, y)]);
+            let [agent, status] = [first, first + AGENT as u16].map(|x| &buffer[(x, y)]);
             ((agent.symbol().to_owned(), agent.fg), (status.symbol().to_owned(), status.fg))
         };
         assert_eq!(row("work"), (("⠋".into(), WORKING), ("◔".into(), Color::Yellow)), "working: leave it");
@@ -483,5 +489,17 @@ mod tests {
         assert_eq!(work_at(&app, SCREEN, x, y).as_deref(), Some("short"), "the folded in-review column opens at its first Work");
         let (x, y) = find(&buffer, "●").unwrap();
         assert_eq!(work_at(&app, SCREEN, x, y), None, "the folded done column holds no Work");
+    }
+
+    #[test]
+    fn a_list_longer_than_its_box_scrolls_to_the_selection_and_counts_the_rest() {
+        let mut app = App::new();
+        app.lines = (10..40).map(|at| line(&format!("w{at}"), Status::InProgress, Some((ProgramStatus::Done, 100 - at)))).collect();
+        app.selected = Some("w39".into());
+        let buffer = drawn(&app);
+        assert!(find(&buffer, "w39").is_some(), "the selected Work is in sight");
+        assert!(find(&buffer, "w10").is_none());
+        let in_sight = SCREEN.height - 6;
+        assert!(find(&buffer, &format!("↑ {}", 30 - in_sight)).is_some(), "the border counts the Works above");
     }
 }
