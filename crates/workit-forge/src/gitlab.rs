@@ -1,20 +1,31 @@
 //! GitLab's REST API, https://docs.gitlab.com/api/rest/. A merge request is
 //! a pull request here. GitLab answers an ETag with 304 as GitHub does, but
 //! counts the 304 against its rate limit. A merge request carries its
-//! latest pipeline, so its ETag covers its CI too.
+//! latest pipeline, so its ETag covers its CI too. What people wrote on a
+//! thread is counted from its notes, leaving out the token's owner's and
+//! GitLab's own; notes need a token, even on a public project, so without
+//! one every person's are counted.
 
 use jiff::Timestamp;
 use serde::Deserialize;
 use workit_core::watch::{Checks, Snapshot, State};
 
-use crate::{Error, Memo, unchanged};
+use crate::{Error, Memo, by_others, unchanged};
 use crate::address::{Kind, Repository, Thread};
 use crate::http::{Auth, Http};
 
 pub fn get(http: &Http, thread: &Thread, auth: Option<&Auth>, last: Option<&Memo>) -> Result<Memo, Error> {
     let url = format!("{}/{}/{}", project(&thread.repository), collection(thread.kind), thread.number);
     match http.get::<Found>(&url, auth, last)? {
-        Some((found, etag)) => Ok(Memo { snapshot: found.into(), etag, ci: None }),
+        Some((found, etag)) => {
+            let mut snapshot = Snapshot::from(found);
+            if auth.is_some() {
+                let notes: Vec<Note> = http.list(&format!("{url}/notes"), &[], auth)?;
+                let people = notes.iter().filter(|note| !note.system);
+                snapshot.comments = by_others(auth, people.map(|note| Some(note.author.username.as_str())));
+            }
+            Ok(Memo { snapshot, etag, ci: None })
+        }
         None => unchanged(last, &url),
     }
 }
@@ -28,12 +39,14 @@ pub fn pull_requests(http: &Http, repository: &Repository, branch: &str, auth: O
 
 /// The token `glab` reads from `GITLAB_TOKEN`, sent only to the host
 /// `GITLAB_HOST` names, gitlab.com by default, as `glab` does; another
-/// host is asked without one, which reads public projects.
-pub fn auth(host: &str) -> Option<Auth> {
+/// host is asked without one, which reads public projects. And whose it is.
+pub fn auth(http: &Http, host: &str) -> Option<Auth> {
     let trusted = std::env::var("GITLAB_HOST").unwrap_or_else(|_| "gitlab.com".to_owned());
     let trusted = trusted.trim_start_matches("https://").trim_end_matches('/');
     let token = std::env::var("GITLAB_TOKEN").ok().filter(|token| !token.is_empty() && host == trusted)?;
-    Some(Auth { header: "PRIVATE-TOKEN", value: token })
+    let mut auth = Auth { header: "PRIVATE-TOKEN", value: token, owner: None };
+    auth.owner = http.fetch::<User>(&format!("https://{host}/api/v4/user"), Some(&auth)).ok().map(|user| user.username);
+    Some(auth)
 }
 
 fn project(repository: &Repository) -> String {
@@ -55,6 +68,18 @@ enum Standing {
     Merged,
     /// Short-lived, while a merge request is being merged.
     Locked,
+}
+
+/// A comment a person wrote, or one GitLab wrote of what happened.
+#[derive(Deserialize)]
+struct Note {
+    system: bool,
+    author: User,
+}
+
+#[derive(Deserialize)]
+struct User {
+    username: String,
 }
 
 /// An issue or a merge request, which GitLab describes alike; only a merge

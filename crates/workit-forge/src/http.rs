@@ -15,12 +15,13 @@ use crate::Error;
 const TIMEOUT: Duration = Duration::from_secs(30);
 const PAGE: &str = "100";
 
-/// A token, in the header its forge reads it from. It has no `Debug`, so
-/// no log prints it.
+/// A token, in the header its forge reads it from, and the login of whom
+/// it is, once asked. It has no `Debug`, so no log prints it.
 #[derive(Clone)]
 pub struct Auth {
     pub header: &'static str,
     pub value: String,
+    pub owner: Option<String>,
 }
 
 /// What the server said a response was, to ask next time whether it changed.
@@ -30,6 +31,12 @@ pub struct Etag(String);
 /// A resource as last read, and its ETag.
 pub trait Read: Sized {
     fn etag(&self) -> Option<&Etag>;
+}
+
+impl Read for Etag {
+    fn etag(&self) -> Option<&Etag> {
+        Some(self)
+    }
 }
 
 pub struct Http {
@@ -62,6 +69,12 @@ impl Http {
         }
         let etag = header(response.headers(), "etag").map(|etag| Etag(etag.to_owned()));
         Ok(Some((response.body_mut().read_json()?, etag)))
+    }
+
+    /// The resource, asked with no ETag.
+    pub fn fetch<T: DeserializeOwned>(&self, url: &str, auth: Option<&Auth>) -> Result<T, Error> {
+        let found = self.get(url, auth, None::<&Etag>)?;
+        found.map(|(found, _)| found).ok_or_else(|| Error::Status { url: url.to_owned(), status: 304, message: "not modified, though no ETag was sent".into() })
     }
 
     /// Every item of a list, page after page.

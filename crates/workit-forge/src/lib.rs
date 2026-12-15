@@ -60,9 +60,18 @@ fn unchanged<T: Clone>(last: Option<&T>, url: &str) -> Result<T, Error> {
     last.cloned().ok_or_else(|| Error::Status { url: url.to_owned(), status: 304, message })
 }
 
+/// How many of the written things someone other than the token's owner
+/// wrote, so what the owner or their agent wrote is no news to them; all
+/// of them, while the owner is not known.
+fn by_others<'a>(auth: Option<&Auth>, authors: impl IntoIterator<Item = Option<&'a str>>) -> u32 {
+    let owner = auth.and_then(|auth| auth.owner.as_deref());
+    authors.into_iter().filter(|author| owner.is_none() || *author != owner).count() as u32
+}
+
 pub struct Forge {
     http: Http,
-    /// Each host's token, read once; none to ask without one.
+    /// Each host's token and whose it is, read once; none to ask without
+    /// one.
     tokens: Mutex<BTreeMap<String, Option<Auth>>>,
 }
 
@@ -94,8 +103,8 @@ impl Forge {
     fn auth(&self, repository: &Repository) -> Option<Auth> {
         let mut tokens = self.tokens.lock().expect("no one panics holding the tokens");
         let token = tokens.entry(repository.host.clone()).or_insert_with(|| match repository.site {
-            Site::GitHub => github::auth(&repository.host),
-            Site::GitLab => gitlab::auth(&repository.host),
+            Site::GitHub => github::auth(&self.http, &repository.host),
+            Site::GitLab => gitlab::auth(&self.http, &repository.host),
         });
         token.clone()
     }

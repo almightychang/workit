@@ -1,5 +1,7 @@
-//! GitHub's REST API, https://docs.github.com/en/rest. A pull request's CI is its
-//! latest commit's checks: check runs, which GitHub Actions reports, and
+//! GitHub's REST API, https://docs.github.com/en/rest. What people wrote
+//! on a thread is counted from its comments, and on a pull request also its
+//! review comments and reviews, leaving out the token's owner's. A pull
+//! request's CI is its latest commit's checks: check runs, which GitHub Actions reports, and
 //! statuses, which other CI services report. Neither is part of the pull
 //! request, so its ETag does not cover them.
 
@@ -10,7 +12,7 @@ use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use workit_core::watch::{Checks, Snapshot, State};
 
-use crate::{Error, Memo, unchanged};
+use crate::{Error, Memo, by_others, unchanged};
 use crate::address::{Kind, Repository, Thread};
 use crate::http::{Auth, Etag, Http, Read};
 
@@ -20,7 +22,10 @@ pub fn get(http: &Http, thread: &Thread, auth: Option<&Auth>, last: Option<&Memo
         Kind::Issue => {
             let url = format!("{repos}/issues/{}", thread.number);
             match http.get::<Issue>(&url, auth, last)? {
-                Some((issue, etag)) => Ok(Memo { snapshot: issue.into(), etag, ci: None }),
+                Some((issue, etag)) => {
+                    let comments = written(http, &[format!("{url}/comments")], auth)?;
+                    Ok(Memo { snapshot: issue.snapshot(comments), etag, ci: None })
+                }
                 None => unchanged(last, &url),
             }
         }
@@ -36,7 +41,8 @@ fn pull(http: &Http, repos: &str, number: u64, auth: Option<&Auth>, last: Option
         Some((pull, etag)) => {
             let same_commit = last.and_then(|last| last.ci.clone()).filter(|ci| ci.sha == pull.head.sha);
             let ci = same_commit.unwrap_or_else(|| Ci { sha: pull.head.sha.clone(), ..Ci::default() });
-            (Snapshot::from(pull), etag, ci)
+            let lists = [format!("{repos}/issues/{number}/comments"), format!("{url}/comments"), format!("{url}/reviews")];
+            (pull.snapshot(written(http, &lists, auth)?), etag, ci)
         }
         None => {
             let last = unchanged(last, &url)?;
@@ -45,6 +51,27 @@ fn pull(http: &Http, repos: &str, number: u64, auth: Option<&Auth>, last: Option
     };
     let ci = if snapshot.state == State::Open { ci.read(http, repos, auth)? } else { ci };
     Ok(Memo { snapshot: Snapshot { checks: ci.checks(), ..snapshot }, etag, ci: Some(ci) })
+}
+
+/// How many comments or reviews in the lists others wrote.
+fn written(http: &Http, lists: &[String], auth: Option<&Auth>) -> Result<u32, Error> {
+    let mut count = 0;
+    for list in lists {
+        let written: Vec<Written> = http.list(list, &[], auth)?;
+        count += by_others(auth, written.iter().map(|written| written.user.as_ref().map(|user| user.login.as_str())));
+    }
+    Ok(count)
+}
+
+/// A comment or a review. Its author is none once their account is gone.
+#[derive(Deserialize)]
+struct Written {
+    user: Option<User>,
+}
+
+#[derive(Deserialize)]
+struct User {
+    login: String,
 }
 
 /// What a commit's checks last said, each kind with its own ETag.
@@ -166,15 +193,17 @@ pub fn pull_requests(http: &Http, repository: &Repository, branch: &str, auth: O
 }
 
 /// The token `gh` uses for the host: its environment variables first, as
-/// `gh` reads them, then what `gh auth login` stored.
-pub fn auth(host: &str) -> Option<Auth> {
+/// `gh` reads them, then what `gh auth login` stored; and whose it is.
+pub fn auth(http: &Http, host: &str) -> Option<Auth> {
     let variables = match host {
         "github.com" => ["GH_TOKEN", "GITHUB_TOKEN"],
         _ => ["GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN"],
     };
     let token = variables.iter().find_map(|variable| std::env::var(variable).ok().filter(|token| !token.is_empty()));
     let token = token.or_else(|| stored_token(host))?;
-    Some(Auth { header: "Authorization", value: format!("Bearer {token}") })
+    let mut auth = Auth { header: "Authorization", value: format!("Bearer {token}"), owner: None };
+    auth.owner = http.fetch::<User>(&format!("{}/user", api(host)), Some(&auth)).ok().map(|user| user.login);
+    Some(auth)
 }
 
 fn stored_token(host: &str) -> Option<String> {
@@ -183,12 +212,15 @@ fn stored_token(host: &str) -> Option<String> {
     (output.status.success() && !token.is_empty()).then_some(token)
 }
 
-fn repos(repository: &Repository) -> String {
-    let api = match repository.host.as_str() {
+fn api(host: &str) -> String {
+    match host {
         "github.com" => "https://api.github.com".to_owned(),
         host => format!("https://{host}/api/v3"),
-    };
-    format!("{api}/repos/{}", repository.project)
+    }
+}
+
+fn repos(repository: &Repository) -> String {
+    format!("{}/repos/{}", api(&repository.host), repository.project)
 }
 
 #[derive(Deserialize)]
@@ -212,12 +244,11 @@ struct Issue {
     title: String,
     state: Standing,
     updated_at: Timestamp,
-    comments: u32,
 }
 
-impl From<Issue> for Snapshot {
-    fn from(issue: Issue) -> Snapshot {
-        Snapshot { title: issue.title, state: issue.state.into(), updated: issue.updated_at, comments: issue.comments, checks: None }
+impl Issue {
+    fn snapshot(self, comments: u32) -> Snapshot {
+        Snapshot { title: self.title, state: self.state.into(), updated: self.updated_at, comments, checks: None }
     }
 }
 
@@ -227,8 +258,6 @@ struct Pull {
     state: Standing,
     merged_at: Option<Timestamp>,
     updated_at: Timestamp,
-    comments: u32,
-    review_comments: u32,
     head: Head,
 }
 
@@ -237,10 +266,10 @@ struct Head {
     sha: String,
 }
 
-impl From<Pull> for Snapshot {
-    fn from(pull: Pull) -> Snapshot {
-        let state = if pull.merged_at.is_some() { State::Merged } else { pull.state.into() };
-        Snapshot { title: pull.title, state, updated: pull.updated_at, comments: pull.comments + pull.review_comments, checks: None }
+impl Pull {
+    fn snapshot(self, comments: u32) -> Snapshot {
+        let state = if self.merged_at.is_some() { State::Merged } else { self.state.into() };
+        Snapshot { title: self.title, state, updated: self.updated_at, comments, checks: None }
     }
 }
 
@@ -257,21 +286,30 @@ mod tests {
     fn a_merged_pull_request_is_merged_whatever_its_state() {
         let pull: Pull = serde_json::from_str(
             r#"{"title": "t", "state": "closed", "merged_at": "2024-04-29T16:15:49Z",
-                "updated_at": "2026-11-22T16:13:03Z", "comments": 3, "review_comments": 3, "head": {"sha": "a"}}"#,
+                "updated_at": "2026-11-22T16:13:03Z", "head": {"sha": "a"}}"#,
         )
         .unwrap();
-        let snapshot = Snapshot::from(pull);
-        assert_eq!((snapshot.state, snapshot.comments), (State::Merged, 6));
+        assert_eq!(pull.snapshot(0).state, State::Merged);
     }
 
     #[test]
     fn a_closed_pull_request_is_not_merged() {
         let pull: Pull = serde_json::from_str(
             r#"{"title": "t", "state": "closed", "merged_at": null,
-                "updated_at": "2026-11-22T16:13:03Z", "comments": 0, "review_comments": 0, "head": {"sha": "a"}}"#,
+                "updated_at": "2026-11-22T16:13:03Z", "head": {"sha": "a"}}"#,
         )
         .unwrap();
-        assert_eq!(Snapshot::from(pull).state, State::Closed);
+        assert_eq!(pull.snapshot(0).state, State::Closed);
+    }
+
+    #[test]
+    fn what_the_token_owner_wrote_is_no_news() {
+        let mut auth = Auth { header: "Authorization", value: String::new(), owner: None };
+        let authors = [Some("me"), Some("reviewer"), None];
+        assert_eq!(by_others(Some(&auth), authors), 3, "while the owner is not known, everyone is someone else");
+        auth.owner = Some("me".into());
+        assert_eq!(by_others(Some(&auth), authors), 2, "a gone account is someone else");
+        assert_eq!(by_others(None, authors), 3);
     }
 
     #[test]

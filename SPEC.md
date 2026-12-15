@@ -382,8 +382,17 @@ the disk holds only the work that is active. The formal model is in `spec/work.q
   - GitLab answers 304 too, though its documentation does not say so, and counts it
     (seen on gitlab.com, 2026-12).
   - A snapshot of it holds its title, state (open, closed or merged), when it last
-    changed, how many comments it has, and its CI's result (pending, passed or
+    changed, how many comments others wrote on it, and its CI's result (pending, passed or
     failed). Whether it changed is the core's to decide.
+  - Others are anyone but the token's owner, asked once per host: the person, or their
+    agents, which use the person's token, so what they wrote is no news to them.
+    Comments are counted only when the thread itself changed, which a new comment or
+    review makes it do, though GitHub's ETag was once seen to lag a review by a few
+    seconds (2026-12).
+    - GitHub: the issue's comments, and a pull request's review comments and reviews.
+    - GitLab: the notes people wrote. Notes need a token even on a public project
+      (seen on gitlab.com, 2026-12), so without one every person's are counted.
+    - Without a token, the owner is unknown and everyone counts.
   - On GitHub, a pull request's CI is its latest commit's check runs (GitHub Actions)
     and statuses (other CI services), resources of their own that the pull request's
     ETag does not cover. While the pull request is open they are asked at every look,
