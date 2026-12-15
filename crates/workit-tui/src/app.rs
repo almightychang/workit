@@ -21,22 +21,6 @@ pub enum Tab {
     Agents,
 }
 
-/// Where a person enters a Work: its agent, one of their shells, or a new
-/// shell.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Entry {
-    Agent,
-    Shell(String),
-    NewShell,
-}
-
-/// A Work's entries as a person picks from them: its agent, its shells,
-/// then a new shell.
-pub fn entries(line: &Line) -> Vec<Entry> {
-    let shells = line.shells.iter().cloned().map(Entry::Shell);
-    std::iter::once(Entry::Agent).chain(shells).chain([Entry::NewShell]).collect()
-}
-
 #[derive(Debug, PartialEq)]
 pub enum Input {
     Up,
@@ -70,7 +54,6 @@ pub enum Input {
 pub enum Effect {
     Launch(String),
     LaunchDesk,
-    OpenShell(String),
     /// Fetches the Work's ticket for the details.
     Show(String),
     Stop(String),
@@ -104,9 +87,6 @@ pub struct App {
     pub notice: Option<String>,
     /// The Work whose working agent waits for a yes before it is paused.
     pub pausing: Option<String>,
-    /// The Work a person is entering, and the place in its entries picked so
-    /// far.
-    pub choosing: Option<(String, usize)>,
     /// The selected Work's details, shown over the list.
     pub details: Option<Details>,
     /// The first of the open Works columns, moved only when the selection
@@ -151,9 +131,6 @@ impl App {
 
     pub fn update(&mut self, input: Input) -> Vec<Effect> {
         self.notice = None;
-        if let Some((work, at)) = self.choosing.take() {
-            return self.choose(work, at, input);
-        }
         match input {
             Input::Up => self.step_vertical(-1),
             Input::Down => self.step_vertical(1),
@@ -227,41 +204,17 @@ impl App {
         self.step_vertical(0);
     }
 
-    /// Enters the selected Work: from the Inbox straight into its agent,
-    /// elsewhere asking first which entry, the agent picked.
-    fn open(&mut self) -> Vec<Effect> {
-        let Some(work) = self.selected.clone() else { return Vec::new() };
-        if self.tab == Tab::Inbox {
-            return self.enter(&work, Entry::Agent);
-        }
-        self.choosing = Some((work, 0));
-        Vec::new()
-    }
-
-    fn choose(&mut self, work: String, at: usize, input: Input) -> Vec<Effect> {
-        let Some(entries) = self.lines.iter().find(|line| line.id == work).map(entries) else { return Vec::new() };
-        let at = at.min(entries.len() - 1);
-        match input {
-            Input::Up => self.choosing = Some((work, at.saturating_sub(1))),
-            Input::Down => self.choosing = Some((work, (at + 1).min(entries.len() - 1))),
-            Input::Open => return self.enter(&work, entries[at].clone()),
-            Input::Close => {}
-            _ => self.choosing = Some((work, at)),
-        }
-        Vec::new()
-    }
-
-    /// Attaches to the entry, or starts it: the agent resuming its
+    /// Attaches to the selected Work's agent, or starts it: resuming its
     /// conversation if it has one, or delegating the Work.
-    fn enter(&mut self, work: &str, entry: Entry) -> Vec<Effect> {
-        let Some(line) = self.lines.iter().find(|line| line.id == work) else { return Vec::new() };
-        match (entry, &line.agent) {
-            (Entry::Agent, Some(agent)) => self.attached = Some(agent.sandbox.clone()),
-            (Entry::Agent, None) => return vec![Effect::Launch(work.into())],
-            (Entry::Shell(sandbox), _) => self.attached = Some(sandbox),
-            (Entry::NewShell, _) => return vec![Effect::OpenShell(work.into())],
+    fn open(&mut self) -> Vec<Effect> {
+        let Some(line) = self.selected_line() else { return Vec::new() };
+        match &line.agent {
+            Some(agent) => {
+                self.attached = Some(agent.sandbox.clone());
+                Vec::new()
+            }
+            None => vec![Effect::Launch(line.id.clone())],
         }
-        Vec::new()
     }
 
     fn step_vertical(&mut self, by: isize) {
@@ -422,31 +375,6 @@ pub(crate) mod tests {
         app.selected = Some("long".into());
         assert_eq!(app.update(Input::Open), []);
         assert_eq!(app.attached.as_deref(), Some("x-long"));
-    }
-
-    #[test]
-    fn entering_a_work_outside_the_inbox_lists_its_agent_its_shells_and_a_new_shell() {
-        let mut app = app();
-        app.tab = Tab::Works;
-        app.selected = Some("todo".into());
-        assert_eq!(app.update(Input::Open), []);
-        assert_eq!(app.choosing, Some(("todo".into(), 0)), "the agent is picked first");
-        for _ in 0..3 {
-            app.update(Input::Down);
-        }
-        assert_eq!(app.update(Input::Open), [Effect::OpenShell("todo".into())], "past the last entry stays on a new shell");
-        assert_eq!(app.choosing, None);
-
-        app.lines.iter_mut().find(|line| line.id == "todo").unwrap().shells = vec!["x-1".into(), "x-2".into()];
-        for input in [Input::Open, Input::Down, Input::Down, Input::Up, Input::Down, Input::Open] {
-            app.update(input);
-        }
-        assert_eq!(app.attached.as_deref(), Some("x-2"), "an open shell is entered again");
-        app.update(Input::Detach);
-        for input in [Input::Open, Input::Close] {
-            app.update(input);
-        }
-        assert_eq!((app.choosing.as_ref(), app.attached.as_ref()), (None, None));
     }
 
     #[test]

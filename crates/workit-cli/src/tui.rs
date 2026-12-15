@@ -76,8 +76,11 @@ fn drive(terminal: &mut DefaultTerminal, server: &mut Server) -> io::Result<()> 
 fn perform(app: &mut App, server: &mut Server, effect: Effect) -> io::Result<bool> {
     match effect {
         Effect::Quit => return Ok(true),
-        Effect::Launch(work) => attach(app, server.ask(Ask::Launch { agent: work })?)?,
-        Effect::OpenShell(work) => attach(app, server.ask(Ask::OpenShell { work })?)?,
+        Effect::Launch(work) => match server.ask(Ask::Launch { agent: work })? {
+            Reply::Opened { sandbox } => app.attached = Some(sandbox),
+            Reply::Refused(reason) => app.notice = Some(reason),
+            other => return Err(unexpected(other)),
+        },
         Effect::LaunchDesk => match server.ask(Ask::Launch { agent: Agent::Desk.to_string() })? {
             Reply::Opened { .. } => {}
             Reply::Refused(reason) => app.notice = Some(reason),
@@ -118,16 +121,6 @@ fn perform(app: &mut App, server: &mut Server, effect: Effect) -> io::Result<boo
         },
     }
     Ok(false)
-}
-
-/// Attaches to the sandbox the server opened, or tells why it did not.
-fn attach(app: &mut App, reply: Reply) -> io::Result<()> {
-    match reply {
-        Reply::Opened { sandbox } => app.attached = Some(sandbox),
-        Reply::Refused(reason) => app.notice = Some(reason),
-        other => return Err(unexpected(other)),
-    }
-    Ok(())
 }
 
 fn overview(server: &mut Server) -> io::Result<workit_protocol::Overview> {

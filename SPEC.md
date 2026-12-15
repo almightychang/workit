@@ -11,7 +11,6 @@ the disk holds only the work that is active. The formal model is in `spec/work.q
   - **Delegate**: pick a Work and start its agent.
   - **Monitor**: see which agents wait for them.
   - **Interact**: attach to an agent to talk or steer, then leave.
-  - **Work by hand**: open a shell in a Work's workspace.
   - **Ask the Desk**: talk to the one agent that belongs to no Work. It creates
     Works, keeps their status, body and relations, and delegates them.
 - Agents do the rest through the CLI: they add Works and relations, keep a Work's status
@@ -21,7 +20,7 @@ the disk holds only the work that is active. The formal model is in `spec/work.q
   stable plain output, and help written for agents. People may run it, but nothing in
   it is shaped for them. `workit` without arguments opens the TUI.
 - A person's shells run in sandboxes of their own, the same way an agent does, as many
-  per Work as they open.
+  per Work as they open. The TUI has no way in to them yet.
 - Workspaces, sandboxes and sessions follow from these actions. People never manage
   them.
 
@@ -285,17 +284,12 @@ the disk holds only the work that is active. The formal model is in `spec/work.q
   keeps this beside the status, in memory; both end with the sandbox.
 - Outside Works, a row shows the Work's status as a clock face, filling up and ripening
   from grey to green: ◌ backlog, ○ to-do, ◔ in-progress, ◕ in-review, ● done, ⊘ closed.
-- Enter or a double-click enters a Work. In the Inbox it goes straight to the Work's
-  agent. Elsewhere it asks first, in a box in the middle of the screen with the Work's
-  project and id on its border and its title inside. It lists `🤖 agent`, picked, then
-  each open shell as `💻` with its sandbox id, then
-  `💻 new shell`. ↑↓ chooses, Enter goes and Esc cancels. The agent reads `new agent`
-  until it has a conversation.
-  - The agent: attaches to it, or delegates the Work if no agent runs.
-  - A shell: attaches to it. New shell opens another.
-  - Attached, the sandbox's screen fills the TUI and every key goes to it except
-    Ctrl-Space, which leaves it. The bottom line names the Work with 🤖 or 💻, and the
-    sandbox's id, so a person can name it to an agent.
+- Enter or a double-click attaches to the Work's agent. If no agent runs, it delegates
+  the Work. Attached, the sandbox's screen fills the TUI and every key goes to it except
+  Ctrl-Space, which leaves it. The bottom line names the Work and the sandbox's id, so a
+  person can name it to an agent.
+- The TUI does not open shells yet. The server can, as OpenShell, but how a person
+  enters one is not designed.
 - The mouse over an attached screen goes to its program as in any terminal: the server
   encodes it with libghostty's encoder from the program's own mouse modes, so a
   program that never asked for the mouse gets nothing. Selecting and copying are left
