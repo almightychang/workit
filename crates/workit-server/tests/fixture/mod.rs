@@ -7,9 +7,11 @@ use std::process::Command;
 use std::time::Duration;
 
 use tempfile::TempDir;
-use workit_server::Workit;
-use workit_core::{Project, ProjectId, Work, WorkId, project, work, workspace};
+use jiff::civil::date;
+use workit_server::{Action, Workit};
+use workit_core::{Project, ProjectId, Work, WorkId};
 use workit_server::claude::Claude;
+use workit_server::store::Text;
 use workit_server::sandbox::Programs;
 
 pub fn git(cwd: &Path, args: &[&str]) -> String {
@@ -32,6 +34,10 @@ pub fn remote(dir: &TempDir) -> String {
 }
 
 /// Starts the server in `dir`, or starts it again.
+pub fn text(body: &str) -> Text {
+    Text { title: "title".into(), created: date(2026, 12, 1), body: body.into() }
+}
+
 pub fn start(dir: &TempDir) -> Workit {
     start_with(dir, None)
 }
@@ -62,12 +68,12 @@ pub fn active_work_with(dir: &TempDir, claude: Option<Claude>) -> (Workit, WorkI
     let mut workit = start_with(dir, claude);
     let project = ProjectId::new();
     let repo = Project { name: "repo".parse().unwrap(), url: url.as_str().into() };
-    workit.request(|state| project::add(state, project.clone(), repo)).unwrap();
+    workit.request(Action::AddProject { id: project.clone(), project: repo }).unwrap();
     let id = WorkId::new();
     let work = Work { project: Some(project), ..Work::default() };
-    workit.request(|state| work::create(state, id.clone(), work)).unwrap();
-    workit.request(|state| workspace::open(state, "x0".into(), id.clone())).unwrap();
-    workit.request(|state| workspace::close(state, "x0".into())).unwrap();
+    workit.request(Action::CreateWork { id: id.clone(), work, text: text("") }).unwrap();
+    workit.request(Action::OpenShell { sandbox: "x0".into(), work: id.clone() }).unwrap();
+    workit.request(Action::Close("x0".into())).unwrap();
     assert_eq!(workit.close_exited(Duration::from_secs(10)).unwrap(), Some("x0".into()), "the first shell ends");
     (workit, id)
 }

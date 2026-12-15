@@ -10,7 +10,7 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 
-use crate::Error;
+use crate::{Action, Error};
 use jiff::Timestamp;
 use jiff::civil::Date;
 use rusqlite::{Connection, OptionalExtension, Row, Transaction, TransactionBehavior, params};
@@ -108,22 +108,18 @@ impl Store {
         Ok(versions)
     }
 
-    /// Runs an action on the state and writes what it changed, and a new
-    /// version of the Work whose text it is given. Others wait until the
-    /// request commits; a refused request, or one dropped before it commits,
-    /// writes nothing.
-    pub fn request(
-        &mut self,
-        text: Option<(&WorkId, &Text)>,
-        action: impl FnOnce(&mut State) -> Result<(), Refused>,
-    ) -> Result<Pending<'_>, Error> {
+    /// Runs the action on the state and writes what it changed, and the
+    /// version of the Work it changed. Others wait until the request
+    /// commits; a refused request, or one dropped before it commits, writes
+    /// nothing.
+    pub fn request(&mut self, action: Action) -> Result<Pending<'_>, Error> {
         let transaction = self.connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let before = read(&transaction)?;
         let mut after = before.clone();
-        action(&mut after)?;
+        let version = action.run(&mut after)?;
         write(&transaction, &before, &after)?;
-        if let Some((id, text)) = text {
-            add_version(&transaction, id, &after.works[id], text)?;
+        if let Some((id, text)) = version {
+            add_version(&transaction, &id, &after.works[&id], &text)?;
         }
         Ok(Pending { transaction, before, after })
     }

@@ -13,13 +13,12 @@ use clap::{Parser, Subcommand};
 use jiff::ZonedDateTime;
 use query::Term;
 use workit_protocol::Output;
-use workit_server::Workit;
+use workit_server::{Action, Workit};
 use workit_server::claude::Claude;
 use workit_server::sandbox::{DESK_GUIDE, Programs};
 use workit_server::store::Text;
 use workit_core::{
     Actor, Agent, Program, Project, ProjectId, ProjectName, Relation, RelationKind, SandboxId, State, Status, Work, WorkId,
-    project, work, workspace,
 };
 
 const SERVER: &str = "server";
@@ -203,7 +202,7 @@ fn execute(
             let local = run.dir.join(&url);
             let url = if Path::new(&url).is_relative() && local.exists() { local.display().to_string() } else { url };
             let project = Project { name, url: url.as_str().into() };
-            workit.request(|state| project::add(state, ProjectId::new(), project))?;
+            workit.request(Action::AddProject { id: ProjectId::new(), project })?;
         }
         Command::New { title, project } => {
             check_one_line(&title)?;
@@ -213,7 +212,7 @@ fn execute(
             };
             let id = WorkId::new();
             let text = Text { title, created: ZonedDateTime::now().date(), body: String::new() };
-            workit.request_with_text(&id, &text, |state| work::create(state, id.clone(), Work { project, ..Work::default() }))?;
+            workit.request(Action::CreateWork { id: id.clone(), work: Work { project, ..Work::default() }, text })?;
             writeln!(out, "{id}")?;
         }
         Command::List { query } => {
@@ -285,7 +284,7 @@ fn execute(
                 check_committed(workit, &state, &id)?;
             }
             let actor = caller.map_or(Actor::Outside, |sandbox| Actor::Inside(sandbox.clone()));
-            workit.request_with_text(&id, &text, |state| work::apply(state, &actor, id.clone(), work))?;
+            workit.request(Action::Apply { actor, id, work, text })?;
         }
         Command::Launch { id } => {
             workit.launch(Agent::Work(id))?;
@@ -294,7 +293,7 @@ fn execute(
             if !force {
                 check_committed(workit, &workit.load()?, &id)?;
             }
-            workit.request(|state| workspace::release(state, id))?;
+            workit.request(Action::Release(id))?;
         }
         Command::Me => {
             let sandbox = caller.ok_or("not in a sandbox")?;

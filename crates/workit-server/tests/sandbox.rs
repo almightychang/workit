@@ -12,7 +12,8 @@ use workit_protocol::{Line, Mouse, MouseAction, MouseButton};
 use workit_server::Workit;
 use workit_server::claude::Claude;
 use workit_server::status::Status;
-use workit_core::{Agent, SandboxId, SessionId, workspace};
+use workit_core::{Agent, SandboxId, SessionId};
+use workit_server::Action;
 
 const PATIENCE: Duration = Duration::from_secs(10);
 
@@ -43,7 +44,7 @@ fn a_sandbox_writes_only_to_its_workspace() {
     let dir = workdir();
     let (mut workit, id) = active_work(&dir);
     let sandbox = SandboxId::from("x1");
-    workit.request(|state| workspace::open(state, sandbox.clone(), id.clone())).unwrap();
+    workit.request(Action::OpenShell { sandbox: sandbox.clone(), work: id.clone() }).unwrap();
 
     let outside = dir.path().join("outside");
     let command = format!("touch inside {}; echo done-in-$WORKIT_SANDBOX\r", outside.display());
@@ -60,7 +61,7 @@ fn a_program_reports_its_status_and_has_its_question_answered() {
     let dir = workdir();
     let (mut workit, id) = active_work(&dir);
     let sandbox = SandboxId::from("x1");
-    workit.request(|state| workspace::open(state, sandbox.clone(), id.clone())).unwrap();
+    workit.request(Action::OpenShell { sandbox: sandbox.clone(), work: id.clone() }).unwrap();
     let terminal = workit.terminal(&sandbox).unwrap();
 
     terminal.input(b"printf '\\033]7501;state=blocked:kind=question\\007'\r".to_vec());
@@ -129,7 +130,7 @@ fn a_shell_runs_what_it_is_poked_and_release_ends_every_shell() {
     let poked = dir.path().join("home/workspaces").join(id.to_string()).join("poked");
     assert!(eventually(|| poked.exists()), "{}", screen_text(&workit, &shells[0]));
 
-    workit.request(|state| workspace::release(state, id.clone())).unwrap();
+    workit.request(Action::Release(id.clone())).unwrap();
     assert!(shells.iter().all(|shell| workit.terminal(shell).is_none()), "the shells end with the workspace");
     assert!(workit.load().unwrap().shells.is_empty());
 }
@@ -139,7 +140,7 @@ fn a_sandbox_closes_when_its_program_ends() {
     let dir = workdir();
     let (mut workit, id) = active_work(&dir);
     let sandbox = SandboxId::from("x1");
-    workit.request(|state| workspace::open(state, sandbox.clone(), id.clone())).unwrap();
+    workit.request(Action::OpenShell { sandbox: sandbox.clone(), work: id.clone() }).unwrap();
 
     workit.terminal(&sandbox).unwrap().input(b"exit\r".to_vec());
 
@@ -152,7 +153,7 @@ fn a_sandbox_closes_when_its_program_ends() {
 fn a_restarted_server_finds_its_sandboxes_gone() {
     let dir = workdir();
     let (mut workit, id) = active_work(&dir);
-    workit.request(|state| workspace::open(state, "x1".into(), id.clone())).unwrap();
+    workit.request(Action::OpenShell { sandbox: "x1".into(), work: id.clone() }).unwrap();
     drop(workit);
 
     let workit = start(&dir);
@@ -167,14 +168,14 @@ fn launching_starts_the_works_conversation_and_resumes_it_later() {
     let dir = workdir();
     let (mut workit, id) = active_work(&dir);
     let session = SessionId::new();
-    workit.request(|state| workspace::launch(state, Agent::Work(id.clone()), "x1".into(), session.clone())).unwrap();
+    workit.request(Action::Launch { agent: Agent::Work(id.clone()), sandbox: "x1".into(), fresh: session.clone() }).unwrap();
     let command = format!("agent --session-id {session} --remote-control {id}");
     let started = wait_for_screen(&workit, &"x1".into(), &command);
     assert!(started.contains(&command), "{started}");
     assert!(started.contains(&format!("Your Work is {id}.")), "the agent is told which Work it is on: {started}");
 
-    workit.request(|state| workspace::stop(state, Agent::Work(id.clone()))).unwrap();
-    workit.request(|state| workspace::launch(state, Agent::Work(id.clone()), "x2".into(), SessionId::new())).unwrap();
+    workit.request(Action::Stop(Agent::Work(id.clone()))).unwrap();
+    workit.request(Action::Launch { agent: Agent::Work(id.clone()), sandbox: "x2".into(), fresh: SessionId::new() }).unwrap();
 
     let resumed = wait_for_screen(&workit, &"x2".into(), &format!("agent --resume {session}"));
     assert!(resumed.contains(&format!("agent --resume {session}")), "{resumed}");
@@ -187,12 +188,12 @@ fn claude_code_trusts_the_project_and_resumes_only_a_conversation_it_saved() {
     std::fs::create_dir(&home).unwrap();
     let (mut workit, id) = active_work_with(&dir, Some(Claude { home: home.clone() }));
     let session = SessionId::new();
-    workit.request(|state| workspace::launch(state, Agent::Work(id.clone()), "x1".into(), session.clone())).unwrap();
+    workit.request(Action::Launch { agent: Agent::Work(id.clone()), sandbox: "x1".into(), fresh: session.clone() }).unwrap();
     let config = std::fs::read_to_string(home.join(".claude.json")).unwrap();
     assert!(config.contains("hasTrustDialogAccepted"), "{config}");
 
-    workit.request(|state| workspace::stop(state, Agent::Work(id.clone()))).unwrap();
-    workit.request(|state| workspace::launch(state, Agent::Work(id.clone()), "x2".into(), SessionId::new())).unwrap();
+    workit.request(Action::Stop(Agent::Work(id.clone()))).unwrap();
+    workit.request(Action::Launch { agent: Agent::Work(id.clone()), sandbox: "x2".into(), fresh: SessionId::new() }).unwrap();
     let fresh = format!("agent --session-id {session}");
     assert!(wait_for_screen(&workit, &"x2".into(), &fresh).contains(&fresh), "nothing was said, so nothing to resume");
 
@@ -200,8 +201,8 @@ fn claude_code_trusts_the_project_and_resumes_only_a_conversation_it_saved() {
     let folder: String = workspace.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect();
     std::fs::create_dir_all(home.join(".claude/projects").join(&folder)).unwrap();
     std::fs::write(home.join(".claude/projects").join(&folder).join(format!("{session}.jsonl")), "").unwrap();
-    workit.request(|state| workspace::stop(state, Agent::Work(id.clone()))).unwrap();
-    workit.request(|state| workspace::launch(state, Agent::Work(id.clone()), "x3".into(), SessionId::new())).unwrap();
+    workit.request(Action::Stop(Agent::Work(id.clone()))).unwrap();
+    workit.request(Action::Launch { agent: Agent::Work(id.clone()), sandbox: "x3".into(), fresh: SessionId::new() }).unwrap();
     let resumed = format!("agent --resume {session}");
     assert!(wait_for_screen(&workit, &"x3".into(), &resumed).contains(&resumed));
 }
@@ -211,7 +212,7 @@ fn a_restarted_server_resumes_the_agents_that_were_running() {
     let dir = workdir();
     let (mut workit, id) = active_work(&dir);
     let session = SessionId::new();
-    workit.request(|state| workspace::launch(state, Agent::Work(id.clone()), "x1".into(), session.clone())).unwrap();
+    workit.request(Action::Launch { agent: Agent::Work(id.clone()), sandbox: "x1".into(), fresh: session.clone() }).unwrap();
     drop(workit);
 
     let workit = start(&dir);

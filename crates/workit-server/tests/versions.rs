@@ -4,19 +4,13 @@
 #[allow(dead_code)]
 mod fixture;
 
-use fixture::start;
-use jiff::civil::date;
-use workit_core::{Actor, Status, Work, WorkId, work};
-use workit_server::store::Text;
-use workit_server::Workit;
-
-fn text(body: &str) -> Text {
-    Text { title: "title".into(), created: date(2026, 12, 1), body: body.into() }
-}
+use fixture::{start, text};
+use workit_core::{Actor, Status, Work, WorkId};
+use workit_server::{Action, Workit};
 
 fn apply(workit: &mut Workit, id: &WorkId, status: Status, body: &str) {
     let changed = Work { status, ..Work::default() };
-    workit.request_with_text(id, &text(body), |state| work::apply(state, &Actor::Outside, id.clone(), changed)).unwrap();
+    workit.request(Action::Apply { actor: Actor::Outside, id: id.clone(), work: changed, text: text(body) }).unwrap();
 }
 
 #[test]
@@ -24,7 +18,7 @@ fn every_change_is_kept_and_the_latest_is_current() {
     let dir = tempfile::tempdir().unwrap();
     let mut workit = start(&dir);
     let id = WorkId::new();
-    workit.request_with_text(&id, &text("first"), |state| work::create(state, id.clone(), Work::default())).unwrap();
+    workit.request(Action::CreateWork { id: id.clone(), work: Work::default(), text: text("first") }).unwrap();
     apply(&mut workit, &id, Status::InProgress, "second");
     apply(&mut workit, &id, Status::ToDo, "third");
 
@@ -41,7 +35,7 @@ fn the_screens_list_the_most_recently_changed_work_first() {
     let mut workit = start(&dir);
     let [older, newer] = [WorkId::new(), WorkId::new()];
     for id in [&older, &newer] {
-        workit.request_with_text(id, &text("new"), |state| work::create(state, id.clone(), Work::default())).unwrap();
+        workit.request(Action::CreateWork { id: id.clone(), work: Work::default(), text: text("new") }).unwrap();
     }
     apply(&mut workit, &older, Status::ToDo, "changed last");
 

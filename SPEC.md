@@ -384,16 +384,18 @@ the disk holds only the work that is active. The formal model is in `spec/work.q
   - `watch` holds what a forge said of an issue or a pull request. No rule reads it
     yet.
 - `workit-server` is the shell around the core.
-  - A request reads the state in an immediate transaction, runs the action on a copy,
-    and writes only the rows that differ. The Desk's conversation and sandbox are a row
+  - A request is an `Action`, one of the core's actions as data. It reads the state in
+    an immediate transaction, runs the action on a copy, and writes only the rows that
+    differ. The Desk's conversation and sandbox are a row
     of their own, since a Work's rows must name a Work.
   - The disk and the sandboxes follow the same difference, before the commit: a new
     project is cloned, a new workspace gets a worktree, a new sandbox starts. A closed
     sandbox ends after the commit.
   - A refusal or a failure throws the copy away, rolls back, and ends what it started.
   - Works' versions sit in their own tables beside the state; the latest holds a Work's
-    text. A request reads none of them. `new` and `edit` add the version they carry in
-    the same transaction. `show`, `list` and `history` read versions directly, since
+    text. A request reads none of them. An action that creates or changes a Work
+    carries the text of its new version, and the request adds that version in the same
+    transaction, so no Work changes without one. `show`, `list` and `history` read versions directly, since
     they decide nothing.
 - `workit-protocol` holds the messages clients and the server exchange over the socket,
   and how they are framed. A client needs nothing else from workit.

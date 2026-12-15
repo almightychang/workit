@@ -2,6 +2,8 @@
 //! while the Work is Active, the agents, a Work's and the Desk, and a
 //! person's shells.
 
+use std::collections::BTreeMap;
+
 use crate::{Agent, Refused, SandboxId, SessionId, State, WorkId, refused};
 
 /// Opens a person's shell in the Work's workspace, making the workspace if
@@ -50,11 +52,13 @@ pub fn stop(state: &mut State, agent: Agent) -> Result<(), Refused> {
 }
 
 /// The host died and the server came back: every agent that was running
-/// runs again in a sandbox of its own, resuming its conversation, every
-/// shell is gone, and what can be released now is.
-pub fn restart(state: &mut State, mut new_sandbox: impl FnMut() -> SandboxId) -> Result<(), Refused> {
+/// runs again in the new sandbox given for it, resuming its conversation,
+/// every shell is gone, and what can be released now is.
+pub fn restart(state: &mut State, mut sandboxes: BTreeMap<Agent, SandboxId>) -> Result<(), Refused> {
     state.shells.clear();
-    state.running.values_mut().for_each(|sandbox| *sandbox = new_sandbox());
+    for (agent, sandbox) in &mut state.running {
+        *sandbox = sandboxes.remove(agent).ok_or(refused!("no new sandbox for {agent}"))?;
+    }
     for id in state.workspaces.clone() {
         settle(state, &id);
     }

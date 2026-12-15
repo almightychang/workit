@@ -2,6 +2,7 @@
 //! state, the store keeps what changed, and the disk and the sandboxes
 //! follow it.
 
+mod action;
 pub mod claude;
 pub mod disk;
 pub mod sandbox;
@@ -16,7 +17,7 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use disk::Disk;
-use workit_core::{Agent, Refused, SandboxId, SessionId, State, WorkId, refused, workspace};
+use workit_core::{Agent, Refused, SandboxId, SessionId, State, WorkId, refused};
 use usage::Meter;
 use workit_core::{Relation, RelationKind, Work};
 use workit_protocol::{Frame, Line, Mouse, Overview, Workspace};
@@ -24,6 +25,7 @@ use sandbox::{Programs, Sandboxes};
 use store::{Latest, Store, Text, Version, changed};
 use terminal::Terminal;
 
+pub use action::Action;
 pub use serve::{serve, stop};
 
 #[derive(Debug, thiserror::Error)]
@@ -98,8 +100,10 @@ impl Workit {
         let disk = Disk::new(home)?;
         let store = Store::open(disk.database().as_ref())?;
         let mut workit = Workit { store, disk, sandboxes: Sandboxes::default(), programs, meter: Meter::default() };
-        collect_garbage(&workit.disk, &workit.load()?);
-        workit.request(|state| workspace::restart(state, SandboxId::new))?;
+        let state = workit.load()?;
+        collect_garbage(&workit.disk, &state);
+        let sandboxes = state.running.into_keys().map(|agent| (agent, SandboxId::new())).collect();
+        workit.request(Action::Restart { sandboxes })?;
         Ok(workit)
     }
 
@@ -131,27 +135,8 @@ impl Workit {
     /// made before it commits, so a failure leaves the database as it was
     /// and ends the programs it started; the sandboxes it closes end once it
     /// has committed.
-    pub fn request(&mut self, action: impl FnOnce(&mut State) -> Result<(), Refused>) -> Result<(), Error> {
-        self.handle(None, action)
-    }
-
-    /// Handles a request that also writes a new version of a Work with this
-    /// text, kept only if the request commits.
-    pub fn request_with_text(
-        &mut self,
-        id: &WorkId,
-        text: &Text,
-        action: impl FnOnce(&mut State) -> Result<(), Refused>,
-    ) -> Result<(), Error> {
-        self.handle(Some((id, text)), action)
-    }
-
-    fn handle(
-        &mut self,
-        text: Option<(&WorkId, &Text)>,
-        action: impl FnOnce(&mut State) -> Result<(), Refused>,
-    ) -> Result<(), Error> {
-        let pending = self.store.request(text, action)?;
+    pub fn request(&mut self, action: Action) -> Result<(), Error> {
+        let pending = self.store.request(action)?;
         let (before, after) = (&pending.before, &pending.after);
         let clones: Vec<_> = after.projects.iter().filter(|(id, _)| !before.projects.contains_key(id)).collect();
         let worktrees: Vec<_> = after.workspaces.difference(&before.workspaces).collect();
@@ -283,20 +268,20 @@ impl Workit {
     /// Runs the agent, resuming its conversation, and returns its sandbox.
     pub fn launch(&mut self, agent: Agent) -> Result<SandboxId, Error> {
         let sandbox = SandboxId::new();
-        self.request(|state| workspace::launch(state, agent, sandbox.clone(), SessionId::new()))?;
+        self.request(Action::Launch { agent, sandbox: sandbox.clone(), fresh: SessionId::new() })?;
         Ok(sandbox)
     }
 
     /// Ends the agent; a Work's workspace and every conversation stay, so the
     /// next launch resumes it.
     pub fn stop(&mut self, agent: Agent) -> Result<(), Error> {
-        self.request(|state| workspace::stop(state, agent))
+        self.request(Action::Stop(agent))
     }
 
     /// Opens a person's shell in the Work's workspace and returns its sandbox.
     pub fn open_shell(&mut self, id: WorkId) -> Result<SandboxId, Error> {
         let sandbox = SandboxId::new();
-        self.request(|state| workspace::open(state, sandbox.clone(), id))?;
+        self.request(Action::OpenShell { sandbox: sandbox.clone(), work: id })?;
         Ok(sandbox)
     }
 
@@ -347,7 +332,7 @@ impl Workit {
     pub fn close_exited(&mut self, timeout: Duration) -> Result<Option<SandboxId>, Error> {
         let Ok(exit) = self.sandboxes.exited().recv_timeout(timeout) else { return Ok(None) };
         if self.sandboxes.is_current(&exit) {
-            self.request(|state| workspace::close(state, exit.sandbox.clone()))?;
+            self.request(Action::Close(exit.sandbox.clone()))?;
         }
         Ok(Some(exit.sandbox))
     }

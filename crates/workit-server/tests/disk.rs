@@ -5,13 +5,14 @@
 mod fixture;
 
 use fixture::{active_work, git, start};
-use workit_core::{Actor, Project, ProjectId, Status, WorkId, project, work, workspace};
-use workit_server::{Error, Workit};
+use workit_core::{Actor, Project, ProjectId, Status, WorkId};
+use workit_server::{Action, Error, Workit};
 
 fn finish(workit: &mut Workit, id: &WorkId, status: Status) {
     let mut work = workit.load().unwrap().works[id].clone();
     work.status = status;
-    workit.request(|state| work::apply(state, &Actor::Outside, id.clone(), work)).unwrap();
+    let (_, text) = workit.text(id).unwrap();
+    workit.request(Action::Apply { actor: Actor::Outside, id: id.clone(), work, text }).unwrap();
 }
 
 #[test]
@@ -27,7 +28,7 @@ fn released_work_keeps_its_branch_and_resumes_from_it() {
     assert!(workit.load().unwrap().workspaces.is_empty());
 
     finish(&mut workit, &id, Status::InProgress);
-    workit.request(|state| workspace::open(state, "x1".into(), id.clone())).unwrap();
+    workit.request(Action::OpenShell { sandbox: "x1".into(), work: id.clone() }).unwrap();
     assert_eq!(git(&workspace, &["log", "-1", "--format=%s"]), "work");
     assert!(!workspace.join("uncommitted").exists(), "the released folder was collected before it was made again");
 }
@@ -53,7 +54,7 @@ fn a_failed_clone_adds_no_project() {
     let mut workit = start(&dir);
     let missing = dir.path().join("missing");
     let repo = Project { name: "repo".parse().unwrap(), url: missing.to_str().unwrap().into() };
-    let outcome = workit.request(|state| project::add(state, ProjectId::new(), repo));
+    let outcome = workit.request(Action::AddProject { id: ProjectId::new(), project: repo });
     assert!(matches!(outcome, Err(Error::Git { .. })), "{outcome:?}");
     assert!(workit.load().unwrap().projects.is_empty());
 }

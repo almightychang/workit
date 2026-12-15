@@ -8,13 +8,20 @@ mod spec;
 use std::collections::{BTreeMap, BTreeSet};
 
 use tempfile::TempDir;
-use workit_core::{Actor, Agent, Project, ProjectId, Refused, SandboxId, SessionId, State, Work, project, work, workspace};
-use workit_server::Error;
-use workit_server::store::Store;
+use jiff::civil::date;
+use workit_core::{Actor, Agent, Project, ProjectId, SandboxId, SessionId, State, Work};
+use workit_server::{Action, Error};
+use workit_server::store::{Store, Text};
 use quint_connect::*;
 use serde::Deserialize;
 use spec::{Id, SpecStatus, spec_id, spec_status, status, work_id};
 
+
+/// The spec leaves a Work's text out; every version the driver writes
+/// carries this one.
+fn text() -> Text {
+    Text { title: "title".into(), created: date(2026, 12, 1), body: String::new() }
+}
 
 #[derive(Debug, PartialEq, Deserialize)]
 struct SpecState {
@@ -132,13 +139,13 @@ impl WorkDriver {
         Ok(self.store.load()?)
     }
 
-    fn request(&mut self, decide: impl FnOnce(&mut State) -> std::result::Result<(), Refused>) -> Result {
-        self.store.request(None, decide)?.commit()?;
+    fn request(&mut self, action: Action) -> Result {
+        self.store.request(action)?.commit()?;
         Ok(())
     }
 
-    fn refused(&mut self, decide: impl FnOnce(&mut State) -> std::result::Result<(), Refused>) -> Result {
-        let outcome = self.store.request(None, decide).map(|_| ());
+    fn refused(&mut self, action: Action) -> Result {
+        let outcome = self.store.request(action).map(|_| ());
         anyhow::ensure!(
             matches!(outcome, Err(Error::Refused(_))),
             "the spec refuses this request but the server answered {outcome:?}",
@@ -187,63 +194,63 @@ impl Driver for WorkDriver {
             addProject(name) => {
                 let id = project(&name);
                 let repo = Project { name: name.parse()?, url: format!("url-{name}").as_str().into() };
-                self.request(|state| project::add(state, id, repo))?
+                self.request(Action::AddProject { id, project: repo })?
             },
             createWork(w, project) => {
                 let (id, work) = (work_id(&w), new_work(project));
-                self.request(|state| work::create(state, id, work))?
+                self.request(Action::CreateWork { id, work, text: text() })?
             },
             createWorkRefused(w, project) => {
                 let (id, work) = (work_id(&w), new_work(project));
-                self.refused(|state| work::create(state, id, work))?
+                self.refused(Action::CreateWork { id, work, text: text() })?
             },
             moveTo(actor, w, project) => {
                 let (actor, id, work) = (self::actor(actor), work_id(&w), self.work_in(&w, project)?);
-                self.request(|state| work::apply(state, &actor, id, work))?
+                self.request(Action::Apply { actor, id, work, text: text() })?
             },
             moveRefused(actor, w, project) => {
                 let (actor, id, work) = (self::actor(actor), work_id(&w), self.work_in(&w, project)?);
-                self.refused(|state| work::apply(state, &actor, id, work))?
+                self.refused(Action::Apply { actor, id, work, text: text() })?
             },
             apply(actor, w, status) => {
                 let (actor, id, work) = (self::actor(actor), work_id(&w), self.work_with(&w, status)?);
-                self.request(|state| work::apply(state, &actor, id, work))?
+                self.request(Action::Apply { actor, id, work, text: text() })?
             },
             applyRefused(actor, w, status) => {
                 let (actor, id, work) = (self::actor(actor), work_id(&w), self.work_with(&w, status)?);
-                self.refused(|state| work::apply(state, &actor, id, work))?
+                self.refused(Action::Apply { actor, id, work, text: text() })?
             },
             release(w) => {
                 let id = work_id(&w);
-                self.request(|state| workspace::release(state, id))?
+                self.request(Action::Release(id))?
             },
             releaseRefused(w) => {
                 let id = work_id(&w);
-                self.refused(|state| workspace::release(state, id))?
+                self.refused(Action::Release(id))?
             },
             openShell(x, w) => {
                 let (sandbox, id) = (sandbox(&x), work_id(&w));
-                self.request(|state| workspace::open(state, sandbox, id))?
+                self.request(Action::OpenShell { sandbox, work: id })?
             },
             openShellRefused(x, w) => {
                 let (sandbox, id) = (sandbox(&x), work_id(&w));
-                self.refused(|state| workspace::open(state, sandbox, id))?
+                self.refused(Action::OpenShell { sandbox, work: id })?
             },
             launch(a, x, s) => {
                 let (agent, sandbox, fresh) = (agent(a), sandbox(&x), session(&s));
-                self.request(|state| workspace::launch(state, agent, sandbox, fresh))?
+                self.request(Action::Launch { agent, sandbox, fresh })?
             },
             launchRefused(a, x, s) => {
                 let (agent, sandbox, fresh) = (agent(a), sandbox(&x), session(&s));
-                self.refused(|state| workspace::launch(state, agent, sandbox, fresh))?
+                self.refused(Action::Launch { agent, sandbox, fresh })?
             },
             closeSandbox(x) => {
                 let sandbox = sandbox(&x);
-                self.request(|state| workspace::close(state, sandbox))?
+                self.request(Action::Close(sandbox))?
             },
             restart => {
-                let mut sandboxes = self.state()?.running.into_values();
-                self.request(|state| workspace::restart(state, || sandboxes.next().expect("one per running agent")))?
+                let sandboxes = self.state()?.running;
+                self.request(Action::Restart { sandboxes })?
             },
         })
     }
