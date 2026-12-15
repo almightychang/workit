@@ -57,6 +57,10 @@ pub fn draw(screen: &mut Screen, app: &App, tick: usize) {
     }
     let [head, body, foot] = areas(screen.area());
     draw_header(screen, app, tick, head);
+    if app.desk_focused() {
+        draw_desk(screen, app);
+        return;
+    }
     let layout = layout(app, body);
     for panel in &layout.panels {
         draw_panel(screen, app.tab, panel, tick);
@@ -73,25 +77,23 @@ pub fn draw(screen: &mut Screen, app: &App, tick: usize) {
     if let Some(line) = app.pausing.as_ref().and_then(|id| app.lines.iter().find(|line| &line.id == id)) {
         ask_to_pause(screen, line);
     }
-    if app.desk_focused() {
-        draw_desk(screen, app);
-    }
 }
 
-/// The Desk, over the list it works on.
+/// The Desk, in place of the list, as a view of its own.
 fn draw_desk(screen: &mut Screen, app: &App) {
     let area = desk_area(screen.area());
     let keys = Text::styled(" [^Space] back ", DIM).right_aligned();
     let block = Block::bordered().border_type(BorderType::Rounded).border_style(Style::new().fg(Color::Cyan)).title(" Desk ").title(keys);
-    screen.render_widget(Clear, area);
     if let Some(frame) = &app.screen {
         paint(screen, frame, sandbox_area(app, screen.area()));
     }
     screen.render_widget(block, area);
 }
 
+/// Everything under the header.
 fn desk_area(screen: Rect) -> Rect {
-    screen.centered(Constraint::Percentage(85), Constraint::Percentage(85))
+    let [head, _, _] = areas(screen);
+    Rect { y: head.bottom() + 1, height: screen.bottom().saturating_sub(head.bottom() + 1), ..head }
 }
 
 /// The selected Work's history and dependencies, then its ticket, over most

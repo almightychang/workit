@@ -260,8 +260,8 @@ the disk holds only the work that is active. The formal model is in `spec/work.q
   encodes it with libghostty's encoder from the program's own mouse modes, so a
   program that never asked for the mouse gets nothing. Selecting and copying are left
   to the program.
-- Space brings up the Desk from any view, in a box over the list, and Ctrl-Space leaves
-  it as it leaves an agent. Every key but Ctrl-Space goes to the Desk while it is up.
+- Space brings up the Desk from any view, as a view of its own under the top line in
+  place of the list, and Ctrl-Space leaves it as it leaves an agent. Every key but Ctrl-Space goes to the Desk while it is up.
   - The TUI starts the Desk whenever it finds it stopped.
   - The top line shows it left of the views, `[Space] Desk`, with what it asks the same
     way a row does, and lit while it is up.
