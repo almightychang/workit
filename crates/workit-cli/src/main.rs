@@ -98,13 +98,14 @@ enum Command {
     /// in the Desk, that it is the Desk and how to use workit from it. A person's shell
     /// has no session
     Me,
-    /// Print what an agent's screen shows: a Work's agent by the Work's id, or `desk`
-    Peek { agent: String },
-    /// Send an agent a message, pasted as one piece and sent with Enter. Its first line,
-    /// `# workit poke from <sender>`, names who sends it: a Work's id from its agent or
-    /// shell, `desk`, or `outside` for any process in no sandbox.
+    /// Print what a sandbox's screen shows. `workit show <id>` names a Work's sandboxes
+    Peek { sandbox: String },
+    /// Send a sandbox a message, pasted as one piece and sent with Enter: an agent reads it,
+    /// a shell runs it as commands. Its first
+    /// line, `# workit poke from <sender>`, names the sandbox that sends it, or `outside`
+    /// for any process in no sandbox, so the agent can answer with a poke of its own.
     /// - reads the message from stdin
-    Poke { agent: String, message: String },
+    Poke { sandbox: String, message: String },
     /// Print the full guide for humans and agents
     Tutorial,
 }
@@ -234,12 +235,12 @@ fn execute(
         Command::Show { id, at: None } => {
             let state = workit.load()?;
             let (revision, text) = workit.text(&id)?;
-            write!(out, "{}", markdown::render(revision, state.work(&id)?, &text, &state))?;
+            write!(out, "{}", markdown::render(revision, state.work(&id)?, &text, &state, markdown::Sandboxes::of(&state, &id)))?;
         }
         Command::Show { id, at: Some(at) } => {
             let versions = workit.versions(&id)?;
             let old = versions.iter().find(|version| version.revision == at).ok_or(format!("{id} has no revision {at}"))?;
-            write!(out, "{}", markdown::render(at, &old.work, &old.text, &workit.load()?))?;
+            write!(out, "{}", markdown::render(at, &old.work, &old.text, &workit.load()?, None))?;
         }
         Command::History { id } => {
             let versions = workit.versions(&id)?;
@@ -309,44 +310,22 @@ fn execute(
                 None => write!(out, "desk\nsandbox\t{sandbox}\nsession\t{session}\n\n{DESK_GUIDE}")?,
             }
         }
-        Command::Peek { agent } => {
-            let frame = workit.peek(&agent_sandbox(&workit.load()?, &agent)?)?;
-            let rows: Vec<String> = frame
-                .cells
-                .chunks(usize::from(frame.cols))
-                .map(|row| row.iter().filter(|cell| !cell.spacer).map(|cell| if cell.text.is_empty() { " " } else { &cell.text }).collect::<String>().trim_end().to_owned())
-                .collect();
-            let shown = rows.iter().rposition(|row| !row.is_empty()).map_or(0, |last| last + 1);
-            rows[..shown].iter().try_for_each(|row| writeln!(out, "{row}"))?;
+        Command::Peek { sandbox } => {
+            let frame = workit.peek(&sandbox.as_str().into())?;
+            frame.lines().iter().try_for_each(|line| writeln!(out, "{line}"))?;
         }
-        Command::Poke { agent, message } => {
+        Command::Poke { sandbox, message } => {
             let message = match message.as_str() {
                 "-" => String::from_utf8(run.stdin.clone().ok_or("pipe the message into -")?)?,
                 _ => message,
             };
-            let state = workit.load()?;
-            let sender = sender(&state, caller);
-            workit.poke(&agent_sandbox(&state, &agent)?, &format!("# workit poke from {sender}\n\n{message}"))?;
-            eprintln!("workit server: {sender} poked {agent}");
+            let sender = caller.map_or("outside".into(), ToString::to_string);
+            workit.poke(&sandbox.as_str().into(), &format!("# workit poke from {sender}\n\n{message}"))?;
+            eprintln!("workit server: {sender} poked {sandbox}");
         }
         Command::Tutorial => write!(out, "{TUTORIAL}")?,
     }
     Ok(())
-}
-
-/// The sandbox an agent runs in, the agent named by its Work's id or `desk`.
-fn agent_sandbox(state: &State, agent: &str) -> Result<SandboxId, Box<dyn Error>> {
-    Ok(state.running.get(&agent.into()).cloned().ok_or(format!("no agent runs for {agent}"))?)
-}
-
-/// Who a command comes from, as a poke names it: the Work whose agent or
-/// shell it runs in, the Desk, or any process outside every sandbox.
-fn sender(state: &State, caller: Option<&SandboxId>) -> String {
-    match caller.and_then(|sandbox| state.program_in(sandbox)) {
-        Some(Program::Agent(agent)) => agent.to_string(),
-        Some(Program::Shell(id)) => id.to_string(),
-        None => "outside".into(),
-    }
 }
 
 /// Refuses to drop a workspace's uncommitted changes without --force.

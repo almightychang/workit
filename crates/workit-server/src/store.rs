@@ -212,8 +212,8 @@ fn schema() -> String {
         ) STRICT;
 
         CREATE TABLE IF NOT EXISTS shells (
-            work    TEXT PRIMARY KEY REFERENCES workspaces,  -- sandboxInsideWorkspace
-            sandbox TEXT NOT NULL UNIQUE
+            sandbox TEXT PRIMARY KEY,
+            work    TEXT NOT NULL REFERENCES workspaces  -- sandboxInsideWorkspace
         ) STRICT;
 
         CREATE TABLE IF NOT EXISTS desk (
@@ -259,7 +259,7 @@ fn read(connection: &Connection) -> Result<State, Error> {
         sessions,
         workspaces: rows(connection, "SELECT work FROM workspaces", |row| parsed(row, 0))?,
         running,
-        shells: rows(connection, "SELECT work, sandbox FROM shells", |row| Ok((parsed(row, 0)?, text(row, 1)?)))?,
+        shells: rows(connection, "SELECT sandbox, work FROM shells", |row| Ok((text(row, 0)?, parsed(row, 1)?)))?,
     })
 }
 
@@ -320,8 +320,8 @@ fn write(transaction: &Transaction, before: &State, after: &State) -> Result<(),
     for (work, _) in works_of(changed(&after.running, &before.running)) {
         execute("DELETE FROM running WHERE work = ?1", &[&work.to_string()])?;
     }
-    for (work, _) in changed(&after.shells, &before.shells) {
-        execute("DELETE FROM shells WHERE work = ?1", &[&work.to_string()])?;
+    for (sandbox, _) in changed(&after.shells, &before.shells) {
+        execute("DELETE FROM shells WHERE sandbox = ?1", &[&sandbox.to_string()])?;
     }
     for work in before.workspaces.difference(&after.workspaces) {
         execute("DELETE FROM workspaces WHERE work = ?1", &[&work.to_string()])?;
@@ -360,8 +360,8 @@ fn write(transaction: &Transaction, before: &State, after: &State) -> Result<(),
     for (work, sandbox) in works_of(changed(&before.running, &after.running)) {
         execute("INSERT INTO running (work, sandbox) VALUES (?1, ?2)", &[&work.to_string(), &sandbox.to_string()])?;
     }
-    for (work, sandbox) in changed(&before.shells, &after.shells) {
-        execute("INSERT INTO shells (work, sandbox) VALUES (?1, ?2)", &[&work.to_string(), &sandbox.to_string()])?;
+    for (sandbox, work) in changed(&before.shells, &after.shells) {
+        execute("INSERT INTO shells (sandbox, work) VALUES (?1, ?2)", &[&sandbox.to_string(), &work.to_string()])?;
     }
     let desk = |state: &State| (state.sessions.get(&Agent::Desk).cloned(), state.running.get(&Agent::Desk).cloned());
     if desk(before) != desk(after)

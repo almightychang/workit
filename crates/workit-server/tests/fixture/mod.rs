@@ -47,7 +47,7 @@ pub fn start_at(dir: &TempDir, home: PathBuf, claude: Option<Claude>) -> Workit 
     let script = "#!/bin/sh\necho \"agent $1 $2 $3 $4\"\nprintf '%s\\n' \"$6\" | grep -E 'Your Work is|You are the Desk'\nexec sh\n";
     std::fs::write(&agent, script).unwrap();
     std::fs::set_permissions(&agent, std::fs::Permissions::from_mode(0o755)).unwrap();
-    let programs = Programs { shell: vec!["sh".into()], agent: vec![agent.to_str().unwrap().into()], claude };
+    let programs = Programs { shell: vec!["bash".into(), "--norc".into(), "--noprofile".into()], agent: vec![agent.to_str().unwrap().into()], claude };
     Workit::start(home, programs).unwrap()
 }
 

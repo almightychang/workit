@@ -13,8 +13,9 @@ Use the `workit` command to read and change Works.
   `workit edit <id> --derives-from {work}` says it came from yours.
 - `workit list`, `workit graph {work}` and `workit me` show other Works, how they relate,
   and where you run.
-- `workit peek <id>` prints what a Work's agent shows, `desk` for the Desk;
-  `workit poke <id> "<message>"` sends it a message. A message that starts with
-  `# workit poke from <sender>` came that way: its first line names who sent it.
+- `workit peek <sandbox>` prints what a sandbox shows, and `workit poke <sandbox>
+  "<message>"` sends it a message: an agent reads it, a shell runs it. `workit show <id>`
+  lists a Work's open `sandboxes`: its `agent` and a person's `shells`. A message that
+  starts with `# workit poke from <sandbox>` came that way; poke that sandbox to answer.
 - Only what is committed outlives the workspace. Finishing a Work (done or closed) is
   refused while it has uncommitted changes, and drops the workspace once you exit.

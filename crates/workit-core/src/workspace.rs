@@ -1,28 +1,23 @@
 //! A Work's workspace and what runs in sandboxes: a worktree of its project
 //! while the Work is Active, the agents, a Work's and the Desk, and a
-//! person's shell, one per Work.
+//! person's shells.
 
-use crate::{Agent, Program, Refused, SandboxId, SessionId, State, WorkId, refused};
+use crate::{Agent, Refused, SandboxId, SessionId, State, WorkId, refused};
 
 /// Opens a person's shell in the Work's workspace, making the workspace if
 /// needed.
 pub fn open(state: &mut State, sandbox: SandboxId, id: WorkId) -> Result<(), Refused> {
-    if state.shells.contains_key(&id) {
-        return Err(refused!("{id} already has a shell open"));
-    }
     state.check_free(&sandbox)?;
     create(state, &id)?;
-    state.shells.insert(id, sandbox);
+    state.shells.insert(sandbox, id);
     Ok(())
 }
 
 /// The sandbox's program ended, or a person ended it.
 pub fn close(state: &mut State, sandbox: SandboxId) -> Result<(), Refused> {
     let program = state.program_in(&sandbox).ok_or(refused!("no sandbox {sandbox}"))?;
-    match &program {
-        Program::Agent(agent) => state.running.remove(agent),
-        Program::Shell(id) => state.shells.remove(id),
-    };
+    state.running.retain(|_, open| *open != sandbox);
+    state.shells.remove(&sandbox);
     if let Some(id) = program.work() {
         settle(state, id);
     }
@@ -67,7 +62,7 @@ pub fn restart(state: &mut State, mut new_sandbox: impl FnMut() -> SandboxId) ->
 }
 
 /// Ends the workspace of a Work that is not finished, to free its disk,
-/// closing its shell. The branch stays, so opening the Work again resumes
+/// closing its shells. The branch stays, so opening the Work again resumes
 /// from it; whoever asks commits first.
 pub fn release(state: &mut State, id: WorkId) -> Result<(), Refused> {
     if !state.workspaces.contains(&id) {
@@ -76,7 +71,7 @@ pub fn release(state: &mut State, id: WorkId) -> Result<(), Refused> {
     if !state.is_idle(&Agent::Work(id.clone())) {
         return Err(refused!("{id}'s agent is running; stop it first"));
     }
-    state.shells.remove(&id);
+    state.shells.retain(|_, work| *work != id);
     state.workspaces.remove(&id);
     Ok(())
 }

@@ -145,8 +145,8 @@ pub struct Line {
     /// An agent conversation was started, so launching resumes it.
     pub conversation: bool,
     pub agent: Option<Agent>,
-    /// The sandbox of a person's shell in its workspace, while one is open.
-    pub shell: Option<String>,
+    /// The sandboxes of a person's shells open in its workspace.
+    pub shells: Vec<String>,
 }
 
 /// What a Work's workspace holds, as last measured; a measure is none until
@@ -202,6 +202,21 @@ pub struct Frame {
     pub rows: u16,
     pub cells: Vec<Cell>,
     pub cursor: Option<(u16, u16)>,
+}
+
+impl Frame {
+    /// The screen as text, a line a row, without the blank rows below the
+    /// last written one.
+    pub fn lines(&self) -> Vec<String> {
+        let mut lines: Vec<String> = self
+            .cells
+            .chunks(usize::from(self.cols))
+            .map(|row| row.iter().filter(|cell| !cell.spacer).map(|cell| if cell.text.is_empty() { " " } else { &cell.text }).collect::<String>().trim_end().to_owned())
+            .collect();
+        let written = lines.iter().rposition(|line| !line.is_empty()).map_or(0, |last| last + 1);
+        lines.truncate(written);
+        lines
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]

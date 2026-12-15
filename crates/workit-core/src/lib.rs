@@ -32,8 +32,8 @@ pub struct State {
     pub workspaces: BTreeSet<WorkId>,
     /// The agents that run, and the sandbox each runs in.
     pub running: BTreeMap<Agent, SandboxId>,
-    /// The Works with a person's shell open, and the sandbox it runs in.
-    pub shells: BTreeMap<WorkId, SandboxId>,
+    /// A person's shells, and the Work each is open in.
+    pub shells: BTreeMap<SandboxId, WorkId>,
 }
 
 impl State {
@@ -68,7 +68,7 @@ impl State {
     /// Every open sandbox and the program it runs.
     pub fn sandboxes(&self) -> BTreeMap<SandboxId, Program> {
         let agents = self.running.iter().map(|(agent, sandbox)| (sandbox.clone(), Program::Agent(agent.clone())));
-        let shells = self.shells.iter().map(|(id, sandbox)| (sandbox.clone(), Program::Shell(id.clone())));
+        let shells = self.shells.iter().map(|(sandbox, id)| (sandbox.clone(), Program::Shell(id.clone())));
         agents.chain(shells).collect()
     }
 
@@ -91,9 +91,14 @@ impl State {
         }
     }
 
+    /// The sandboxes of the shells open in the Work.
+    pub fn shells_of<'a>(&'a self, id: &'a WorkId) -> impl Iterator<Item = &'a SandboxId> {
+        self.shells.iter().filter(move |(_, work)| *work == id).map(|(sandbox, _)| sandbox)
+    }
+
     /// Kept from release by its agent or a shell running in it.
     pub fn is_held(&self, id: &WorkId) -> bool {
-        !self.is_idle(&Agent::Work(id.clone())) || self.shells.contains_key(id)
+        !self.is_idle(&Agent::Work(id.clone())) || self.shells_of(id).next().is_some()
     }
 }
 

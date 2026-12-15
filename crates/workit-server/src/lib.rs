@@ -233,7 +233,7 @@ impl Workit {
                 workspace,
                 conversation: state.sessions.contains_key(&Agent::Work(id.clone())),
                 agent,
-                shell: state.shells.get(id).map(ToString::to_string),
+                shells: state.shells_of(id).map(ToString::to_string).collect(),
             });
         }
         let desk = state.running.get(&Agent::Desk).map(|sandbox| self.agent(sandbox, &program)).transpose()?.flatten();
@@ -318,7 +318,8 @@ impl Workit {
         self.terminal(sandbox).ok_or(refused!("sandbox {sandbox} is not open"))?.peek()
     }
 
-    /// Pastes the text into the sandbox's program and presses Enter.
+    /// Pastes the text into the sandbox's program and presses Enter: an agent
+    /// reads it, a shell runs it.
     pub fn poke(&self, sandbox: &SandboxId, text: &str) -> Result<(), Error> {
         let terminal = self.terminal(sandbox).ok_or(refused!("sandbox {sandbox} is not open"))?;
         if !terminal.paste(text)? {

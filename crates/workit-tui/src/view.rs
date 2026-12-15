@@ -12,7 +12,7 @@ use ratatui::widgets::{
 use workit_core::work::Status;
 use workit_protocol::{Frame, Line, ProgramStatus, Workspace};
 
-use crate::app::{App, Attention, COLUMNS, Details, Entry, OPEN, Tab, attention, attention_of, report};
+use crate::app::{App, Attention, COLUMNS, Details, Entry, OPEN, Tab, attention, attention_of, entries, report};
 use crate::tree::{Earlier, lineage};
 
 const WAITING: Color = Color::Yellow;
@@ -77,27 +77,47 @@ pub fn draw(screen: &mut Screen, app: &App, tick: usize) {
     if let Some(line) = app.pausing.as_ref().and_then(|id| app.lines.iter().find(|line| &line.id == id)) {
         ask_to_pause(screen, line);
     }
-    if let Some((line, entry)) = app.choosing.as_ref().and_then(|(id, entry)| Some((app.lines.iter().find(|line| &line.id == id)?, *entry))) {
-        ask_where(screen, line, entry);
+    if let Some((line, at)) = app.choosing.as_ref().and_then(|(id, at)| Some((app.lines.iter().find(|line| &line.id == id)?, *at))) {
+        ask_where(screen, line, at);
     }
 }
 
-/// Asks in the middle of the screen whether to enter the Work's agent or a
-/// shell, each named new until there is one to enter.
-fn ask_where(screen: &mut Screen, line: &Line, entry: Entry) {
-    let agent = if line.agent.is_some() || line.conversation { "🤖 agent" } else { "🤖 new agent" };
-    let shell = if line.shell.is_some() { "💻 shell" } else { "💻 new shell" };
-    let button = |label: &str, picked: bool| Span::styled(format!("[{label}]"), if picked { lit() } else { Style::new() });
-    let buttons = Text::from(vec![button(agent, entry == Entry::Agent), Span::raw("    "), button(shell, entry == Entry::Shell)]).centered();
-    let title = format!(" {} ", line.title);
-    let keys = Text::styled(" [←→] choose  [Enter] go ", DIM).centered();
-    let width = buttons.width().max(Text::raw(title.as_str()).width()).max(keys.width()) as u16 + 8;
-    let area = screen.area().centered(Constraint::Length(width), Constraint::Length(5));
-    let block = Block::bordered().border_type(BorderType::Rounded).border_style(Style::new().fg(Color::Cyan)).title(title).title_bottom(keys);
-    let inside = block.inner(area).inner(Margin { horizontal: 1, vertical: 1 });
+/// Asks in the middle of the screen where to enter the Work: its agent, one
+/// of its shells, or a new shell.
+fn ask_where(screen: &mut Screen, line: &Line, at: usize) {
+    let entries = entries(line);
+    let at = at.min(entries.len() - 1);
+    let rows: Vec<Text> = entries
+        .iter()
+        .enumerate()
+        .map(|(index, entry)| {
+            let label = match entry {
+                Entry::Agent if line.agent.is_some() || line.conversation => "🤖 agent".into(),
+                Entry::Agent => "🤖 new agent".into(),
+                Entry::Shell(sandbox) => format!("💻 {sandbox}"),
+                Entry::NewShell => "💻 new shell".into(),
+            };
+            let marker = if index == at { "▸" } else { " " };
+            let row = Text::raw(format!("{marker} {label}"));
+            if index == at { row.style(lit()) } else { row }
+        })
+        .collect();
+    let title = Text::styled(line.title.as_str(), Style::new().add_modifier(Modifier::BOLD));
+    let place = match &line.project {
+        Some(project) => format!(" {project}/{} ", line.id),
+        None => format!(" {} ", line.id),
+    };
+    let keys = Text::styled(" [↑↓] choose  [Enter] go  [Esc] cancel ", DIM).centered();
+    let widest = rows.iter().map(Text::width).chain([title.width(), keys.width(), place.len()]).max().unwrap_or(0) as u16;
+    let padding = Padding { left: 4, right: 4, top: 1, bottom: 1 };
+    let area = screen.area().centered(
+        Constraint::Length((widest + padding.left + padding.right + 2).min(screen.area().width)),
+        Constraint::Length(rows.len() as u16 + 2 + padding.top + padding.bottom + 2),
+    );
+    let block = Block::bordered().border_type(BorderType::Rounded).border_style(Style::new().fg(Color::Cyan)).title(place).title_bottom(keys).padding(padding);
+    let text = [vec![title, Text::raw("")], rows].concat();
     screen.render_widget(Clear, area);
-    screen.render_widget(block, area);
-    screen.render_widget(buttons, inside);
+    screen.render_widget(Paragraph::new(text).block(block), area);
 }
 
 /// How the selected row or button stands out.
@@ -404,10 +424,12 @@ fn draw_attached(screen: &mut Screen, app: &App) {
     }
     let attached = app.attached.as_ref();
     let agent_of = |line: &&Line| line.agent.as_ref().map(|agent| &agent.sandbox) == attached;
-    let title = match app.lines.iter().find(|line| agent_of(line) || line.shell.as_ref() == attached) {
-        Some(line) if agent_of(&line) => format!("🤖 {}  {}", line.id, line.title),
-        Some(line) => format!("💻 {}  {}", line.id, line.title),
-        None => attached.cloned().unwrap_or_default(),
+    let shell_of = |line: &&Line| line.shells.iter().any(|shell| Some(shell) == attached);
+    let sandbox = attached.cloned().unwrap_or_default();
+    let title = match app.lines.iter().find(|line| agent_of(line) || shell_of(line)) {
+        Some(line) if agent_of(&line) => format!("🤖 {}  {}  {sandbox}", line.id, line.title),
+        Some(line) => format!("💻 {}  {}  {sandbox}", line.id, line.title),
+        None => sandbox,
     };
     let bar = Text::from(vec![Span::raw(format!("{title}   ")), Span::styled("[^Space] back", DIM)]);
     screen.render_widget(bar.style(Style::new().bg(Color::Rgb(22, 27, 34))), foot);

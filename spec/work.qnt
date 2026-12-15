@@ -29,14 +29,14 @@
 //              delegating Works, whose requests count as from outside.
 //              An agent keeps its own transcript outside the workspace;
 //              whether a resume finds it is the agent's business
-//   Shell      a person's shell in a Work's workspace, at most one per Work
+//   Shell      a person's shell in a Work's workspace; a Work may have many
 //
 // What a person asks for connects them:
 //
 //   openShell  and launch make the Work's workspace if needed
 //   release    a finished Work with nothing running in it loses its
 //              workspace at once, and an agent may release an unfinished
-//              one that its agent is not running in, closing its shell;
+//              one that its agent is not running in, closing its shells;
 //              reopening brings it back and resumes where its branch left off
 //   restart    after a reboot every agent that was running runs again, and
 //              the shells are gone
@@ -74,7 +74,7 @@ module work {
   type Host = {
     workspaces: Set[Id],              // Active Works
     running: Agent -> SandboxId,      // agents that run, and the sandbox each runs in
-    shells: Id -> SandboxId,          // Works with a person's shell open, and its sandbox
+    shells: SandboxId -> Id,          // a person's shells, and the Work each is open in
   }
 
   var db: Db
@@ -83,12 +83,12 @@ module work {
   // ---- reading the state ----
 
   pure def sandboxes(h: Host): Set[SandboxId] =
-    h.running.keys().map(a => h.running.get(a)).union(h.shells.keys().map(w => h.shells.get(w)))
+    h.running.keys().map(a => h.running.get(a)).union(h.shells.keys())
 
   // The Works whose sandbox x is: none for the Desk's, or one not open.
   pure def worksOf(h: Host, x: SandboxId): Set[Id] = IDS.filter(w => or {
     AgentOf(w).in(h.running.keys()) and h.running.get(AgentOf(w)) == x,
-    w.in(h.shells.keys()) and h.shells.get(w) == x,
+    x.in(h.shells.keys()) and h.shells.get(x) == w,
   })
 
   pure def isIdle(h: Host, a: Agent): bool = not(a.in(h.running.keys()))
@@ -123,11 +123,13 @@ module work {
   // Closing sandboxes ends the programs inside them.
   pure def closing(h: Host, xs: Set[SandboxId]): Host = { ...h,
     running: restrict(h.running, h.running.keys().filter(a => not(h.running.get(a).in(xs)))),
-    shells: restrict(h.shells, h.shells.keys().filter(w => not(h.shells.get(w).in(xs)))),
+    shells: restrict(h.shells, h.shells.keys().exclude(xs)),
   }
 
+  pure def shellsOf(h: Host, w: Id): Set[SandboxId] = h.shells.keys().filter(x => h.shells.get(x) == w)
+
   // A program running in a Work's workspace keeps it from release.
-  pure def isHeld(h: Host, w: Id): bool = AgentOf(w).in(h.running.keys()) or w.in(h.shells.keys())
+  pure def isHeld(h: Host, w: Id): bool = AgentOf(w).in(h.running.keys()) or shellsOf(h, w) != Set()
 
   // A finished Work that nothing holds is released at once.
   pure def settled(d: Db, h: Host, w: Id): Host =
@@ -164,7 +166,7 @@ module work {
   // Releasing never pulls a workspace from under a program running in it.
   val sandboxInsideWorkspace = and {
     host.running.keys().forall(a => match a { | AgentOf(w) => w.in(active) | Desk => true }),
-    host.shells.keys().subseteq(active),
+    host.shells.keys().forall(x => host.shells.get(x).in(active)),
   }
 
   action init = all {
@@ -233,13 +235,13 @@ module work {
     become(db, host),
   }
 
-  // Frees a Work's disk before it is finished, closing its shell; whoever
+  // Frees a Work's disk before it is finished, closing its shells; whoever
   // asks commits first.
   def canRelease(w: Id): bool = w.in(active) and isIdle(host, AgentOf(w))
 
   action release(w: Id): bool = all {
     canRelease(w),
-    val h = closing(host, if (w.in(host.shells.keys())) Set(host.shells.get(w)) else Set())
+    val h = closing(host, shellsOf(host, w))
     become(db, { ...h, workspaces: h.workspaces.exclude(Set(w)) }),
   }
 
@@ -253,13 +255,12 @@ module work {
 
   def canOpenShell(w: Id, x: SandboxId): bool = and {
     hasWorkspace(w),
-    not(w.in(host.shells.keys())),
     isFree(x),
   }
 
   action openShell(x: SandboxId, w: Id): bool = all {
     canOpenShell(w, x),
-    become(db, { ...host, workspaces: host.workspaces.union(Set(w)), shells: host.shells.put(w, x) }),
+    become(db, { ...host, workspaces: host.workspaces.union(Set(w)), shells: host.shells.put(x, w) }),
   }
 
   action openShellRefused(x: SandboxId, w: Id): bool = all {
@@ -369,18 +370,13 @@ module work {
       .then(closeSandbox("x1"))
       .expect(active == Set())
 
-  run aWorkHasOneShellTest =
-    init.then(addProject("p")).then(createWork("a", In("p"))).then(openShell("x1", "a"))
-      .expect(not(canOpenShell("a", "x2")))
-      .then(closeSandbox("x1"))
-      .expect(canOpenShell("a", "x2"))
-
-  run releaseClosesTheShellButWaitsForTheAgentTest =
-    init.then(addProject("p")).then(createWork("a", In("p"))).then(openShell("x1", "a"))
-      .then(launch(AgentOf("a"), "x2", "s1"))
+  run releaseClosesEveryShellButWaitsForTheAgentTest =
+    init.then(addProject("p")).then(createWork("a", In("p"))).then(createWork("b", In("p")))
+      .then(openShell("x1", "a")).then(openShell("x2", "a")).then(openShell("x3", "b"))
+      .then(launch(AgentOf("a"), "x4", "s1"))
       .expect(not(canRelease("a")))
-      .then(closeSandbox("x2")).then(release("a"))
-      .expect(active == Set() and sandboxes(host) == Set())
+      .then(closeSandbox("x4")).then(release("a"))
+      .expect(active == Set("b") and sandboxes(host) == Set("x3"))
 
   run rebootResumesWhatWasRunningTest =
     init.then(addProject("p")).then(createWork("a", In("p"))).then(createWork("b", In("p")))

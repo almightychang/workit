@@ -172,7 +172,7 @@ impl quint_connect::State<WorkDriver> for SpecState {
             host: Host {
                 workspaces: state.workspaces.iter().map(spec_id).collect(),
                 running: state.running.iter().map(|(a, x)| (spec_agent(a), x.to_string())).collect(),
-                shells: state.shells.iter().map(|(id, x)| (spec_id(id), x.to_string())).collect(),
+                shells: state.shells.iter().map(|(x, id)| (x.to_string(), spec_id(id))).collect(),
             },
         })
     }

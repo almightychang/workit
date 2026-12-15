@@ -117,16 +117,20 @@ fn the_screens_see_every_work_and_drive_its_sandboxes() {
 }
 
 #[test]
-fn a_work_has_one_persons_shell_and_release_ends_it() {
+fn a_shell_runs_what_it_is_poked_and_release_ends_every_shell() {
     let dir = workdir();
     let (mut workit, id) = active_work(&dir);
-    let shell = workit.open_shell(id.clone()).unwrap();
-    assert!(workit.open_shell(id.clone()).is_err(), "a second shell is refused");
+    let shells = [workit.open_shell(id.clone()).unwrap(), workit.open_shell(id.clone()).unwrap()];
     let line = workit.overview().unwrap().works.into_iter().find(|line| line.id == id.to_string()).unwrap();
-    assert_eq!(line.shell, Some(shell.to_string()));
+    let listed: std::collections::BTreeSet<String> = line.shells.into_iter().collect();
+    assert_eq!(listed, shells.iter().map(ToString::to_string).collect());
+
+    assert!(eventually(|| workit.poke(&shells[0], "touch poked").is_ok()), "bash takes pastes once its prompt is up");
+    let poked = dir.path().join("home/workspaces").join(id.to_string()).join("poked");
+    assert!(eventually(|| poked.exists()), "{}", screen_text(&workit, &shells[0]));
 
     workit.request(|state| workspace::release(state, id.clone())).unwrap();
-    assert!(workit.terminal(&shell).is_none(), "the shell ends with the workspace");
+    assert!(shells.iter().all(|shell| workit.terminal(shell).is_none()), "the shells end with the workspace");
     assert!(workit.load().unwrap().shells.is_empty());
 }
 
@@ -300,7 +304,7 @@ fn a_poke_is_pasted_whole_and_sent_only_to_a_program_that_takes_pastes() {
     let mut workit = start(&dir);
     let sandbox = workit.launch(Agent::Desk).unwrap();
     wait_for_screen(&workit, &sandbox, "You are the Desk");
-    assert!(workit.poke(&sandbox, "echo typed").is_err(), "a shell would run each line it is sent");
+    assert!(workit.poke(&sandbox, "echo typed").is_err(), "a program that never turned on bracketed paste takes no poke");
 
     let takes_pastes = "stty raw -echo; printf '\\033[?2004h'; dd bs=1 count=22 of=heard 2>/dev/null\n";
     workit.input(&sandbox, takes_pastes.as_bytes().to_vec()).unwrap();
