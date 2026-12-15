@@ -92,6 +92,7 @@ mod tests {
             workspace: None,
             conversation: false,
             agent: None,
+            shell: None,
         }
     }
 

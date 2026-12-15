@@ -12,7 +12,7 @@ use ratatui::widgets::{
 use workit_core::work::Status;
 use workit_protocol::{Frame, Line, ProgramStatus, Workspace};
 
-use crate::app::{App, Attention, COLUMNS, Details, OPEN, Tab, attention, attention_of, report};
+use crate::app::{App, Attention, COLUMNS, Details, Entry, OPEN, Tab, attention, attention_of, report};
 use crate::tree::{Earlier, lineage};
 
 const WAITING: Color = Color::Yellow;
@@ -77,6 +77,32 @@ pub fn draw(screen: &mut Screen, app: &App, tick: usize) {
     if let Some(line) = app.pausing.as_ref().and_then(|id| app.lines.iter().find(|line| &line.id == id)) {
         ask_to_pause(screen, line);
     }
+    if let Some((line, entry)) = app.choosing.as_ref().and_then(|(id, entry)| Some((app.lines.iter().find(|line| &line.id == id)?, *entry))) {
+        ask_where(screen, line, entry);
+    }
+}
+
+/// Asks in the middle of the screen whether to enter the Work's agent or a
+/// shell, each named new until there is one to enter.
+fn ask_where(screen: &mut Screen, line: &Line, entry: Entry) {
+    let agent = if line.agent.is_some() || line.conversation { "🤖 agent" } else { "🤖 new agent" };
+    let shell = if line.shell.is_some() { "💻 shell" } else { "💻 new shell" };
+    let button = |label: &str, picked: bool| Span::styled(format!("[{label}]"), if picked { lit() } else { Style::new() });
+    let buttons = Text::from(vec![button(agent, entry == Entry::Agent), Span::raw("    "), button(shell, entry == Entry::Shell)]).centered();
+    let title = format!(" {} ", line.title);
+    let keys = Text::styled(" [←→] choose  [Enter] go ", DIM).centered();
+    let width = buttons.width().max(Text::raw(title.as_str()).width()).max(keys.width()) as u16 + 8;
+    let area = screen.area().centered(Constraint::Length(width), Constraint::Length(5));
+    let block = Block::bordered().border_type(BorderType::Rounded).border_style(Style::new().fg(Color::Cyan)).title(title).title_bottom(keys);
+    let inside = block.inner(area).inner(Margin { horizontal: 1, vertical: 1 });
+    screen.render_widget(Clear, area);
+    screen.render_widget(block, area);
+    screen.render_widget(buttons, inside);
+}
+
+/// How the selected row or button stands out.
+fn lit() -> Style {
+    Style::new().fg(Color::Black).bg(Color::Cyan).add_modifier(Modifier::BOLD)
 }
 
 /// The Desk, in place of the list, as a view of its own.
@@ -241,7 +267,7 @@ fn draw_panel(screen: &mut Screen, tab: Tab, panel: &Panel, tick: usize) {
     let rows = panel.lines.iter().map(|line| Row::new(cells(tab, line, tick)));
     let mut table = Table::new(rows, fields.iter().map(|field| field.0))
         .block(block)
-        .row_highlight_style(Style::new().fg(Color::Black).bg(Color::Cyan).add_modifier(Modifier::BOLD));
+        .row_highlight_style(lit());
     if panel.labels {
         table = table.header(Row::new(fields.iter().map(|(_, label)| Cell::from(label.clone()))).style(DIM));
     }
@@ -360,12 +386,14 @@ fn footer(app: &App) -> Text<'static> {
         return Text::styled(notice.clone(), BLOCKED);
     }
     let keys = match app.selected_line() {
-        Some(line) if line.agent.is_some() => "[Enter] attach  [d] pause",
-        Some(line) if line.workspace.is_some() && line.conversation => "[Enter] resume  [x] release",
-        Some(line) if line.workspace.is_some() => "[Enter] delegate  [x] release",
-        _ => "[Enter] delegate",
+        Some(line) => {
+            let enter = if app.tab == Tab::Inbox { "[Enter] attach" } else { "[Enter] open" };
+            let more = if line.agent.is_some() { "  [d] pause" } else if line.workspace.is_some() { "  [x] release" } else { "" };
+            format!("{enter}{more}  ")
+        }
+        None => String::new(),
     };
-    Text::styled(format!("{keys}  [Tab] details  [q] quit"), DIM)
+    Text::styled(format!("{keys}[Tab] details  [q] quit"), DIM)
 }
 
 fn draw_attached(screen: &mut Screen, app: &App) {
@@ -374,10 +402,12 @@ fn draw_attached(screen: &mut Screen, app: &App) {
     if let Some(frame) = &app.screen {
         paint(screen, frame, body);
     }
-    let line = app.lines.iter().find(|line| line.agent.as_ref().map(|agent| &agent.sandbox) == app.attached.as_ref());
-    let title = match line {
-        Some(line) => format!("{}  {}", line.id, line.title),
-        None => app.attached.clone().unwrap_or_default(),
+    let attached = app.attached.as_ref();
+    let agent_of = |line: &&Line| line.agent.as_ref().map(|agent| &agent.sandbox) == attached;
+    let title = match app.lines.iter().find(|line| agent_of(line) || line.shell.as_ref() == attached) {
+        Some(line) if agent_of(&line) => format!("🤖 {}  {}", line.id, line.title),
+        Some(line) => format!("💻 {}  {}", line.id, line.title),
+        None => attached.cloned().unwrap_or_default(),
     };
     let bar = Text::from(vec![Span::raw(format!("{title}   ")), Span::styled("[^Space] back", DIM)]);
     screen.render_widget(bar.style(Style::new().bg(Color::Rgb(22, 27, 34))), foot);

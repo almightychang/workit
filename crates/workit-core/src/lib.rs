@@ -2,7 +2,7 @@
 //! An action changes a `State` or refuses; it does no IO. The server stores
 //! what changed and makes the disk and the sandboxes follow.
 
-pub mod desk;
+mod agent;
 mod id;
 pub mod project;
 pub mod work;
@@ -11,7 +11,7 @@ pub mod workspace;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
-pub use desk::Desk;
+pub use agent::{Agent, Program};
 pub use id::{ProjectId, SandboxId, SessionId, Url, WorkId};
 pub use project::{InvalidProjectName, Project, ProjectName};
 pub use work::{Actor, Relation, RelationKind, Status, Work};
@@ -19,21 +19,21 @@ pub use work::{Actor, Relation, RelationKind, Status, Work};
 /// What the server knows. An action changes it, or refuses and is thrown
 /// away.
 ///
-/// A Work is Active while it has a workspace. A sandbox runs one program in
-/// a workspace, an agent session or a person's shell, and closes when that
-/// program ends. A finished Work is released once nothing holds it, and its
-/// folder is left for the disk to collect.
+/// A Work is Active while it has a workspace. A sandbox runs one program,
+/// an agent or a person's shell in a Work's workspace, and closes when that
+/// program ends. A finished Work is released once nothing runs in it, and
+/// its folder is left for the disk to collect.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct State {
     pub projects: BTreeMap<ProjectId, Project>,
     pub works: BTreeMap<WorkId, Work>,
-    /// Each Work's agent conversation, once started.
-    pub sessions: BTreeMap<WorkId, SessionId>,
+    /// Each agent's conversation, once started.
+    pub sessions: BTreeMap<Agent, SessionId>,
     pub workspaces: BTreeSet<WorkId>,
-    pub sandboxes: BTreeMap<SandboxId, WorkId>,
-    /// Works whose agent runs, and the sandbox it runs in.
-    pub running: BTreeMap<WorkId, SandboxId>,
-    pub desk: Desk,
+    /// The agents that run, and the sandbox each runs in.
+    pub running: BTreeMap<Agent, SandboxId>,
+    /// The Works with a person's shell open, and the sandbox it runs in.
+    pub shells: BTreeMap<WorkId, SandboxId>,
 }
 
 impl State {
@@ -61,29 +61,39 @@ impl State {
         self.work(id)?.project.clone().ok_or(refused!("{id} has no project to make a workspace from"))
     }
 
-    pub fn is_idle(&self, id: &WorkId) -> bool {
-        !self.running.contains_key(id)
+    pub fn is_idle(&self, agent: &Agent) -> bool {
+        !self.running.contains_key(agent)
     }
 
-    pub fn sandboxes_of<'a>(&'a self, id: &'a WorkId) -> impl Iterator<Item = &'a SandboxId> {
-        self.sandboxes.iter().filter(move |(_, work)| *work == id).map(|(sandbox, _)| sandbox)
+    /// Every open sandbox and the program it runs.
+    pub fn sandboxes(&self) -> BTreeMap<SandboxId, Program> {
+        let agents = self.running.iter().map(|(agent, sandbox)| (sandbox.clone(), Program::Agent(agent.clone())));
+        let shells = self.shells.iter().map(|(id, sandbox)| (sandbox.clone(), Program::Shell(id.clone())));
+        agents.chain(shells).collect()
     }
 
-    /// Refuses a sandbox id already open, a Work's or the Desk's.
+    /// The program the sandbox runs, if it is open.
+    pub fn program_in(&self, sandbox: &SandboxId) -> Option<Program> {
+        self.sandboxes().remove(sandbox)
+    }
+
     pub(crate) fn check_free(&self, sandbox: &SandboxId) -> Result<(), Refused> {
-        let open = self.sandboxes.contains_key(sandbox) || self.desk.sandbox.as_ref() == Some(sandbox);
-        if open { Err(refused!("sandbox {sandbox} is already open")) } else { Ok(()) }
+        match self.program_in(sandbox) {
+            Some(_) => Err(refused!("sandbox {sandbox} is already open")),
+            None => Ok(()),
+        }
     }
 
-    /// Refuses a session id that is already a Work's or the Desk's conversation.
     pub(crate) fn check_unused(&self, session: &SessionId) -> Result<(), Refused> {
-        let used = self.sessions.values().any(|used| used == session) || self.desk.session.as_ref() == Some(session);
-        if used { Err(refused!("session {session} is already another's")) } else { Ok(()) }
+        match self.sessions.values().any(|used| used == session) {
+            true => Err(refused!("session {session} is already another's")),
+            false => Ok(()),
+        }
     }
 
-    /// Kept from release by an open sandbox.
+    /// Kept from release by its agent or a shell running in it.
     pub fn is_held(&self, id: &WorkId) -> bool {
-        self.sandboxes_of(id).next().is_some()
+        !self.is_idle(&Agent::Work(id.clone())) || self.shells.contains_key(id)
     }
 }
 

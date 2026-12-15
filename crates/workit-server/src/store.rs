@@ -3,7 +3,9 @@
 //! request writes only the rows its action changed. Every change to a Work
 //! is kept as a version, its facts and text whole, and never removed; the
 //! latest is its current text. The core never reads texts, so a request
-//! reads none and writes only the version it is given.
+//! reads none and writes only the version it is given. The Desk's
+//! conversation and sandbox have a row of their own, apart from the Works'
+//! whose keys must name a Work.
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -12,7 +14,7 @@ use crate::Error;
 use jiff::Timestamp;
 use jiff::civil::Date;
 use rusqlite::{Connection, OptionalExtension, Row, Transaction, TransactionBehavior, params};
-use workit_core::{Desk, Project, Refused, Relation, RelationKind, SessionId, State, Status, Url, Work, WorkId};
+use workit_core::{Agent, Project, Refused, Relation, RelationKind, SandboxId, SessionId, State, Status, Url, Work, WorkId};
 
 /// What people write in a Work.
 #[derive(Debug, Clone, PartialEq)]
@@ -203,21 +205,20 @@ fn schema() -> String {
             work TEXT PRIMARY KEY REFERENCES works
         ) STRICT;
 
-        CREATE TABLE IF NOT EXISTS sandboxes (
-            id   TEXT PRIMARY KEY,
-            work TEXT NOT NULL REFERENCES workspaces,  -- sandboxInsideWorkspace
-            UNIQUE (id, work)
-        ) STRICT;
-
         CREATE TABLE IF NOT EXISTS running (
             work    TEXT PRIMARY KEY REFERENCES sessions,  -- runningIsRecorded
             sandbox TEXT NOT NULL UNIQUE,
-            FOREIGN KEY (sandbox, work) REFERENCES sandboxes (id, work)  -- agentInsideSandbox
+            FOREIGN KEY (work) REFERENCES workspaces  -- sandboxInsideWorkspace
+        ) STRICT;
+
+        CREATE TABLE IF NOT EXISTS shells (
+            work    TEXT PRIMARY KEY REFERENCES workspaces,  -- sandboxInsideWorkspace
+            sandbox TEXT NOT NULL UNIQUE
         ) STRICT;
 
         CREATE TABLE IF NOT EXISTS desk (
-            one     INTEGER PRIMARY KEY CHECK (one = 1),  -- deskIsOne
-            session TEXT NOT NULL,                        -- deskIsRecorded
+            one     INTEGER PRIMARY KEY CHECK (one = 1),
+            session TEXT NOT NULL,  -- runningIsRecorded
             sandbox TEXT
         ) STRICT;
         "
@@ -237,23 +238,28 @@ fn read(connection: &Connection) -> Result<State, Error> {
     for (id, relation) in relations {
         works.get_mut(&id).ok_or_else(|| Error::Unreadable(id.to_string()))?.relations.insert(relation);
     }
+    let desk: Option<(SessionId, Option<SandboxId>)> = rows::<Vec<_>, _>(connection, "SELECT session, sandbox FROM desk", |row| {
+        let sandbox: Option<String> = row.get(1)?;
+        Ok((text(row, 0)?, sandbox.map(|id| id.as_str().into())))
+    })?
+    .pop();
+    let mut sessions: BTreeMap<Agent, SessionId> =
+        rows(connection, "SELECT work, id FROM sessions", |row| Ok((Agent::Work(parsed(row, 0)?), text(row, 1)?)))?;
+    let mut running: BTreeMap<Agent, SandboxId> =
+        rows(connection, "SELECT work, sandbox FROM running", |row| Ok((Agent::Work(parsed(row, 0)?), text(row, 1)?)))?;
+    if let Some((session, sandbox)) = desk {
+        sessions.insert(Agent::Desk, session);
+        running.extend(sandbox.map(|sandbox| (Agent::Desk, sandbox)));
+    }
     Ok(State {
         projects: rows(connection, "SELECT id, name, url FROM projects", |row| {
             Ok((parsed(row, 0)?, Project { name: parsed(row, 1)?, url: text::<Url>(row, 2)? }))
         })?,
         works,
-        sessions: rows(connection, "SELECT work, id FROM sessions", |row| {
-            Ok((parsed(row, 0)?, text::<SessionId>(row, 1)?))
-        })?,
+        sessions,
         workspaces: rows(connection, "SELECT work FROM workspaces", |row| parsed(row, 0))?,
-        sandboxes: rows(connection, "SELECT id, work FROM sandboxes", |row| Ok((text(row, 0)?, parsed(row, 1)?)))?,
-        running: rows(connection, "SELECT work, sandbox FROM running", |row| Ok((parsed(row, 0)?, text(row, 1)?)))?,
-        desk: rows::<Vec<Desk>, _>(connection, "SELECT session, sandbox FROM desk", |row| {
-            let sandbox: Option<String> = row.get(1)?;
-            Ok(Desk { session: Some(text(row, 0)?), sandbox: sandbox.map(|id| id.as_str().into()) })
-        })?
-        .pop()
-        .unwrap_or_default(),
+        running,
+        shells: rows(connection, "SELECT work, sandbox FROM shells", |row| Ok((parsed(row, 0)?, text(row, 1)?)))?,
     })
 }
 
@@ -311,11 +317,11 @@ fn write(transaction: &Transaction, before: &State, after: &State) -> Result<(),
         one(rows, format!("{sql} {values:?}"))
     };
 
-    for (work, _) in changed(&after.running, &before.running) {
+    for (work, _) in works_of(changed(&after.running, &before.running)) {
         execute("DELETE FROM running WHERE work = ?1", &[&work.to_string()])?;
     }
-    for (sandbox, _) in changed(&after.sandboxes, &before.sandboxes) {
-        execute("DELETE FROM sandboxes WHERE id = ?1", &[&sandbox.to_string()])?;
+    for (work, _) in changed(&after.shells, &before.shells) {
+        execute("DELETE FROM shells WHERE work = ?1", &[&work.to_string()])?;
     }
     for work in before.workspaces.difference(&after.workspaces) {
         execute("DELETE FROM workspaces WHERE work = ?1", &[&work.to_string()])?;
@@ -345,28 +351,37 @@ fn write(transaction: &Transaction, before: &State, after: &State) -> Result<(),
             )?;
         }
     }
-    for (work, id) in changed(&before.sessions, &after.sessions) {
+    for (work, id) in works_of(changed(&before.sessions, &after.sessions)) {
         execute("INSERT INTO sessions (work, id) VALUES (?1, ?2)", &[&work.to_string(), &id.to_string()])?;
     }
     for work in after.workspaces.difference(&before.workspaces) {
         execute("INSERT INTO workspaces (work) VALUES (?1)", &[&work.to_string()])?;
     }
-    for (sandbox, work) in changed(&before.sandboxes, &after.sandboxes) {
-        execute("INSERT INTO sandboxes (id, work) VALUES (?1, ?2)", &[&sandbox.to_string(), &work.to_string()])?;
-    }
-    for (work, sandbox) in changed(&before.running, &after.running) {
+    for (work, sandbox) in works_of(changed(&before.running, &after.running)) {
         execute("INSERT INTO running (work, sandbox) VALUES (?1, ?2)", &[&work.to_string(), &sandbox.to_string()])?;
     }
-    if before.desk != after.desk
-        && let Some(session) = &after.desk.session
+    for (work, sandbox) in changed(&before.shells, &after.shells) {
+        execute("INSERT INTO shells (work, sandbox) VALUES (?1, ?2)", &[&work.to_string(), &sandbox.to_string()])?;
+    }
+    let desk = |state: &State| (state.sessions.get(&Agent::Desk).cloned(), state.running.get(&Agent::Desk).cloned());
+    if desk(before) != desk(after)
+        && let (Some(session), sandbox) = desk(after)
     {
         transaction.execute(
             "INSERT INTO desk (one, session, sandbox) VALUES (1, ?1, ?2)
              ON CONFLICT (one) DO UPDATE SET session = excluded.session, sandbox = excluded.sandbox",
-            params![session.to_string(), after.desk.sandbox.as_ref().map(ToString::to_string)],
+            params![session.to_string(), sandbox.as_ref().map(ToString::to_string)],
         )?;
     }
     Ok(())
+}
+
+/// The Works' entries of an agent's map; the Desk's row is written apart.
+fn works_of<'a, V: 'a>(entries: impl Iterator<Item = (&'a Agent, &'a V)>) -> impl Iterator<Item = (&'a WorkId, &'a V)> {
+    entries.filter_map(|(agent, value)| match agent {
+        Agent::Work(id) => Some((id, value)),
+        Agent::Desk => None,
+    })
 }
 
 /// Adds the next version of the Work: its facts as the action left them and

@@ -18,8 +18,8 @@ use workit_server::claude::Claude;
 use workit_server::sandbox::{DESK_GUIDE, Programs};
 use workit_server::store::Text;
 use workit_core::{
-    Actor, Project, ProjectId, ProjectName, Relation, RelationKind, SandboxId, State, Status, Work, WorkId, project, work,
-    workspace,
+    Actor, Agent, Program, Project, ProjectId, ProjectName, Relation, RelationKind, SandboxId, State, Status, Work, WorkId,
+    project, work, workspace,
 };
 
 const SERVER: &str = "server";
@@ -87,21 +87,22 @@ enum Command {
     /// The agent keeps running; attach to it from the TUI
     Launch { id: WorkId },
     /// Free the disk of a Work that is not finished: its folder is deleted and opening it
-    /// again resumes from its branch. Refused while a sandbox is open in it, or while it has
-    /// uncommitted changes, unless --force drops them
+    /// again resumes from its branch, and a person's shell in it ends. Refused while its agent
+    /// runs, or while it has uncommitted changes, unless --force drops them
     Release {
         id: WorkId,
         #[arg(long)]
         force: bool,
     },
     /// Print the Work, sandbox and session this command runs in, from inside a sandbox;
-    /// in the Desk, that it is the Desk and how to use workit from it
+    /// in the Desk, that it is the Desk and how to use workit from it. A person's shell
+    /// has no session
     Me,
     /// Print what an agent's screen shows: a Work's agent by the Work's id, or `desk`
     Peek { agent: String },
     /// Send an agent a message, pasted as one piece and sent with Enter. Its first line,
-    /// `# workit poke from <sender>`, names who sends it: a Work's id, `desk`, or `outside`
-    /// for any process in no sandbox.
+    /// `# workit poke from <sender>`, names who sends it: a Work's id from its agent or
+    /// shell, `desk`, or `outside` for any process in no sandbox.
     /// - reads the message from stdin
     Poke { agent: String, message: String },
     /// Print the full guide for humans and agents
@@ -289,7 +290,7 @@ fn execute(
             workit.request_with_text(&id, &text, |state| work::apply(state, &actor, id.clone(), work))?;
         }
         Command::Launch { id } => {
-            workit.launch(id)?;
+            workit.launch(Agent::Work(id))?;
         }
         Command::Release { id, force } => {
             if !force {
@@ -298,16 +299,17 @@ fn execute(
             workit.request(|state| workspace::release(state, id))?;
         }
         Command::Me => {
-            let sandbox = caller.ok_or("not in a sandbox")?.clone();
+            let sandbox = caller.ok_or("not in a sandbox")?;
             let state = workit.load()?;
-            if state.desk.sandbox.as_ref() == Some(&sandbox) {
-                let session = state.desk.session.as_ref().map_or("-".to_owned(), ToString::to_string);
-                write!(out, "desk\nsandbox\t{sandbox}\nsession\t{session}\n\n{DESK_GUIDE}")?;
-            } else {
-                let work = state.sandboxes.get(&sandbox).ok_or(format!("sandbox {sandbox} is not open"))?;
-                let session = (state.running.get(work) == Some(&sandbox)).then(|| &state.sessions[work]);
-                writeln!(out, "work\t{work}\nsandbox\t{sandbox}")?;
-                writeln!(out, "session\t{}", session.map_or("-".to_owned(), ToString::to_string))?;
+            let program = state.program_in(sandbox).ok_or(format!("sandbox {sandbox} is not open"))?;
+            let session = match &program {
+                Program::Agent(agent) => state.sessions.get(agent).map(ToString::to_string),
+                Program::Shell(_) => None,
+            };
+            let session = session.unwrap_or("-".into());
+            match program.work() {
+                Some(work) => write!(out, "work\t{work}\nsandbox\t{sandbox}\nsession\t{session}\n")?,
+                None => write!(out, "desk\nsandbox\t{sandbox}\nsession\t{session}\n\n{DESK_GUIDE}")?,
             }
         }
         Command::Peek { agent } => {
@@ -335,23 +337,18 @@ fn execute(
     Ok(())
 }
 
-/// The sandbox an agent runs in: the Desk's for `desk`, else that of the Work
-/// whose id it is.
+/// The sandbox an agent runs in, the agent named by its Work's id or `desk`.
 fn agent_sandbox(state: &State, agent: &str) -> Result<SandboxId, Box<dyn Error>> {
-    let sandbox = match agent {
-        "desk" => state.desk.sandbox.clone(),
-        work => state.running.get(&work.parse::<WorkId>()?).cloned(),
-    };
-    Ok(sandbox.ok_or(format!("no agent runs for {agent}"))?)
+    Ok(state.running.get(&agent.into()).cloned().ok_or(format!("no agent runs for {agent}"))?)
 }
 
-/// Who a command comes from, as a poke names it: the Work whose sandbox it
-/// runs in, the Desk, or any process outside every sandbox.
+/// Who a command comes from, as a poke names it: the Work whose agent or
+/// shell it runs in, the Desk, or any process outside every sandbox.
 fn sender(state: &State, caller: Option<&SandboxId>) -> String {
-    match caller {
+    match caller.and_then(|sandbox| state.program_in(sandbox)) {
+        Some(Program::Agent(agent)) => agent.to_string(),
+        Some(Program::Shell(id)) => id.to_string(),
         None => "outside".into(),
-        Some(sandbox) if state.desk.sandbox.as_ref() == Some(sandbox) => "desk".into(),
-        Some(sandbox) => state.sandboxes.get(sandbox).map_or(sandbox.to_string(), ToString::to_string),
     }
 }
 

@@ -11,6 +11,7 @@ use std::time::{Duration, Instant};
 use ratatui::DefaultTerminal;
 use ratatui::crossterm::event::{self, DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste, EnableMouseCapture};
 use ratatui::crossterm::execute;
+use workit_core::Agent;
 use workit_protocol::{Ask, Command, Reply};
 use workit_tui::{App, Details, Effect, Input, view};
 
@@ -75,12 +76,9 @@ fn drive(terminal: &mut DefaultTerminal, server: &mut Server) -> io::Result<()> 
 fn perform(app: &mut App, server: &mut Server, effect: Effect) -> io::Result<bool> {
     match effect {
         Effect::Quit => return Ok(true),
-        Effect::Launch(work) => match server.ask(Ask::Launch { work })? {
-            Reply::Opened { sandbox } => app.attached = Some(sandbox),
-            Reply::Refused(reason) => app.notice = Some(reason),
-            other => return Err(unexpected(other)),
-        },
-        Effect::LaunchDesk => match server.ask(Ask::LaunchDesk)? {
+        Effect::Launch(work) => attach(app, server.ask(Ask::Launch { agent: work })?)?,
+        Effect::OpenShell(work) => attach(app, server.ask(Ask::OpenShell { work })?)?,
+        Effect::LaunchDesk => match server.ask(Ask::Launch { agent: Agent::Desk.to_string() })? {
             Reply::Opened { .. } => {}
             Reply::Refused(reason) => app.notice = Some(reason),
             other => return Err(unexpected(other)),
@@ -105,7 +103,7 @@ fn perform(app: &mut App, server: &mut Server, effect: Effect) -> io::Result<boo
                 other => return Err(unexpected(other)),
             }
         }
-        Effect::Stop(work) => match server.ask(Ask::Stop { work })? {
+        Effect::Stop(work) => match server.ask(Ask::Stop { agent: work })? {
             Reply::Done => {}
             Reply::Refused(reason) => app.notice = Some(reason),
             other => return Err(unexpected(other)),
@@ -120,6 +118,16 @@ fn perform(app: &mut App, server: &mut Server, effect: Effect) -> io::Result<boo
         },
     }
     Ok(false)
+}
+
+/// Attaches to the sandbox the server opened, or tells why it did not.
+fn attach(app: &mut App, reply: Reply) -> io::Result<()> {
+    match reply {
+        Reply::Opened { sandbox } => app.attached = Some(sandbox),
+        Reply::Refused(reason) => app.notice = Some(reason),
+        other => return Err(unexpected(other)),
+    }
+    Ok(())
 }
 
 fn overview(server: &mut Server) -> io::Result<workit_protocol::Overview> {

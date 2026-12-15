@@ -131,9 +131,9 @@ fn answer_ask(workit: &mut Workit, run: &mut impl Run, caller: Option<SandboxId>
     let replied = match ask {
         Ask::Run(command) => return Reply::Output(run(workit, caller, command)),
         Ask::Overview => workit.overview().map(Reply::Overview),
-        Ask::LaunchDesk => workit.launch_desk().map(opened),
-        Ask::Launch { work } => collect_garbage(workit).and_then(|()| workit.launch(work.as_str().into())).map(opened),
-        Ask::Stop { work } => workit.stop(work.as_str().into()).map(|()| Reply::Done),
+        Ask::Launch { agent } => collect_garbage(workit).and_then(|()| workit.launch(agent.as_str().into())).map(opened),
+        Ask::Stop { agent } => workit.stop(agent.as_str().into()).map(|()| Reply::Done),
+        Ask::OpenShell { work } => collect_garbage(workit).and_then(|()| workit.open_shell(work.as_str().into())).map(opened),
         Ask::Screen { sandbox, cols, rows } => workit.screen(&sandbox.as_str().into(), cols, rows).map(Reply::Screen),
         Ask::Input { sandbox, bytes } => workit.input(&sandbox.as_str().into(), bytes).map(|()| Reply::Done),
         Ask::Mouse { sandbox, mouse } => workit.mouse(&sandbox.as_str().into(), mouse).map(|()| Reply::Done),

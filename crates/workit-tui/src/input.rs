@@ -44,6 +44,19 @@ pub fn input(app: &App, event: Event, area: Rect, now: Instant) -> Option<Input>
             _ => None,
         };
     }
+    if app.choosing.is_some() {
+        return match event {
+            Event::Key(key) if key.kind == KeyEventKind::Release => None,
+            Event::Key(key) => match key.code {
+                KeyCode::Left => Some(Input::Left),
+                KeyCode::Right => Some(Input::Right),
+                KeyCode::Enter => Some(Input::Open),
+                KeyCode::Esc | KeyCode::Char('q') => Some(Input::Close),
+                _ => None,
+            },
+            _ => None,
+        };
+    }
     if app.pausing.is_some() {
         return match event {
             Event::Key(key) if key.kind == KeyEventKind::Release => None,

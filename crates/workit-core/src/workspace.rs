@@ -1,74 +1,82 @@
-//! A Work's workspace and what runs in it: a worktree of its project while
-//! the Work is Active, and sandboxes in it, each running a person's shell or
-//! the Work's agent.
+//! A Work's workspace and what runs in sandboxes: a worktree of its project
+//! while the Work is Active, the agents, a Work's and the Desk, and a
+//! person's shell, one per Work.
 
-use crate::{Refused, SandboxId, SessionId, State, WorkId, refused};
+use crate::{Agent, Program, Refused, SandboxId, SessionId, State, WorkId, refused};
 
-/// Opens a shell for a person, making the workspace if needed.
+/// Opens a person's shell in the Work's workspace, making the workspace if
+/// needed.
 pub fn open(state: &mut State, sandbox: SandboxId, id: WorkId) -> Result<(), Refused> {
+    if state.shells.contains_key(&id) {
+        return Err(refused!("{id} already has a shell open"));
+    }
     state.check_free(&sandbox)?;
     create(state, &id)?;
-    state.sandboxes.insert(sandbox, id);
+    state.shells.insert(id, sandbox);
     Ok(())
 }
 
+/// The sandbox's program ended, or a person ended it.
 pub fn close(state: &mut State, sandbox: SandboxId) -> Result<(), Refused> {
-    let id = state.sandboxes.get(&sandbox).ok_or(refused!("no sandbox {sandbox}"))?.clone();
-    close_in(state, &sandbox);
-    settle(state, &id);
+    let program = state.program_in(&sandbox).ok_or(refused!("no sandbox {sandbox}"))?;
+    match &program {
+        Program::Agent(agent) => state.running.remove(agent),
+        Program::Shell(id) => state.shells.remove(id),
+    };
+    if let Some(id) = program.work() {
+        settle(state, id);
+    }
     Ok(())
 }
 
-/// Runs the Work's agent in a new sandbox, making the workspace if needed.
-/// The agent resumes the Work's conversation, or starts it as `fresh` the
-/// first time.
-pub fn launch(state: &mut State, id: WorkId, sandbox: SandboxId, fresh: SessionId) -> Result<(), Refused> {
-    create(state, &id)?;
-    if !state.is_idle(&id) {
-        return Err(refused!("{id}'s agent is already running"));
+/// Runs the agent in a new sandbox, a Work's in its workspace, made if
+/// needed. It resumes its conversation, or starts it as `fresh` the first
+/// time.
+pub fn launch(state: &mut State, agent: Agent, sandbox: SandboxId, fresh: SessionId) -> Result<(), Refused> {
+    if let Agent::Work(id) = &agent {
+        create(state, id)?;
+    }
+    if !state.is_idle(&agent) {
+        return Err(refused!("{agent}'s agent is already running"));
     }
     state.check_free(&sandbox)?;
-    if !state.sessions.contains_key(&id) {
+    if !state.sessions.contains_key(&agent) {
         state.check_unused(&fresh)?;
-        state.sessions.insert(id.clone(), fresh);
+        state.sessions.insert(agent.clone(), fresh);
     }
-    run(state, sandbox, id);
+    state.running.insert(agent, sandbox);
     Ok(())
 }
 
-/// The agent exits or a person stops it; its sandbox closes with it.
-pub fn stop(state: &mut State, id: WorkId) -> Result<(), Refused> {
-    let sandbox = state.running.get(&id).ok_or(refused!("{id}'s agent is not running"))?.clone();
+/// A person stops the agent; its sandbox closes with it.
+pub fn stop(state: &mut State, agent: Agent) -> Result<(), Refused> {
+    let sandbox = state.running.get(&agent).ok_or(refused!("{agent}'s agent is not running"))?.clone();
     close(state, sandbox)
 }
 
-/// The host died and the server came back: every agent that was running,
-/// the Desk included, runs again in a sandbox of its own, resuming its
-/// conversation, every shell is gone, and what can be released now is.
+/// The host died and the server came back: every agent that was running
+/// runs again in a sandbox of its own, resuming its conversation, every
+/// shell is gone, and what can be released now is.
 pub fn restart(state: &mut State, mut new_sandbox: impl FnMut() -> SandboxId) -> Result<(), Refused> {
-    state.sandboxes.clear();
-    for id in std::mem::take(&mut state.running).into_keys() {
-        run(state, new_sandbox(), id);
-    }
-    if state.desk.sandbox.is_some() {
-        state.desk.sandbox = Some(new_sandbox());
-    }
+    state.shells.clear();
+    state.running.values_mut().for_each(|sandbox| *sandbox = new_sandbox());
     for id in state.workspaces.clone() {
         settle(state, &id);
     }
     Ok(())
 }
 
-/// Ends the workspace of a Work that is not finished, to free its disk. The
-/// branch stays, so opening the Work again resumes from it; whoever asks
-/// commits first.
+/// Ends the workspace of a Work that is not finished, to free its disk,
+/// closing its shell. The branch stays, so opening the Work again resumes
+/// from it; whoever asks commits first.
 pub fn release(state: &mut State, id: WorkId) -> Result<(), Refused> {
     if !state.workspaces.contains(&id) {
         return Err(refused!("{id} has no workspace"));
     }
-    if state.is_held(&id) {
-        return Err(refused!("{id} has a sandbox open"));
+    if !state.is_idle(&Agent::Work(id.clone())) {
+        return Err(refused!("{id}'s agent is running; stop it first"));
     }
+    state.shells.remove(&id);
     state.workspaces.remove(&id);
     Ok(())
 }
@@ -78,17 +86,6 @@ pub(crate) fn settle(state: &mut State, id: &WorkId) {
     if state.workspaces.contains(id) && state.is_finished(id) && !state.is_held(id) {
         state.workspaces.remove(id);
     }
-}
-
-fn run(state: &mut State, sandbox: SandboxId, id: WorkId) {
-    state.sandboxes.insert(sandbox.clone(), id.clone());
-    state.running.insert(id, sandbox);
-}
-
-/// Closes the sandbox, ending the agent running in it.
-fn close_in(state: &mut State, sandbox: &SandboxId) {
-    state.running.retain(|_, runs_in| runs_in != sandbox);
-    state.sandboxes.remove(sandbox);
 }
 
 /// Makes the Work's workspace unless it has one: a finished Work, or one

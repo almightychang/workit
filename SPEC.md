@@ -11,6 +11,7 @@ the disk holds only the work that is active. The formal model is in `spec/work.q
   - **Delegate**: pick a Work and start its agent.
   - **Monitor**: see which agents wait for them.
   - **Interact**: attach to an agent to talk or steer, then leave.
+  - **Work by hand**: open a shell in a Work's workspace.
   - **Ask the Desk**: talk to the one agent that belongs to no Work. It creates
     Works, keeps their status, body and relations, and delegates them.
 - Agents do the rest through the CLI: they add Works and relations, keep a Work's status
@@ -19,7 +20,8 @@ the disk holds only the work that is active. The formal model is in `spec/work.q
 - The CLI is the agents' interface. It is designed so agents do not get it wrong:
   stable plain output, and help written for agents. People may run it, but nothing in
   it is shaped for them. `workit` without arguments opens the TUI.
-- People work inside sandboxes too, in a shell, the same way agents do.
+- A person's shell runs in a sandbox of its own, the same way an agent does, at most
+  one per Work.
 - Workspaces, sandboxes and sessions follow from these actions. People never manage
   them.
 
@@ -30,8 +32,8 @@ the disk holds only the work that is active. The formal model is in `spec/work.q
   are finished.
 - A Work in a project may have:
   - a **workspace**: the folder its code lives in.
-  - **sandboxes**: each runs one program, an agent or a shell, and closes when that
-    program ends.
+  - **sandboxes**: each runs one program and closes when that program ends: its agent,
+    or a person's shell, at most one of each.
   - a **session**: its one agent conversation. The first launch starts it, and every
     later launch resumes it.
 - One agent runs per Work at a time. Parallel work means separate Works.
@@ -55,8 +57,8 @@ the disk holds only the work that is active. The formal model is in `spec/work.q
 
 ## Desk
 
-- The Desk is one agent per home and belongs to no Work. Its session is the only one
-  outside a Work.
+- The Desk is one agent per home and belongs to no Work. It is an agent like a Work's,
+  named `desk` where a Work's goes by the Work's id, but it has no workspace.
 - It runs in a sandbox in `desk/` in the home. It reads everything and writes only
   there.
 - Its sandbox is no Work's, so its requests count as from outside. Like a person, it
@@ -76,7 +78,8 @@ the disk holds only the work that is active. The formal model is in `spec/work.q
     has not seen stays unseen.
   - `workit poke <agent> <message>` sends it a message, pasted whole and sent with Enter.
     Its first line, `# workit poke from <sender>`, names the sender as the server tells
-    it: a Work's id, `desk`, or `outside` for any process in no sandbox.
+    it: a Work's id, from its agent or its shell, `desk`, or `outside` for any process in
+    no sandbox.
 - A poke goes only to a program that turned on bracketed paste, as Claude Code does,
   since a shell would run each line by itself. libghostty encodes the paste and blanks
   its control bytes, so a message cannot end the paste early and type past its sender.
@@ -111,7 +114,8 @@ the disk holds only the work that is active. The formal model is in `spec/work.q
   release.
 - A finished Work is released as soon as no sandbox is open in it.
 - An agent may release an unfinished Work with `workit release <id>` to free its disk.
-  This is refused while a sandbox is open in it, and the Work keeps its status.
+  This is refused while its agent runs. It ends the Work's shell, and the Work keeps its
+  status.
 - There is no limit on how many Works are active or how many agents run at once.
 - What matters is kept in git. Everything else in a workspace is dropped on release:
   - Whoever finishes or releases a Work commits first. `edit` that finishes a Work and
@@ -220,19 +224,21 @@ the disk holds only the work that is active. The formal model is in `spec/work.q
   next command start the new build.
 - The CLI sends one request. The TUI keeps asking, so the server keeps no
   subscriptions. The requests are:
-  - **Run** carries a command line, its directory, stdin when it is piped, and the
-    sandbox it comes from. The server answers with **Output**: stdout, stderr and exit
+  - **Run** carries a command line, its directory, and stdin when it is piped. The
+    server answers with **Output**: stdout, stderr and exit
     code. A local project path is read from the client's directory.
   - **Overview** answers what the screens show:
     - the Desk's agent
     - for every Work: id, project, status, title, whether it is blocked, the Works it
-      is blocked by and derives from, whether it has a conversation to resume, and
-      what its workspace and sandboxes use
+      is blocked by and derives from, whether it has a conversation to resume, the
+      sandbox of its shell if one is open, and what its workspace and sandboxes use
     - for each running agent: its program, uptime, sandbox, and last reported status
       with whether anyone has looked since
-  - **Launch** runs a Work's agent, resuming its conversation, and names the new
-    sandbox. **LaunchDesk** does the same for the Desk.
-  - **Stop** ends a Work's agent, keeping its workspace and conversation.
+  - **Launch** runs an agent, a Work's by its id or the Desk by `desk`, resuming its
+    conversation, and names the new sandbox.
+  - **Stop** ends an agent, keeping its conversation and a Work's workspace.
+  - **OpenShell** opens a person's shell in a Work's workspace and names the new
+    sandbox. A Work with a shell open refuses a second.
   - **Screen** returns a sandbox's screen frame at the client's size and resizes the
     sandbox's terminal to it.
   - **Input** types bytes into a sandbox.
@@ -273,9 +279,14 @@ the disk holds only the work that is active. The formal model is in `spec/work.q
   keeps this beside the status, in memory; both end with the sandbox.
 - Outside Works, a row shows the Work's status as a clock face, filling up and ripening
   from grey to green: ◌ backlog, ○ to-do, ◔ in-progress, ◕ in-review, ● done, ⊘ closed.
-- Enter or a double-click attaches to the Work's agent. If no agent runs, it delegates
-  the Work. Attached, the sandbox's screen fills the TUI and every key goes to it except
-  Ctrl-Space, which leaves it.
+- Enter or a double-click enters a Work. In the Inbox it goes straight to the Work's
+  agent. Elsewhere it asks first, in a box in the middle of the screen: `[🤖 agent]` or
+  `[💻 shell]`, the agent picked. ←→ chooses, Enter goes and Esc cancels. A button reads
+  `new agent` or `new shell` until there is one to enter.
+  - The agent: attaches to it, or delegates the Work if no agent runs.
+  - The shell: attaches to the Work's shell, or opens one.
+  - Attached, the sandbox's screen fills the TUI and every key goes to it except
+    Ctrl-Space, which leaves it. The bottom line names the Work with 🤖 or 💻.
 - The mouse over an attached screen goes to its program as in any terminal: the server
   encodes it with libghostty's encoder from the program's own mouse modes, so a
   program that never asked for the mouse gets nothing. Selecting and copying are left
@@ -290,7 +301,8 @@ the disk holds only the work that is active. The formal model is in `spec/work.q
 - x releases the selected Work's workspace, as `workit release` does.
   - The branch stays.
   - Uncommitted changes refuse the release. Dropping them is left to the CLI.
-  - A running agent is paused first.
+  - A running agent refuses it; pause it first with d.
+  - The Work's shell ends with the workspace.
 - Tab shows the selected Work over most of the screen:
   - first two trees: History, along derives-from, and Dependencies, along blocked-by
     - Each tree holds every Work that comes before the selected one and every Work
@@ -328,16 +340,18 @@ the disk holds only the work that is active. The formal model is in `spec/work.q
   - It does no IO. Its dependencies give it no database, process or terminal, and
     ast-grep keeps it off `std`'s IO.
   - The state holds only the facts rules decide on: a Work's status, project and
-    relations; the workspaces, sandboxes and sessions; and the Desk.
+    relations; the workspaces; every agent's conversation and sandbox, the Desk's
+    among them; and the Works' shells.
   - A Work's title, created date and body are for people. No rule reads them, so they
     stay out of the core.
   - An action is a function in the module of what it changes: `project`, `work`,
-    `workspace` (which also holds sandboxes and sessions), or `desk`. It changes a
+    or `workspace`, which also holds the agents and the shells. It changes a
     `&mut State` or refuses with a message for a person. A refused state is thrown
     away.
 - `workit-server` is the shell around the core.
   - A request reads the state in an immediate transaction, runs the action on a copy,
-    and writes only the rows that differ.
+    and writes only the rows that differ. The Desk's conversation and sandbox are a row
+    of their own, since a Work's rows must name a Work.
   - The disk and the sandboxes follow the same difference, before the commit: a new
     project is cloned, a new workspace gets a worktree, a new sandbox starts. A closed
     sandbox ends after the commit.

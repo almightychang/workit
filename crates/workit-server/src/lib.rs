@@ -16,10 +16,10 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use disk::Disk;
-use workit_core::{Refused, SandboxId, SessionId, State, WorkId, desk, refused, workspace};
+use workit_core::{Agent, Refused, SandboxId, SessionId, State, WorkId, refused, workspace};
 use usage::Meter;
 use workit_core::{Relation, RelationKind, Work};
-use workit_protocol::{Agent, Frame, Line, Mouse, Overview, Workspace};
+use workit_protocol::{Frame, Line, Mouse, Overview, Workspace};
 use sandbox::{Programs, Sandboxes};
 use store::{Latest, Store, Text, Version, changed};
 use terminal::Terminal;
@@ -164,32 +164,29 @@ impl Workit {
         for work in after.workspaces.difference(&before.workspaces) {
             self.disk.add_worktree(&after.project_of(work)?, work)?;
         }
+        let (was_open, open) = (before.sandboxes(), after.sandboxes());
         let mut started = Vec::new();
-        for (sandbox, work) in changed(&before.sandboxes, &after.sandboxes) {
-            let project = after.project_of(work)?;
+        for (sandbox, program) in changed(&was_open, &open) {
+            let (mounts, repository) = match program.work() {
+                Some(work) => {
+                    let project = after.project_of(work)?;
+                    (self.disk.mounts(&project, work)?, self.disk.clone_of(&project))
+                }
+                None => {
+                    let mounts = self.disk.desk_mounts()?;
+                    let folder = mounts.workspace.clone();
+                    (mounts, folder)
+                }
+            };
             if let Some(claude) = &self.programs.claude
-                && let Err(error) = claude.trust(&self.disk.clone_of(&project))
+                && let Err(error) = claude.trust(&repository)
             {
-                eprintln!("workit server: trusting {project} for Claude Code: {error}");
+                eprintln!("workit server: trusting {repository} for Claude Code: {error}");
             }
-            let mounts = self.disk.mounts(&project, work)?;
-            let program = self.programs.for_sandbox(before, after, sandbox, &mounts.workspace);
-            started.push(self.sandboxes.start(sandbox, &mounts, &program)?);
+            let command = self.programs.command(before, after, program, &mounts.workspace);
+            started.push(self.sandboxes.start(sandbox, &mounts, &command)?);
         }
-        if after.desk.sandbox != before.desk.sandbox
-            && let (Some(sandbox), Some(session)) = (&after.desk.sandbox, &after.desk.session)
-        {
-            let mounts = self.disk.desk_mounts()?;
-            if let Some(claude) = &self.programs.claude
-                && let Err(error) = claude.trust(&mounts.workspace)
-            {
-                eprintln!("workit server: trusting the Desk for Claude Code: {error}");
-            }
-            let program = self.programs.for_desk(before, session, &mounts.workspace);
-            started.push(self.sandboxes.start(sandbox, &mounts, &program)?);
-        }
-        let mut closed: Vec<SandboxId> = changed(&after.sandboxes, &before.sandboxes).map(|(sandbox, _)| sandbox.clone()).collect();
-        closed.extend(before.desk.sandbox.clone().filter(|sandbox| after.desk.sandbox.as_ref() != Some(sandbox)));
+        let closed: Vec<SandboxId> = changed(&open, &was_open).map(|(sandbox, _)| sandbox.clone()).collect();
         pending.commit()?;
         started.into_iter().for_each(|started| self.sandboxes.keep(started));
         closed.iter().for_each(|sandbox| self.sandboxes.end(sandbox));
@@ -201,8 +198,8 @@ impl Workit {
     /// last measured.
     pub fn overview(&mut self) -> Result<Overview, Error> {
         let (state, latest) = (self.load()?, self.latest()?);
-        let pids: BTreeMap<&SandboxId, u32> = state
-            .sandboxes
+        let open = state.sandboxes();
+        let pids: BTreeMap<&SandboxId, u32> = open
             .keys()
             .filter_map(|sandbox| Some((sandbox, self.terminal(sandbox)?.pid?)))
             .collect();
@@ -214,7 +211,7 @@ impl Workit {
         works.sort_by_key(|(id, _)| std::cmp::Reverse(latest.get(*id).map(|latest| latest.changed)));
         let mut lines = Vec::new();
         for (id, work) in works {
-            let sandboxes: Vec<&SandboxId> = state.sandboxes.iter().filter(|(_, of)| *of == id).map(|(sandbox, _)| sandbox).collect();
+            let sandboxes: Vec<&SandboxId> = open.iter().filter(|(_, program)| program.work() == Some(id)).map(|(sandbox, _)| sandbox).collect();
             let used: Vec<_> = sandboxes.iter().filter_map(|sandbox| uses.get(pids.get(sandbox)?)).collect();
             let workspace = state.workspaces.contains(id).then(|| Workspace {
                 sandboxes: sandboxes.len() as u16,
@@ -222,7 +219,7 @@ impl Workit {
                 memory: (!used.is_empty()).then(|| used.iter().map(|used| used.memory).sum()),
                 disk: disks.get(&self.disk.workspace(id)).copied(),
             });
-            let agent = state.running.get(id).map(|sandbox| self.agent(sandbox, &program)).transpose()?.flatten();
+            let agent = state.running.get(&Agent::Work(id.clone())).map(|sandbox| self.agent(sandbox, &program)).transpose()?.flatten();
             lines.push(Line {
                 id: id.to_string(),
                 project: work.project.as_ref().map(|project| state.projects[project].name.to_string()),
@@ -232,18 +229,19 @@ impl Workit {
                 blocked_by: targets(work, RelationKind::BlockedBy),
                 derives_from: targets(work, RelationKind::DerivesFrom),
                 workspace,
-                conversation: state.sessions.contains_key(id),
+                conversation: state.sessions.contains_key(&Agent::Work(id.clone())),
                 agent,
+                shell: state.shells.get(id).map(ToString::to_string),
             });
         }
-        let desk = state.desk.sandbox.as_ref().map(|sandbox| self.agent(sandbox, &program)).transpose()?.flatten();
+        let desk = state.running.get(&Agent::Desk).map(|sandbox| self.agent(sandbox, &program)).transpose()?.flatten();
         Ok(Overview { desk, works: lines })
     }
 
     /// The agent running in the sandbox, as the screens show it.
-    fn agent(&self, sandbox: &SandboxId, program: &Option<String>) -> Result<Option<Agent>, Error> {
+    fn agent(&self, sandbox: &SandboxId, program: &Option<String>) -> Result<Option<workit_protocol::Agent>, Error> {
         let Some(terminal) = self.terminal(sandbox) else { return Ok(None) };
-        Ok(Some(Agent {
+        Ok(Some(workit_protocol::Agent {
             sandbox: sandbox.to_string(),
             program: program.clone().unwrap_or_default(),
             running: terminal.started.elapsed().as_secs(),
@@ -280,24 +278,24 @@ impl Workit {
         Ok(links.into_iter().map(neighbor).collect())
     }
 
-    /// Runs the Work's agent in a new sandbox and names the sandbox.
-    /// Runs the Desk, resuming its conversation, and returns its sandbox.
-    pub fn launch_desk(&mut self) -> Result<SandboxId, Error> {
+    /// Runs the agent, resuming its conversation, and returns its sandbox.
+    pub fn launch(&mut self, agent: Agent) -> Result<SandboxId, Error> {
         let sandbox = SandboxId::new();
-        self.request(|state| desk::launch(state, sandbox.clone(), SessionId::new()))?;
+        self.request(|state| workspace::launch(state, agent, sandbox.clone(), SessionId::new()))?;
         Ok(sandbox)
     }
 
-    pub fn launch(&mut self, id: WorkId) -> Result<SandboxId, Error> {
-        let sandbox = SandboxId::new();
-        self.request(|state| workspace::launch(state, id, sandbox.clone(), SessionId::new()))?;
-        Ok(sandbox)
-    }
-
-    /// Ends the Work's agent; its workspace and conversation stay, so the
+    /// Ends the agent; a Work's workspace and every conversation stay, so the
     /// next launch resumes it.
-    pub fn stop(&mut self, id: WorkId) -> Result<(), Error> {
-        self.request(|state| workspace::stop(state, id))
+    pub fn stop(&mut self, agent: Agent) -> Result<(), Error> {
+        self.request(|state| workspace::stop(state, agent))
+    }
+
+    /// Opens a person's shell in the Work's workspace and returns its sandbox.
+    pub fn open_shell(&mut self, id: WorkId) -> Result<SandboxId, Error> {
+        let sandbox = SandboxId::new();
+        self.request(|state| workspace::open(state, sandbox.clone(), id))?;
+        Ok(sandbox)
     }
 
     /// The sandbox's screen, its terminal resized to the viewer's first.
@@ -346,9 +344,7 @@ impl Workit {
     pub fn close_exited(&mut self, timeout: Duration) -> Result<Option<SandboxId>, Error> {
         let Ok(exit) = self.sandboxes.exited().recv_timeout(timeout) else { return Ok(None) };
         if self.sandboxes.is_current(&exit) {
-            self.request(|state| {
-                if state.desk.sandbox.as_ref() == Some(&exit.sandbox) { desk::stop(state) } else { workspace::close(state, exit.sandbox.clone()) }
-            })?;
+            self.request(|state| workspace::close(state, exit.sandbox.clone()))?;
         }
         Ok(Some(exit.sandbox))
     }

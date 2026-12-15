@@ -52,13 +52,14 @@ pub enum Ask {
     Run(Command),
     /// The Desk and every Work, for the screens: `Reply::Overview`.
     Overview,
-    /// Runs the Desk, resuming its conversation: `Reply::Opened`.
-    LaunchDesk,
-    /// Runs the Work's agent, resuming its conversation: `Reply::Opened`.
-    Launch { work: String },
-    /// Ends the Work's agent, keeping its workspace and conversation:
+    /// Runs an agent, a Work's by its id or `desk`, resuming its
+    /// conversation: `Reply::Opened`.
+    Launch { agent: String },
+    /// Ends an agent, keeping its conversation and a Work's workspace:
     /// `Reply::Done`.
-    Stop { work: String },
+    Stop { agent: String },
+    /// Opens a person's shell in the Work's workspace: `Reply::Opened`.
+    OpenShell { work: String },
     /// A sandbox's screen at this size: `Reply::Screen`.
     Screen { sandbox: String, cols: u16, rows: u16 },
     /// Bytes typed into a sandbox: `Reply::Done`.
@@ -144,6 +145,8 @@ pub struct Line {
     /// An agent conversation was started, so launching resumes it.
     pub conversation: bool,
     pub agent: Option<Agent>,
+    /// The sandbox of a person's shell in its workspace, while one is open.
+    pub shell: Option<String>,
 }
 
 /// What a Work's workspace holds, as last measured; a measure is none until

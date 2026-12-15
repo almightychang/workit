@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 
-use crate::{ProjectId, Refused, SandboxId, State, WorkId, project, refused, workspace};
+use crate::{Agent, Program, ProjectId, Refused, SandboxId, State, WorkId, project, refused, workspace};
 
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Work {
@@ -76,7 +76,8 @@ impl Relation {
     }
 }
 
-/// Where a request comes from, as the request itself says.
+/// Where a request comes from, as the server tells: from outside every
+/// sandbox, or from inside one.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Actor {
     Outside,
@@ -91,7 +92,7 @@ pub fn create(state: &mut State, id: WorkId, work: Work) -> Result<(), Refused> 
     put(state, id, work)
 }
 
-/// Takes the Work's facts in place of the current ones. While a session
+/// Takes the Work's facts in place of the current ones. While its agent
 /// runs, only the Work's own sandboxes may change them; while it has a
 /// workspace it stays in its project; a finished Work only reopens.
 /// Finishing it releases the Work if nothing holds it.
@@ -101,8 +102,8 @@ pub fn apply(state: &mut State, actor: &Actor, id: WorkId, work: Work) -> Result
     if current.status.is_finished() && work.status.is_finished() {
         return Err(refused!("{id} is finished; reopen it first"));
     }
-    if !state.is_idle(&id) && !is_inside(state, actor, &id) {
-        return Err(refused!("a session is running in {id}; change it from one of its sandboxes"));
+    if !state.is_idle(&Agent::Work(id.clone())) && !is_inside(state, actor, &id) {
+        return Err(refused!("{id}'s agent is running; change it from one of its sandboxes"));
     }
     project::check_known(state, work.project.as_ref())?;
     if moves && state.workspaces.contains(&id) {
@@ -114,7 +115,7 @@ pub fn apply(state: &mut State, actor: &Actor, id: WorkId, work: Work) -> Result
 }
 
 fn is_inside(state: &State, actor: &Actor, id: &WorkId) -> bool {
-    matches!(actor, Actor::Inside(sandbox) if state.sandboxes.get(sandbox) == Some(id))
+    matches!(actor, Actor::Inside(sandbox) if state.program_in(sandbox).as_ref().and_then(Program::work) == Some(id))
 }
 
 /// Takes the Work as long as every relation leads to a Work and none leads

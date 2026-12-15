@@ -9,7 +9,7 @@ use portable_pty::CommandBuilder;
 
 use crate::Error;
 use crate::claude::Claude;
-use workit_core::{SandboxId, SessionId, State};
+use workit_core::{Agent, Program, SandboxId, State};
 use crate::terminal::Terminal;
 use crate::usage;
 
@@ -27,29 +27,20 @@ pub struct Programs {
 }
 
 impl Programs {
-    /// The program for a sandbox a request opened: the Work's agent when it
-    /// runs there, resuming the Work's conversation once there is one to
-    /// resume and starting it otherwise, reachable by Remote Control under the
-    /// Work's id; the shell otherwise.
-    pub fn for_sandbox(&self, before: &State, after: &State, sandbox: &SandboxId, workspace: &str) -> Vec<String> {
-        let Some((work, _)) = after.running.iter().find(|(_, runs_in)| *runs_in == sandbox) else {
-            return self.shell.clone();
-        };
-        let guide = GUIDE.replace("{work}", &work.to_string());
-        self.agent_on(&after.sessions[work], before.sessions.contains_key(work), workspace, &work.to_string(), guide)
-    }
-
-    /// The Desk's agent, resuming its conversation like a Work's.
-    pub fn for_desk(&self, before: &State, session: &SessionId, folder: &str) -> Vec<String> {
-        self.agent_on(session, before.desk.session.is_some(), folder, "desk", DESK_GUIDE.into())
-    }
-
-    /// The agent on `session` in `folder`: resuming it if it was started
-    /// before and its transcript was saved, starting it otherwise.
-    fn agent_on(&self, session: &SessionId, started: bool, folder: &str, name: &str, guide: String) -> Vec<String> {
+    /// The command line for a program a request started in `folder`: the
+    /// shell, or the agent on its conversation, resumed if it was started
+    /// before and its transcript was saved, and reachable by Remote Control
+    /// under its name.
+    pub fn command(&self, before: &State, after: &State, program: &Program, folder: &str) -> Vec<String> {
+        let Program::Agent(agent) = program else { return self.shell.clone() };
+        let session = &after.sessions[agent];
         let saved = self.claude.as_ref().is_none_or(|claude| claude.has_conversation(folder, session));
-        let how = if started && saved { "--resume" } else { "--session-id" };
-        let session = [how.into(), session.to_string(), "--remote-control".into(), name.into(), "--append-system-prompt".into(), guide];
+        let how = if before.sessions.contains_key(agent) && saved { "--resume" } else { "--session-id" };
+        let guide = match agent {
+            Agent::Work(id) => GUIDE.replace("{work}", &id.to_string()),
+            Agent::Desk => DESK_GUIDE.into(),
+        };
+        let session = [how.into(), session.to_string(), "--remote-control".into(), agent.to_string(), "--append-system-prompt".into(), guide];
         [self.agent.as_slice(), &session].concat()
     }
 }
