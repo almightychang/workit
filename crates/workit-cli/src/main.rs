@@ -87,6 +87,16 @@ enum Command {
     /// again resumes from its branch, and a person's shell in it ends. Refused while its agent
     /// runs, or while it has uncommitted changes
     Release { id: WorkId },
+    /// Watch an issue or a pull request on GitHub or GitLab for a Work, and print its page;
+    /// with no URL, print what the Work watches: page, state, checks, title. A pull request
+    /// made from the Work's branch is watched without asking. The server looks every few
+    /// minutes while the Work is unfinished
+    Watch { id: WorkId, url: Option<String> },
+    /// Stop watching an issue or a pull request for a Work
+    Unwatch { id: WorkId, url: String },
+    /// Print what changed on the pages a Work watches, oldest first: time, page, change.
+    /// A change is `state <from> <to>`, `comments <added>` or `checks <from> <to>`
+    Events { id: WorkId },
     /// Print the Work, sandbox and session this command runs in, from inside a sandbox;
     /// in the Desk, that it is the Desk and how to use workit from it. A person's shell
     /// has no session
@@ -285,6 +295,31 @@ fn execute(
         }
         Command::Release { id } => {
             workit.release(id)?;
+        }
+        Command::Watch { id, url: Some(url) } => {
+            writeln!(out, "{}", workit.watch(id, &url)?)?;
+        }
+        Command::Watch { id, url: None } => {
+            let state = workit.load()?;
+            state.work(&id)?;
+            for (_, page) in state.links.iter().filter(|(work, _)| *work == id) {
+                match state.snapshots.get(page) {
+                    Some(seen) => {
+                        let checks = seen.checks.map_or("-".into(), |checks| checks.to_string());
+                        writeln!(out, "{page}\t{}\t{checks}\t{}", seen.state, seen.title)?
+                    }
+                    None => writeln!(out, "{page}\t-\t-\t(not looked at yet)")?,
+                }
+            }
+        }
+        Command::Unwatch { id, url } => {
+            workit.unwatch(id, &url)?;
+        }
+        Command::Events { id } => {
+            workit.load()?.work(&id)?;
+            for seen in workit.changes(&id)? {
+                writeln!(out, "{}\t{}\t{}", seen.at.strftime("%Y-%m-%dT%H:%M:%SZ"), seen.page, seen.change)?;
+            }
         }
         Command::Me => {
             let sandbox = caller.ok_or("not in a sandbox")?;

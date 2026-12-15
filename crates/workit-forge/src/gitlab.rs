@@ -81,7 +81,7 @@ impl From<Found> for Snapshot {
             Standing::Closed => State::Closed,
             Standing::Merged => State::Merged,
         };
-        Snapshot { title: found.title, state, updated: found.updated_at, comments: found.user_notes_count }
+        Snapshot { title: found.title, state, updated: found.updated_at, comments: found.user_notes_count, checks: None }
     }
 }
 

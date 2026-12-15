@@ -95,7 +95,7 @@ struct Issue {
 
 impl From<Issue> for Snapshot {
     fn from(issue: Issue) -> Snapshot {
-        Snapshot { title: issue.title, state: issue.state.into(), updated: issue.updated_at, comments: issue.comments }
+        Snapshot { title: issue.title, state: issue.state.into(), updated: issue.updated_at, comments: issue.comments, checks: None }
     }
 }
 
@@ -112,7 +112,7 @@ struct Pull {
 impl From<Pull> for Snapshot {
     fn from(pull: Pull) -> Snapshot {
         let state = if pull.merged_at.is_some() { State::Merged } else { pull.state.into() };
-        Snapshot { title: pull.title, state, updated: pull.updated_at, comments: pull.comments + pull.review_comments }
+        Snapshot { title: pull.title, state, updated: pull.updated_at, comments: pull.comments + pull.review_comments, checks: None }
     }
 }
 

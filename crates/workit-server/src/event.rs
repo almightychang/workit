@@ -8,6 +8,7 @@ use workit_protocol::{Ask, Reply};
 use workit_core::WorkId;
 
 use crate::sandbox::Exit;
+use crate::watch::Looked;
 
 pub enum Event {
     /// A client's request: the process that sent it, and where the answer
@@ -22,4 +23,6 @@ pub enum Ended {
     Program(Exit),
     /// Deleting the folder of a Work's old workspace.
     Deleted(WorkId),
+    /// A look at the forge pages Works watch.
+    Looked(Looked),
 }

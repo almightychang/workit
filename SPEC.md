@@ -358,8 +358,22 @@ the disk holds only the work that is active. The formal model is in `spec/work.q
 - Goal: notice what changes on a Work's issues and pull requests on GitHub and GitLab,
   without a person or an agent polling for it. A GitLab merge request is a pull
   request here.
-- Only the forge is built so far. Watching, linking threads to Works and acting on what
-  changed come next.
+- A Work watches an issue or a pull request by its page, spelled the one way every
+  address of it reads back as: `workit watch <id> <url>`, `workit unwatch <id> <url>`.
+  - A pull request made from the Work's branch, `workit/<id>`, is watched without
+    asking. Unwatching it lasts only until the next look finds it again.
+  - Watching changes no Work, so it adds no version.
+  - A page no Work watches any more is forgotten, with what was seen of it.
+- The server looks every 5 minutes, at the pages of unfinished Works and for pull
+  requests on their branches, on a thread of its own; a newly watched page is looked at
+  at once. A forge that asks to wait ends the look, and the next waits as long as it
+  asked.
+- What a look saw goes to the core, which keeps it and says what changed since the last
+  look: the state, comments added, and the CI's result. The first look only sets what
+  later ones are told apart from. What changed is kept for good, and
+  `workit events <id>` prints it.
+- Acting on what changed, such as telling the Work's agent, comes next. So does reading
+  the CI's result, which a snapshot has room for.
 - workit polls; it takes no webhooks. Both forges ask for webhooks first, but a server on
   a person's machine has no address the forge can reach.
 - An issue or a pull request is read from its own REST resource, with the ETag of the
@@ -369,7 +383,13 @@ the disk holds only the work that is active. The formal model is in `spec/work.q
   - GitLab answers 304 too, though its documentation does not say so, and counts it
     (seen on gitlab.com, 2026-12).
   - A snapshot of it holds its title, state (open, closed or merged), when it last
-    changed and how many comments it has. Whether it changed is the core's to decide.
+    changed, how many comments it has, and its CI's result (pending, passed or
+    failed). Whether it changed is the core's to decide.
+  - A pull request's CI is its latest commit's checks, a resource of their own that
+    the pull request's ETag does not cover. Once built, they are asked again, with
+    their own ETag, unless the pull request is unchanged and they last passed. A
+    check-runs request answered 304 did not count against GitHub's rate limit
+    (2026-12).
 - A repository is asked for its pull requests by branch, which finds a Work's own from
   `workit/<id>`, and for the threads changed since a time, which GitLab needs to poll a
   project in one request rather than one per thread.
@@ -397,8 +417,8 @@ the disk holds only the work that is active. The formal model is in `spec/work.q
     or `workspace`, which also holds the agents and the shells. It changes a
     `&mut State` or refuses with a message for a person. A refused state is thrown
     away.
-  - `watch` holds what a forge said of an issue or a pull request. No rule reads it
-    yet.
+  - `watch` holds which Work watches which forge page and what was last seen of each,
+    and decides what changed between two looks and which pages to look at.
 - `workit-server` is the shell around the core.
   - A request is an `Action`, one of the core's actions as data. It reads the state in
     an immediate transaction, runs the action on a copy, and writes only the rows that
@@ -413,6 +433,10 @@ the disk holds only the work that is active. The formal model is in `spec/work.q
     carries the text of its new version, and the request adds that version in the same
     transaction, so no Work changes without one. `show`, `list` and `history` read versions directly, since
     they decide nothing.
+  - What changed on a watched page is kept the same way: the look's action carries
+    it out of the core, and the request adds it in the same transaction.
+  - The `watch` module schedules looks at the forges and runs each on a thread of its
+    own; what it saw comes back through the inbox as an action.
 - `workit-protocol` holds the messages clients and the server exchange over the socket,
   and how they are framed. A client needs nothing else from workit.
 - `workit-tui` is the TUI's functional core: what the screen shows and what a person's

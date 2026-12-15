@@ -3313,6 +3313,7 @@ dependencies = [
  "thiserror 2.0.21",
  "tokio",
  "workit-core",
+ "workit-forge",
  "workit-protocol",
 ]
 

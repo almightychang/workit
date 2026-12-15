@@ -12,6 +12,7 @@ pub mod store;
 pub mod status;
 pub mod terminal;
 mod usage;
+mod watch;
 mod workspace;
 
 use std::collections::BTreeMap;
@@ -20,13 +21,14 @@ use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::time::{Duration, Instant};
 
 use disk::Disk;
-use workit_core::{Agent, Refused, SandboxId, SessionId, State, WorkId, refused};
+use workit_core::{Agent, Refused, SandboxId, SessionId, State, Url, WorkId, refused};
 use usage::Meter;
 use workit_core::{Relation, RelationKind, Work};
 use workit_protocol::{Frame, Line, Mouse, Overview, Workspace};
 use sandbox::{Programs, Sandboxes};
-use store::{Latest, Store, Text, Version, changed};
+use store::{Latest, Seen, Store, Text, Version, changed};
 use terminal::Terminal;
+use watch::Watcher;
 use workspace::Workspaces;
 
 pub use action::Action;
@@ -95,6 +97,7 @@ pub struct Workit {
     sandboxes: Sandboxes,
     programs: Programs,
     meter: Meter,
+    watcher: Watcher,
     inbox: Sender<Event>,
     events: Receiver<Event>,
 }
@@ -114,7 +117,8 @@ impl Workit {
         let (inbox, events) = mpsc::channel();
         let workspaces = Workspaces::new(disk.workspaces(), &state.workspaces, inbox.clone())?;
         let sandboxes = Sandboxes::new(inbox.clone());
-        let mut workit = Workit { store, disk, workspaces, sandboxes, programs, meter: Meter::default(), inbox, events };
+        let watcher = Watcher::new(inbox.clone());
+        let mut workit = Workit { store, disk, workspaces, sandboxes, programs, meter: Meter::default(), watcher, inbox, events };
         let sandboxes = state.running.into_keys().map(|agent| (agent, SandboxId::new())).collect();
         workit.request(Action::Restart { sandboxes })?;
         Ok(workit)
@@ -357,8 +361,9 @@ impl Workit {
         let deadline = patience.map(|patience| Instant::now() + patience);
         loop {
             let now = Instant::now();
-            let due = self.workspaces.collect(now);
-            let wait = [due, deadline.map(|deadline| deadline.saturating_duration_since(now))].into_iter().flatten().min();
+            let store = &self.store;
+            let due = [self.workspaces.collect(now), self.watcher.look(now, || store.load())];
+            let wait = due.into_iter().chain([deadline.map(|deadline| deadline.saturating_duration_since(now))]).flatten().min();
             let Some(wait) = wait else { return Some(self.events.recv().expect("the server holds its own inbox")) };
             match self.events.recv_timeout(wait) {
                 Ok(event) => return Some(event),
@@ -379,7 +384,47 @@ impl Workit {
                 self.workspaces.deleted(&work);
                 Ok(())
             }
+            Ended::Looked(looked) => {
+                let seen = self.watcher.looked(looked);
+                self.take_in(seen)
+            }
         }
+    }
+
+    /// Links the pull requests found on Works' branches, and has the core
+    /// tell what changed on the pages seen.
+    fn take_in(&mut self, seen: watch::Seen) -> Result<(), Error> {
+        for failure in &seen.failed {
+            eprintln!("workit server: looking at a forge: {failure}");
+        }
+        let links = self.load()?.links;
+        for (work, page) in seen.found.into_iter().filter(|link| !links.contains(link)) {
+            self.request(Action::Link { work, page })?;
+            self.watcher.soon();
+        }
+        for (page, snapshot) in seen.snapshots {
+            self.request(Action::Observe { page, snapshot })?;
+        }
+        Ok(())
+    }
+
+    /// The Work watches the issue or pull request at `url` from now on, and
+    /// it is looked at soon. Returns its page.
+    pub fn watch(&mut self, work: WorkId, url: &str) -> Result<Url, Error> {
+        let page = watch::page(url)?;
+        self.request(Action::Link { work, page: page.clone() })?;
+        self.watcher.soon();
+        Ok(page)
+    }
+
+    pub fn unwatch(&mut self, work: WorkId, url: &str) -> Result<(), Error> {
+        let page = watch::page(url)?;
+        self.request(Action::Unlink { work, page })
+    }
+
+    /// What changed on the pages the Work watches, oldest first.
+    pub fn changes(&self, work: &WorkId) -> Result<Vec<Seen>, Error> {
+        self.store.changes(work)
     }
 }
 

@@ -5,15 +5,18 @@
 //! latest is its current text. The core never reads texts, so a request
 //! reads none and writes only the version it is given. The Desk's
 //! conversation and sandbox have a row of their own, apart from the Works'
-//! whose keys must name a Work.
+//! whose keys must name a Work. What changed on a watched page is kept like
+//! a version: added, never removed.
 
 use std::collections::BTreeMap;
 use std::path::Path;
 
+use crate::action::Record;
 use crate::{Action, Error};
 use jiff::Timestamp;
 use jiff::civil::Date;
 use rusqlite::{Connection, OptionalExtension, Row, Transaction, TransactionBehavior, params};
+use workit_core::watch::{self, Change, Snapshot};
 use workit_core::{Agent, Project, Refused, Relation, RelationKind, SandboxId, SessionId, State, Status, Url, Work, WorkId};
 
 /// What people write in a Work.
@@ -30,6 +33,14 @@ pub struct Latest {
     pub created: Date,
     /// When the Work last changed.
     pub changed: Timestamp,
+}
+
+/// Something that changed on a page a Work watches.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Seen {
+    pub at: Timestamp,
+    pub page: Url,
+    pub change: Change,
 }
 
 /// A Work as one change left it.
@@ -108,18 +119,31 @@ impl Store {
         Ok(versions)
     }
 
+    /// What changed on the pages the Work watches, oldest first.
+    pub fn changes(&self, id: &WorkId) -> Result<Vec<Seen>, Error> {
+        rows_with(
+            &self.connection,
+            "SELECT c.at, c.page, c.change FROM changes AS c JOIN links AS l ON l.page = c.page
+             WHERE l.work = ?1 ORDER BY c.at, c.rowid",
+            [id.to_string()],
+            |row| Ok(Seen { at: parsed(row, 0)?, page: text(row, 1)?, change: parsed(row, 2)? }),
+        )
+    }
+
     /// Runs the action on the state and writes what it changed, and the
-    /// version of the Work it changed. Others wait until the request
+    /// version of the Work it changed or the changes it saw. Others wait until the request
     /// commits; a refused request, or one dropped before it commits, writes
     /// nothing.
     pub fn request(&mut self, action: Action) -> Result<Pending<'_>, Error> {
         let transaction = self.connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let before = read(&transaction)?;
         let mut after = before.clone();
-        let version = action.run(&mut after)?;
+        let record = action.run(&mut after)?;
         write(&transaction, &before, &after)?;
-        if let Some((id, text)) = version {
-            add_version(&transaction, &id, &after.works[&id], &text)?;
+        match record {
+            Record::Nothing => {}
+            Record::Version(id, text) => add_version(&transaction, &id, &after.works[&id], &text)?,
+            Record::Changes(page, changes) => add_changes(&transaction, &page, &changes)?,
         }
         Ok(Pending { transaction, before, after })
     }
@@ -150,6 +174,8 @@ pub fn changed<'a, K: Ord, V: PartialEq>(
 fn schema() -> String {
     let statuses = Status::ALL.map(|status| format!("'{status}'")).join(", ");
     let kinds = RelationKind::ALL.map(|kind| format!("'{kind}'")).join(", ");
+    let states = watch::State::ALL.map(|state| format!("'{state}'")).join(", ");
+    let checks = watch::Checks::ALL.map(|checks| format!("'{checks}'")).join(", ");
     format!(
         "
         CREATE TABLE IF NOT EXISTS projects (
@@ -217,6 +243,27 @@ fn schema() -> String {
             session TEXT NOT NULL,  -- runningIsRecorded
             sandbox TEXT
         ) STRICT;
+
+        CREATE TABLE IF NOT EXISTS links (
+            work TEXT NOT NULL REFERENCES works,
+            page TEXT NOT NULL,
+            PRIMARY KEY (work, page)
+        ) STRICT;
+
+        CREATE TABLE IF NOT EXISTS snapshots (
+            page     TEXT PRIMARY KEY,
+            title    TEXT NOT NULL,
+            state    TEXT NOT NULL CHECK (state IN ({states})),
+            updated  TEXT NOT NULL,
+            comments INTEGER NOT NULL CHECK (comments >= 0),
+            checks   TEXT CHECK (checks IN ({checks}))
+        ) STRICT;
+
+        CREATE TABLE IF NOT EXISTS changes (
+            page   TEXT NOT NULL,
+            at     TEXT NOT NULL,
+            change TEXT NOT NULL
+        ) STRICT;
         "
     )
 }
@@ -256,6 +303,13 @@ fn read(connection: &Connection) -> Result<State, Error> {
         workspaces: rows(connection, "SELECT work FROM workspaces", |row| parsed(row, 0))?,
         running,
         shells: rows(connection, "SELECT sandbox, work FROM shells", |row| Ok((text(row, 0)?, parsed(row, 1)?)))?,
+        links: rows(connection, "SELECT work, page FROM links", |row| Ok((parsed(row, 0)?, text(row, 1)?)))?,
+        snapshots: rows(connection, "SELECT page, title, state, updated, comments, checks FROM snapshots", |row| {
+            let checks: Option<String> = row.get(5)?;
+            let checks = checks.map(|checks| checks.parse().map_err(|_| Error::Unreadable(checks))).transpose()?;
+            let snapshot = Snapshot { title: row.get(1)?, state: parsed(row, 2)?, updated: parsed(row, 3)?, comments: row.get(4)?, checks };
+            Ok((text(row, 0)?, snapshot))
+        })?,
     })
 }
 
@@ -322,6 +376,12 @@ fn write(transaction: &Transaction, before: &State, after: &State) -> Result<(),
     for work in before.workspaces.difference(&after.workspaces) {
         execute("DELETE FROM workspaces WHERE work = ?1", &[&work.to_string()])?;
     }
+    for (work, page) in before.links.difference(&after.links) {
+        execute("DELETE FROM links WHERE work = ?1 AND page = ?2", &[&work.to_string(), &page.to_string()])?;
+    }
+    for page in before.snapshots.keys().filter(|page| !after.snapshots.contains_key(*page)) {
+        execute("DELETE FROM snapshots WHERE page = ?1", &[&page.to_string()])?;
+    }
 
     for (id, project) in changed(&before.projects, &after.projects) {
         execute(
@@ -359,6 +419,24 @@ fn write(transaction: &Transaction, before: &State, after: &State) -> Result<(),
     for (sandbox, work) in changed(&before.shells, &after.shells) {
         execute("INSERT INTO shells (sandbox, work) VALUES (?1, ?2)", &[&sandbox.to_string(), &work.to_string()])?;
     }
+    for (work, page) in after.links.difference(&before.links) {
+        execute("INSERT INTO links (work, page) VALUES (?1, ?2)", &[&work.to_string(), &page.to_string()])?;
+    }
+    for (page, snapshot) in changed(&before.snapshots, &after.snapshots) {
+        transaction.execute(
+            "INSERT INTO snapshots (page, title, state, updated, comments, checks) VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+             ON CONFLICT (page) DO UPDATE SET title = excluded.title, state = excluded.state,
+                 updated = excluded.updated, comments = excluded.comments, checks = excluded.checks",
+            params![
+                page.to_string(),
+                snapshot.title,
+                snapshot.state.to_string(),
+                snapshot.updated.to_string(),
+                snapshot.comments,
+                snapshot.checks.map(|checks| checks.to_string()),
+            ],
+        )?;
+    }
     let desk = |state: &State| (state.sessions.get(&Agent::Desk).cloned(), state.running.get(&Agent::Desk).cloned());
     if desk(before) != desk(after)
         && let (Some(session), sandbox) = desk(after)
@@ -378,6 +456,14 @@ fn works_of<'a, V: 'a>(entries: impl Iterator<Item = (&'a Agent, &'a V)>) -> imp
         Agent::Work(id) => Some((id, value)),
         Agent::Desk => None,
     })
+}
+
+fn add_changes(transaction: &Transaction, page: &Url, changes: &[Change]) -> Result<(), Error> {
+    let at = Timestamp::now().to_string();
+    for change in changes {
+        transaction.execute("INSERT INTO changes (page, at, change) VALUES (?1, ?2, ?3)", params![page.to_string(), at, change.to_string()])?;
+    }
+    Ok(())
 }
 
 /// Adds the next version of the Work: its facts as the action left them and

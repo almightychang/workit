@@ -35,6 +35,10 @@ pub struct State {
     pub running: BTreeMap<Agent, SandboxId>,
     /// A person's shells, and the Work each is open in.
     pub shells: BTreeMap<SandboxId, WorkId>,
+    /// The forge pages each Work watches.
+    pub links: BTreeSet<(WorkId, Url)>,
+    /// What workit last saw of each watched page.
+    pub snapshots: BTreeMap<Url, watch::Snapshot>,
 }
 
 impl State {
