@@ -186,9 +186,12 @@ the disk holds only the work that is active. The formal model is in `spec/work.q
 - Connections are answered on a tokio runtime. The state lives on one owner thread. It
   runs commands one at a time and, between them, closes sandboxes whose programs ended.
 - Each message is a length followed by a postcard body.
-- A connection carries requests one after another. Each request carries the client's
-  version and is refused if that is not the server's version. Each request is answered
-  before the next.
+- A connection carries requests one after another, each answered before the next.
+- Each request carries the client's build, a hash of its executable, and is refused
+  unless the server is the same build. The server handles commands itself, so a
+  rebuilt workit must not reach a server running the old one, whether the messages
+  changed or only what a command does. After a rebuild, `workit server stop` and the
+  next command start the new build.
 - The CLI sends one request. The TUI keeps asking, so the server keeps no
   subscriptions. The requests are:
   - **Run** carries a command line, its directory, stdin when it is piped, and the

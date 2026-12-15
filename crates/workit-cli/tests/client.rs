@@ -1,6 +1,7 @@
 //! The client starts the server when none answers, except inside a sandbox,
-//! and `server stop` ends it.
+//! and `server stop` ends it; a client of another build is refused.
 
+use std::io::Write;
 use std::process::Command;
 
 #[test]
@@ -29,4 +30,23 @@ fn server_stop_ends_the_server_the_client_started() {
     assert_eq!(String::from_utf8_lossy(&workit(&["server", "stop"]).stdout), "the server stopped\n");
     assert!(!std::path::Path::new(&format!("/proc/{pid}")).exists());
     assert_eq!(String::from_utf8_lossy(&workit(&["server", "stop"]).stdout), "no server runs\n");
+}
+
+#[test]
+fn a_client_of_another_build_is_refused_until_the_server_restarts() {
+    let data = tempfile::tempdir().unwrap();
+    let other = data.path().join("other-build");
+    std::fs::copy(env!("CARGO_BIN_EXE_workit"), &other).unwrap();
+    std::fs::OpenOptions::new().append(true).open(&other).unwrap().write_all(b"another build").unwrap();
+    let run = |binary: &std::path::Path, args: &[&str]| Command::new(binary).args(args).env("XDG_DATA_HOME", data.path()).output().unwrap();
+    let this = std::path::Path::new(env!("CARGO_BIN_EXE_workit"));
+    assert!(run(this, &["list"]).status.success());
+
+    let refused = run(&other, &["list"]);
+    assert!(!refused.status.success());
+    assert!(String::from_utf8_lossy(&refused.stderr).contains("another build"), "{refused:?}");
+
+    run(this, &["server", "stop"]);
+    assert!(run(&other, &["list"]).status.success());
+    run(&other, &["server", "stop"]);
 }

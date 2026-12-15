@@ -14,7 +14,7 @@ use rustix::process::{Pid, Signal, kill_process};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{UnixListener, UnixStream};
 use tokio::sync::oneshot;
-use workit_protocol::{Ask, Command, Output, Reply, Request, SOCKET, VERSION, decode, encode};
+use workit_protocol::{Ask, Command, Output, Reply, Request, SOCKET, decode, encode};
 
 use workit_core::SandboxId;
 
@@ -72,6 +72,7 @@ pub fn serve(
     if socket.exists() {
         std::fs::remove_file(&socket)?;
     }
+    let build = workit_protocol::build()?;
     let runtime = tokio::runtime::Builder::new_current_thread().enable_io().build()?;
     runtime.block_on(async {
         let listener = UnixListener::bind(&socket)?;
@@ -79,7 +80,7 @@ pub fn serve(
             let (stream, _) = listener.accept().await?;
             let jobs = jobs.clone();
             tokio::spawn(async move {
-                if let Err(error) = answer(stream, jobs).await {
+                if let Err(error) = answer(stream, jobs, build).await {
                     eprintln!("workit server: {error}");
                 }
             });
@@ -143,7 +144,7 @@ fn collect_garbage(workit: &Workit) -> Result<(), Error> {
 }
 
 /// Answers the connection's requests until the client closes it.
-async fn answer(mut stream: UnixStream, jobs: Sender<Job>) -> io::Result<()> {
+async fn answer(mut stream: UnixStream, jobs: Sender<Job>, build: u64) -> io::Result<()> {
     loop {
         let length = match stream.read_u32_le().await {
             Ok(length) => length,
@@ -153,14 +154,13 @@ async fn answer(mut stream: UnixStream, jobs: Sender<Job>) -> io::Result<()> {
         let mut body = vec![0; length as usize];
         stream.read_exact(&mut body).await?;
         let request: Request = decode(&body)?;
-        let reply = if request.version == VERSION {
+        let reply = if request.build == build {
             let (reply, replied) = oneshot::channel();
             let stopped = || io::Error::other("the server stopped");
             jobs.send((request.ask, reply)).map_err(|_| stopped())?;
             replied.await.map_err(|_| stopped())?
         } else {
-            let version = request.version;
-            Reply::Refused(format!("the server runs workit {VERSION}, this is {version}; run `workit server stop` and try again"))
+            Reply::Refused("the server runs another build of workit; run `workit server stop` and try again".into())
         };
         stream.write_all(&encode(&reply)).await?;
     }

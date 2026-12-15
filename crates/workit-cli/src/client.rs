@@ -12,7 +12,7 @@ use std::path::Path;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
-use workit_protocol::{Ask, Reply, Request, SOCKET, VERSION, receive, send};
+use workit_protocol::{Ask, Reply, Request, SOCKET, receive, send};
 
 const STARTING: Duration = Duration::from_secs(5);
 
@@ -56,16 +56,19 @@ fn piped() -> io::Result<Option<Vec<u8>>> {
 /// collect the Work's workspace as garbage.
 /// A connection to the server, starting one outside a sandbox if none
 /// answers.
-pub struct Server(UnixStream);
+pub struct Server {
+    stream: UnixStream,
+    build: u64,
+}
 
 impl Server {
     pub fn connect(home: &Path, in_sandbox: bool) -> io::Result<Server> {
-        connect(home, in_sandbox).map(Server)
+        Ok(Server { stream: connect(home, in_sandbox)?, build: workit_protocol::build()? })
     }
 
     pub fn ask(&mut self, ask: Ask) -> io::Result<Reply> {
-        send(&mut self.0, &Request { version: VERSION.into(), ask })?;
-        receive(&mut self.0)
+        send(&mut self.stream, &Request { build: self.build, ask })?;
+        receive(&mut self.stream)
     }
 }
 

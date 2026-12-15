@@ -4,20 +4,36 @@
 //! the next: the CLI sends one, the TUI keeps asking.
 
 use workit_core::work::Status;
+use std::fs::File;
+use std::hash::{DefaultHasher, Hasher};
 use std::io::{self, Read, Write};
 use std::path::PathBuf;
 
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
-pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 pub const SOCKET: &str = "workit.sock";
 
-/// What a client asks, refused unless its `version` of workit is the
+/// The build of workit running in this process: a hash of its executable,
+/// so a client and a server agree only when they are the same build. Read
+/// through /proc, it names the build that started even if the file was
+/// rebuilt since.
+pub fn build() -> io::Result<u64> {
+    let mut executable = File::open("/proc/self/exe")?;
+    let (mut hasher, mut chunk) = (DefaultHasher::new(), vec![0; 1 << 20]);
+    loop {
+        match executable.read(&mut chunk)? {
+            0 => return Ok(hasher.finish()),
+            read => hasher.write(&chunk[..read]),
+        }
+    }
+}
+
+/// What a client asks, refused unless its `build` of workit is the
 /// server's.
 #[derive(Debug, Serialize, Deserialize)]
 pub struct Request {
-    pub version: String,
+    pub build: u64,
     pub ask: Ask,
 }
 
