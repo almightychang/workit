@@ -242,6 +242,8 @@ the disk holds only the work that is active. The formal model is in `spec/work.q
   - **Launch** runs an agent, a Work's by its id or the Desk by `desk`, resuming its
     conversation, and names the new sandbox.
   - **Stop** ends an agent, keeping its conversation and a Work's workspace.
+  - **Release** ends a Work's workspace, keeping its branch, and is refused while the
+    workspace holds uncommitted changes.
   - **OpenShell** opens a person's shell in a Work's workspace and names the new
     sandbox.
   - **Screen** returns a sandbox's screen frame at the client's size and resizes the

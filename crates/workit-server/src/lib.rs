@@ -125,9 +125,22 @@ impl Workit {
         self.store.latest()
     }
 
-    /// Whether the Work's workspace holds changes git has not committed.
-    pub fn is_dirty(&self, id: &WorkId) -> Result<bool, Error> {
-        self.disk.is_dirty(id)
+    /// Refuses while the Work's workspace holds uncommitted changes, which
+    /// finishing or releasing it would drop.
+    pub fn check_committed(&self, id: &WorkId) -> Result<(), Error> {
+        if self.load()?.workspaces.contains(id) && self.disk.is_dirty(id)? {
+            return Err(refused!("{id} has uncommitted changes in its workspace; commit them, or pass --force to drop them").into());
+        }
+        Ok(())
+    }
+
+    /// Ends the Work's workspace, refused while it holds uncommitted changes
+    /// unless `force` drops them.
+    pub fn release(&mut self, id: WorkId, force: bool) -> Result<(), Error> {
+        if !force {
+            self.check_committed(&id)?;
+        }
+        self.request(Action::Release(id))
     }
 
 

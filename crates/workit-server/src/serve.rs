@@ -133,6 +133,7 @@ fn answer_ask(workit: &mut Workit, run: &mut impl Run, caller: Option<SandboxId>
         Ask::Overview => workit.overview().map(Reply::Overview),
         Ask::Launch { agent } => workit.launch(agent.as_str().into()).map(opened),
         Ask::Stop { agent } => workit.stop(agent.as_str().into()).map(|()| Reply::Done),
+        Ask::Release { work } => workit.release(work.as_str().into(), false).map(|()| Reply::Done),
         Ask::OpenShell { work } => workit.open_shell(work.as_str().into()).map(opened),
         Ask::Screen { sandbox, cols, rows } => workit.screen(&sandbox.as_str().into(), cols, rows).map(Reply::Screen),
         Ask::Input { sandbox, bytes } => workit.input(&sandbox.as_str().into(), bytes).map(|()| Reply::Done),

@@ -18,7 +18,7 @@ use workit_server::claude::Claude;
 use workit_server::sandbox::{DESK_GUIDE, Programs};
 use workit_server::store::Text;
 use workit_core::{
-    Actor, Agent, Program, Project, ProjectId, ProjectName, Relation, RelationKind, SandboxId, State, Status, Work, WorkId,
+    Actor, Agent, Program, Project, ProjectId, ProjectName, Relation, RelationKind, SandboxId, Status, Work, WorkId,
 };
 
 const SERVER: &str = "server";
@@ -281,7 +281,7 @@ fn execute(
                 };
             }
             if work.status.is_finished() && !state.is_finished(&id) && !force {
-                check_committed(workit, &state, &id)?;
+                workit.check_committed(&id)?;
             }
             let actor = caller.map_or(Actor::Outside, |sandbox| Actor::Inside(sandbox.clone()));
             workit.request(Action::Apply { actor, id, work, text })?;
@@ -290,10 +290,7 @@ fn execute(
             workit.launch(Agent::Work(id))?;
         }
         Command::Release { id, force } => {
-            if !force {
-                check_committed(workit, &workit.load()?, &id)?;
-            }
-            workit.request(Action::Release(id))?;
+            workit.release(id, force)?;
         }
         Command::Me => {
             let sandbox = caller.ok_or("not in a sandbox")?;
@@ -328,13 +325,6 @@ fn execute(
 }
 
 /// Refuses to drop a workspace's uncommitted changes without --force.
-fn check_committed(workit: &Workit, state: &State, id: &WorkId) -> Result<(), Box<dyn Error>> {
-    if state.workspaces.contains(id) && workit.is_dirty(id)? {
-        return Err(format!("{id} has uncommitted changes in its workspace; commit them, or pass --force to drop them").into());
-    }
-    Ok(())
-}
-
 fn check_one_line(title: &str) -> Result<(), Box<dyn Error>> {
     if title.contains('\n') {
         return Err("a title is one line".into());

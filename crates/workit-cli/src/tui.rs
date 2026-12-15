@@ -98,14 +98,11 @@ fn perform(app: &mut App, server: &mut Server, effect: Effect) -> io::Result<boo
             };
             app.details = Some(Details { ticket, scroll: 0 });
         }
-        Effect::Release(work) => {
-            let release = Command { args: vec!["release".into(), work], dir: env::current_dir()?, stdin: None };
-            match server.ask(Ask::Run(release))? {
-                Reply::Output(output) if output.code == 0 => {}
-                Reply::Output(output) => app.notice = Some(String::from_utf8_lossy(&output.stderr).trim().to_owned()),
-                other => return Err(unexpected(other)),
-            }
-        }
+        Effect::Release(work) => match server.ask(Ask::Release { work })? {
+            Reply::Done => {}
+            Reply::Refused(reason) => app.notice = Some(reason),
+            other => return Err(unexpected(other)),
+        },
         Effect::Stop(work) => match server.ask(Ask::Stop { agent: work })? {
             Reply::Done => {}
             Reply::Refused(reason) => app.notice = Some(reason),

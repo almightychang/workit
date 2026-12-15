@@ -60,16 +60,15 @@ fn a_failed_clone_adds_no_project() {
 }
 
 #[test]
-fn uncommitted_changes_make_a_workspace_dirty_until_committed() {
+fn uncommitted_changes_refuse_the_release_until_committed() {
     let dir = tempfile::tempdir().unwrap();
-    let (workit, id) = active_work(&dir);
+    let (mut workit, id) = active_work(&dir);
     let workspace = dir.path().join("home/workspaces").join(id.to_string());
-    assert!(!workit.is_dirty(&id).unwrap());
-
     std::fs::write(workspace.join("notes"), "draft").unwrap();
-    assert!(workit.is_dirty(&id).unwrap());
+    assert!(matches!(workit.release(id.clone(), false), Err(Error::Refused(_))));
 
     git(&workspace, &["add", "notes"]);
     git(&workspace, &["commit", "--quiet", "-m", "notes"]);
-    assert!(!workit.is_dirty(&id).unwrap());
+    workit.release(id.clone(), false).unwrap();
+    assert!(!workit.load().unwrap().workspaces.contains(&id));
 }

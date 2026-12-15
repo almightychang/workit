@@ -58,6 +58,9 @@ pub enum Ask {
     /// Ends an agent, keeping its conversation and a Work's workspace:
     /// `Reply::Done`.
     Stop { agent: String },
+    /// Ends a Work's workspace, keeping its branch; refused while the
+    /// workspace holds uncommitted changes: `Reply::Done`.
+    Release { work: String },
     /// Opens a person's shell in the Work's workspace: `Reply::Opened`.
     OpenShell { work: String },
     /// A sandbox's screen at this size: `Reply::Screen`.
