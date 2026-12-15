@@ -122,8 +122,8 @@ the disk holds only the work that is active. The formal model is in `spec/work.q
 - There is no limit on how many Works are active or how many agents run at once.
 - What matters is kept in git. Everything else in a workspace is dropped on release:
   - Whoever finishes or releases a Work commits first. `edit` that finishes a Work and
-    `release` are both refused while its workspace has uncommitted changes, unless
-    `--force` drops them.
+    `release` are both refused while its workspace has uncommitted changes. Dropping
+    them is done with git in the workspace, not by workit.
   - Finishing is the consent. Changes made after it are dropped with the workspace.
   - The branch is kept, so reopening and launching resumes from it.
 - Deleting folders is not part of the domain. Release only removes the workspace from
@@ -305,7 +305,8 @@ the disk holds only the work that is active. The formal model is in `spec/work.q
   and its sandbox ends, while the workspace and conversation stay. Enter resumes it.
 - x releases the selected Work's workspace, as `workit release` does.
   - The branch stays.
-  - Uncommitted changes refuse the release. Dropping them is left to the CLI.
+  - Uncommitted changes refuse the release. Dropping them is left to git in the
+    workspace.
   - A running agent refuses it; pause it first with d.
   - The Work's shells end with the workspace.
 - Tab shows the selected Work over most of the screen:

@@ -129,17 +129,14 @@ impl Workit {
     /// finishing or releasing it would drop.
     pub fn check_committed(&self, id: &WorkId) -> Result<(), Error> {
         if self.load()?.workspaces.contains(id) && self.disk.is_dirty(id)? {
-            return Err(refused!("{id} has uncommitted changes in its workspace; commit them, or pass --force to drop them").into());
+            return Err(refused!("{id} has uncommitted changes in its workspace; commit them, or drop them with git, first").into());
         }
         Ok(())
     }
 
-    /// Ends the Work's workspace, refused while it holds uncommitted changes
-    /// unless `force` drops them.
-    pub fn release(&mut self, id: WorkId, force: bool) -> Result<(), Error> {
-        if !force {
-            self.check_committed(&id)?;
-        }
+    /// Ends the Work's workspace, refused while it holds uncommitted changes.
+    pub fn release(&mut self, id: WorkId) -> Result<(), Error> {
+        self.check_committed(&id)?;
         self.request(Action::Release(id))
     }
 

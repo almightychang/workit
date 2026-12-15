@@ -65,10 +65,10 @@ fn uncommitted_changes_refuse_the_release_until_committed() {
     let (mut workit, id) = active_work(&dir);
     let workspace = dir.path().join("home/workspaces").join(id.to_string());
     std::fs::write(workspace.join("notes"), "draft").unwrap();
-    assert!(matches!(workit.release(id.clone(), false), Err(Error::Refused(_))));
+    assert!(matches!(workit.release(id.clone()), Err(Error::Refused(_))));
 
     git(&workspace, &["add", "notes"]);
     git(&workspace, &["commit", "--quiet", "-m", "notes"]);
-    workit.release(id.clone(), false).unwrap();
+    workit.release(id.clone()).unwrap();
     assert!(!workit.load().unwrap().workspaces.contains(&id));
 }

@@ -59,8 +59,8 @@ enum Command {
     History { id: WorkId },
     /// Set the given fields of a Work, keeping the rest; each edit adds a revision.
     /// Finishing a Work (done or closed) deletes its workspace once no sandbox is open in
-    /// it, so it is refused while the workspace has uncommitted changes, unless --force
-    /// drops them
+    /// it, so it is refused while the workspace has uncommitted changes; commit them, or
+    /// drop them with git, first
     Edit {
         id: WorkId,
         #[arg(long)]
@@ -79,20 +79,14 @@ enum Command {
         /// The body; - reads it from stdin
         #[arg(long)]
         body: Option<String>,
-        #[arg(long)]
-        force: bool,
     },
     /// Delegate a Work: run its agent in a sandbox of its own, resuming its conversation.
     /// The agent keeps running; attach to it from the TUI
     Launch { id: WorkId },
     /// Free the disk of a Work that is not finished: its folder is deleted and opening it
     /// again resumes from its branch, and a person's shell in it ends. Refused while its agent
-    /// runs, or while it has uncommitted changes, unless --force drops them
-    Release {
-        id: WorkId,
-        #[arg(long)]
-        force: bool,
-    },
+    /// runs, or while it has uncommitted changes
+    Release { id: WorkId },
     /// Print the Work, sandbox and session this command runs in, from inside a sandbox;
     /// in the Desk, that it is the Desk and how to use workit from it. A person's shell
     /// has no session
@@ -251,7 +245,7 @@ fn execute(
                 writeln!(out, "{}\t{at}\t{}\t{}", version.revision, version.work.status, version.text.title)?;
             }
         }
-        Command::Edit { id, status, project, title, blocked_by, derives_from, body, force } => {
+        Command::Edit { id, status, project, title, blocked_by, derives_from, body } => {
             let state = workit.load()?;
             let mut work = state.work(&id)?.clone();
             let (_, mut text) = workit.text(&id)?;
@@ -280,7 +274,7 @@ fn execute(
                     _ => body,
                 };
             }
-            if work.status.is_finished() && !state.is_finished(&id) && !force {
+            if work.status.is_finished() && !state.is_finished(&id) {
                 workit.check_committed(&id)?;
             }
             let actor = caller.map_or(Actor::Outside, |sandbox| Actor::Inside(sandbox.clone()));
@@ -289,8 +283,8 @@ fn execute(
         Command::Launch { id } => {
             workit.launch(Agent::Work(id))?;
         }
-        Command::Release { id, force } => {
-            workit.release(id, force)?;
+        Command::Release { id } => {
+            workit.release(id)?;
         }
         Command::Me => {
             let sandbox = caller.ok_or("not in a sandbox")?;
@@ -324,7 +318,6 @@ fn execute(
     Ok(())
 }
 
-/// Refuses to drop a workspace's uncommitted changes without --force.
 fn check_one_line(title: &str) -> Result<(), Box<dyn Error>> {
     if title.contains('\n') {
         return Err("a title is one line".into());
