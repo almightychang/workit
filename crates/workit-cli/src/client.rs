@@ -12,7 +12,7 @@ use std::path::Path;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
-use workit_protocol::{Ask, Reply, Request, SOCKET, receive, send};
+use workit_protocol::{Ask, Reply, Request, receive, send};
 
 const STARTING: Duration = Duration::from_secs(5);
 
@@ -77,7 +77,7 @@ pub fn unexpected(reply: Reply) -> io::Error {
 }
 
 fn connect(home: &Path, in_sandbox: bool) -> io::Result<UnixStream> {
-    let socket = home.join(SOCKET);
+    let socket = workit_protocol::socket(home);
     match UnixStream::connect(&socket) {
         Ok(server) => return Ok(server),
         Err(error) if in_sandbox => {

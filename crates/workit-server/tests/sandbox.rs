@@ -6,7 +6,7 @@ mod fixture;
 
 use std::time::{Duration, Instant};
 
-use fixture::{active_work, active_work_with, start};
+use fixture::{active_work, active_work_with, start, start_at};
 use tempfile::TempDir;
 use workit_protocol::Line;
 use workit_server::Workit;
@@ -222,4 +222,16 @@ fn the_desk_works_in_its_own_folder_and_resumes_after_a_restart() {
     let sandbox = workit.load().unwrap().desk.sandbox.expect("the Desk runs again");
     let resumed = format!("agent --resume {session}");
     assert!(wait_for_screen(&workit, &sandbox, &resumed).contains(&resumed));
+}
+
+#[test]
+fn a_sandbox_reaches_the_socket_its_server_makes_later_even_with_the_home_under_tmp() {
+    let (dir, home) = (workdir(), tempfile::tempdir_in("/tmp").unwrap());
+    let mut workit = start_at(&dir, home.path().to_owned(), None);
+    let sandbox = workit.launch_desk().unwrap();
+    wait_for_screen(&workit, &sandbox, "You are the Desk");
+    let socket = workit_protocol::socket(home.path());
+    let _server = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+    workit.input(&sandbox, format!("test -S {} && touch reached\n", socket.display()).into_bytes()).unwrap();
+    assert!(eventually(|| home.path().join("desk/reached").exists()), "the socket is in sight inside the sandbox");
 }

@@ -12,12 +12,16 @@ use crate::sandbox::Mounts;
 
 pub struct Disk {
     home: String,
+    server: String,
 }
 
 impl Disk {
+    /// Makes the server's socket folder first, since every sandbox mounts it.
     pub fn new(home: PathBuf) -> Result<Disk, Error> {
-        let home = home.into_os_string().into_string().map_err(|home| Error::Path(home.into()))?;
-        Ok(Disk { home })
+        let server = workit_protocol::socket_folder(&home);
+        std::fs::create_dir_all(&server)?;
+        let text = |path: PathBuf| path.into_os_string().into_string().map_err(|path| Error::Path(path.into()));
+        Ok(Disk { home: text(home)?, server: text(server)? })
     }
 
     pub fn database(&self) -> String {
@@ -34,7 +38,8 @@ impl Disk {
 
     /// What a sandbox of the Work may write.
     pub fn mounts(&self, project: &ProjectId, id: &WorkId) -> Result<Mounts, Error> {
-        Ok(Mounts { workspace: self.workspace(id), git: Some(format!("{}/.git", self.clone_of(project))), home: user_home()? })
+        let git = Some(format!("{}/.git", self.clone_of(project)));
+        Ok(Mounts { workspace: self.workspace(id), git, home: user_home()?, server: self.server.clone() })
     }
 
     /// The Desk's folder, made if missing.
@@ -46,7 +51,7 @@ impl Disk {
 
     /// What the Desk's sandbox may write.
     pub fn desk_mounts(&self) -> Result<Mounts, Error> {
-        Ok(Mounts { workspace: self.desk()?, git: None, home: user_home()? })
+        Ok(Mounts { workspace: self.desk()?, git: None, home: user_home()?, server: self.server.clone() })
     }
 
     pub fn clone_project(&self, project: &ProjectId, url: &Url) -> Result<(), Error> {

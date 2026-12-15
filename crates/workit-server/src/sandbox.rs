@@ -55,11 +55,13 @@ impl Programs {
 
 /// What a sandbox may write: its folder, a Work's workspace or the Desk's;
 /// the project's git history, which a Work's commits go to; and the agents'
-/// own settings and transcripts, so sessions can resume.
+/// own settings and transcripts, so sessions can resume. It also reaches
+/// the server's socket folder, wherever the home is.
 pub struct Mounts {
     pub workspace: String,
     pub git: Option<String>,
     pub home: String,
+    pub server: String,
 }
 
 /// A program that ended, told apart from a later sandbox of the same id.
@@ -132,11 +134,12 @@ fn path_with_workit() -> String {
 }
 
 fn bwrap(sandbox: &SandboxId, mounts: &Mounts, program: &[String]) -> CommandBuilder {
-    let Mounts { workspace, git, home } = mounts;
+    let Mounts { workspace, git, home, server } = mounts;
     let mut command = CommandBuilder::new("bwrap");
     command.args(["--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc", "--tmpfs", "/tmp"]);
     command.args(["--unshare-pid", "--die-with-parent"]);
     command.args(["--bind", workspace, workspace]);
+    command.args(["--ro-bind", server, server]);
     if let Some(git) = git {
         command.args(["--bind", git, git]);
     }

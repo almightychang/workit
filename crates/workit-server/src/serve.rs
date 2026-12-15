@@ -14,7 +14,7 @@ use rustix::process::{Pid, Signal, kill_process};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{UnixListener, UnixStream};
 use tokio::sync::oneshot;
-use workit_protocol::{Ask, Command, Output, Reply, Request, SOCKET, decode, encode};
+use workit_protocol::{Ask, Command, Output, Reply, Request, decode, encode};
 
 use workit_core::SandboxId;
 
@@ -63,7 +63,7 @@ pub fn serve(
     lock.try_lock().map_err(|_| Error::Running)?;
     lock.set_len(0)?;
     write!(lock, "{}", std::process::id())?;
-    let socket = home.join(SOCKET);
+    let socket = workit_protocol::socket(&home);
     let (jobs, queue) = mpsc::channel();
     let (started, start) = mpsc::channel();
     thread::spawn(move || own(home, programs, queue, run, started));

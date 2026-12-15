@@ -1,4 +1,4 @@
-//! What clients and the server say over `workit.sock` in workit's home. Each
+//! What clients and the server say over `run/workit.sock` in workit's home. Each
 //! message is its length, four bytes little-endian, then its postcard body.
 //! A connection carries requests one after another, each answered before
 //! the next: the CLI sends one, the TUI keeps asking.
@@ -7,12 +7,21 @@ use workit_core::work::Status;
 use std::fs::File;
 use std::hash::{DefaultHasher, Hasher};
 use std::io::{self, Read, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
-pub const SOCKET: &str = "workit.sock";
+/// The folder holding the server's socket, which every sandbox mounts so
+/// the `workit` inside reaches the server, even once a restarted server
+/// has made the socket anew.
+pub fn socket_folder(home: &Path) -> PathBuf {
+    home.join("run")
+}
+
+pub fn socket(home: &Path) -> PathBuf {
+    socket_folder(home).join("workit.sock")
+}
 
 /// The build of workit running in this process: a hash of its executable,
 /// so a client and a server agree only when they are the same build. Read

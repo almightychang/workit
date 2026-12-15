@@ -82,7 +82,7 @@ the disk holds only the work that is active. The formal model is in `spec/work.q
 
   ```
   workit.db                  tickets, versions and state
-  workit.sock                the server's socket
+  run/workit.sock            the server's socket
   server.lock, server.log    the running server's process id, and its errors
   projects/<project id>      clone
   workspaces/<id>            worktree on branch workit/<id>, cut from origin/HEAD
@@ -115,6 +115,8 @@ the disk holds only the work that is active. The formal model is in `spec/work.q
   - binds `/` read-only
   - binds its folder writable, along with `~/.claude`, `~/.claude.json` and
     `~/.codex`; a Work's sandbox also binds its project clone's `.git`
+  - binds the server's socket folder, `run/`, read-only, so the `workit` inside reaches
+    the server wherever the home is, even under `/tmp`
   - gets a fresh `/tmp`, `--unshare-pid` and `--die-with-parent`
   - points `CARGO_TARGET_DIR` into its folder
 - A sandbox runs on a terminal the server keeps. A person's sandbox runs their shell.
@@ -172,8 +174,8 @@ the disk holds only the work that is active. The formal model is in `spec/work.q
   - Clients only ask. Attaching only watches and types, and a client leaving changes
     nothing.
   - When the server dies, its sandboxes end with it.
-- The CLI and the TUI are both clients of the server over one socket, `workit.sock`,
-  which is also bound into every sandbox.
+- The CLI and the TUI are both clients of the server over one socket, `run/workit.sock`,
+  whose folder is also bound into every sandbox.
 - A client that finds no server starts `workit server`.
   - The server holds `server.lock`, so only one runs, writes its process id there, and
     writes its errors to `server.log`.

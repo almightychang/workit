@@ -2,7 +2,7 @@
 //! and a Work with a workspace on it.
 
 use std::os::unix::fs::PermissionsExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
 
@@ -38,12 +38,17 @@ pub fn start(dir: &TempDir) -> Workit {
 
 /// Starts the server, its agent standing in for Claude Code with this home.
 pub fn start_with(dir: &TempDir, claude: Option<Claude>) -> Workit {
+    start_at(dir, dir.path().join("home"), claude)
+}
+
+/// Starts the server on `home`, its agent kept in `dir`.
+pub fn start_at(dir: &TempDir, home: PathBuf, claude: Option<Claude>) -> Workit {
     let agent = dir.path().join("agent");
     let script = "#!/bin/sh\necho \"agent $1 $2 $3 $4\"\nprintf '%s\\n' \"$6\" | grep -E 'Your Work is|You are the Desk'\nexec sh\n";
     std::fs::write(&agent, script).unwrap();
     std::fs::set_permissions(&agent, std::fs::Permissions::from_mode(0o755)).unwrap();
     let programs = Programs { shell: vec!["sh".into()], agent: vec![agent.to_str().unwrap().into()], claude };
-    Workit::start(dir.path().join("home"), programs).unwrap()
+    Workit::start(home, programs).unwrap()
 }
 
 /// A server with one project and one Active Work in it, the shell that
