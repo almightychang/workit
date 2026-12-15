@@ -6,7 +6,7 @@ mod fixture;
 
 use std::time::{Duration, Instant};
 
-use fixture::{active_work, active_work_with, start, start_at};
+use fixture::{active_work, active_work_with, close_exited, start, start_at};
 use tempfile::TempDir;
 use workit_protocol::{Line, Mouse, MouseAction, MouseButton};
 use workit_server::Workit;
@@ -144,7 +144,7 @@ fn a_sandbox_closes_when_its_program_ends() {
 
     workit.terminal(&sandbox).unwrap().input(b"exit\r".to_vec());
 
-    assert_eq!(workit.close_exited(PATIENCE).unwrap(), Some(sandbox.clone()));
+    assert_eq!(close_exited(&mut workit, PATIENCE), Some(sandbox.clone()));
     assert!(workit.load().unwrap().sandboxes().is_empty());
     assert!(workit.terminal(&sandbox).is_none());
 }

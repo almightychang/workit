@@ -226,8 +226,13 @@ the disk holds only the work that is active. The formal model is in `spec/work.q
 - `workit server stop` signals the server's process and waits for the lock. It needs no
   request, so it can stop a server too old to understand this client. Agents run again
   when the next server starts.
-- Connections are answered on a tokio runtime. The state lives on one owner thread. It
-  runs commands one at a time and, between them, closes sandboxes whose programs ended.
+- Connections are read on a tokio runtime. The state lives on the event loop thread,
+  which takes events from one inbox, one at a time, and sleeps while none comes:
+  - a client's request, with the process that sent it
+  - the end of work the server started outside the thread, such as a sandbox whose
+    program ended, which it then closes
+- Work that would keep the event loop thread waiting runs on a thread of its own, and
+  says in the inbox when it ends.
 - Each message is a length followed by a postcard body.
 - A connection carries requests one after another, each answered before the next.
 - Each request carries the client's build, a hash of its executable, and is refused

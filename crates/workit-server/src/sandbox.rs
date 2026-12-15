@@ -3,12 +3,13 @@
 //! they end with it.
 
 use std::collections::BTreeMap;
-use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::mpsc::Sender;
 
 use portable_pty::CommandBuilder;
 
 use crate::Error;
 use crate::claude::Claude;
+use crate::event::{Ended, Event};
 use workit_core::{Agent, Program, SandboxId, State};
 use crate::terminal::Terminal;
 use crate::usage;
@@ -65,26 +66,23 @@ pub struct Exit {
 pub struct Sandboxes {
     open: BTreeMap<SandboxId, (u64, Terminal)>,
     runs: u64,
-    exits: Sender<Exit>,
-    exited: Receiver<Exit>,
-}
-
-impl Default for Sandboxes {
-    fn default() -> Sandboxes {
-        let (exits, exited) = mpsc::channel();
-        Sandboxes { open: BTreeMap::new(), runs: 0, exits, exited }
-    }
+    inbox: Sender<Event>,
 }
 
 impl Sandboxes {
+    /// Sandboxes whose programs, when they end, say so in the inbox.
+    pub fn new(inbox: Sender<Event>) -> Sandboxes {
+        Sandboxes { open: BTreeMap::new(), runs: 0, inbox }
+    }
+
     /// Runs `program` confined to the mounts. The sandbox counts as open
     /// only once `keep` takes it, so dropping it instead ends the program.
     pub fn start(&mut self, sandbox: &SandboxId, mounts: &Mounts, program: &[String]) -> Result<Started, Error> {
         self.runs += 1;
         let exit = Exit { sandbox: sandbox.clone(), run: self.runs };
-        let exits = self.exits.clone();
+        let inbox = self.inbox.clone();
         let terminal = Terminal::spawn(bwrap(sandbox, mounts, program), move || {
-            let _ = exits.send(exit);
+            let _ = inbox.send(Event::Ended(Ended::Program(exit)));
         })?;
         Ok(Started { sandbox: sandbox.clone(), run: self.runs, terminal })
     }
@@ -106,10 +104,6 @@ impl Sandboxes {
 
     pub fn terminal(&self, sandbox: &SandboxId) -> Option<&Terminal> {
         self.open.get(sandbox).map(|(_, terminal)| terminal)
-    }
-
-    pub fn exited(&self) -> &Receiver<Exit> {
-        &self.exited
     }
 
     /// Whether the program that ended still runs an open sandbox, rather

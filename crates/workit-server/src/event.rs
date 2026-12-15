@@ -1,0 +1,21 @@
+//! What the event loop thread takes from its inbox, one at a time: a
+//! client's request, or the end of work the server started outside that
+//! thread.
+
+use tokio::sync::oneshot;
+use workit_protocol::{Ask, Reply};
+
+use crate::sandbox::Exit;
+
+pub enum Event {
+    /// A client's request: the process that sent it, and where the answer
+    /// goes.
+    Asked { peer: Option<u32>, ask: Ask, reply: oneshot::Sender<Reply> },
+    Ended(Ended),
+}
+
+/// Work that ran outside the event loop thread, come to an end.
+pub enum Ended {
+    /// A sandbox's program.
+    Program(Exit),
+}

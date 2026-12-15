@@ -1,13 +1,13 @@
-//! The server process. Connections are answered on a tokio runtime; the
-//! `Workit` lives on one owner thread, which answers their requests one at a
-//! time and closes sandboxes whose programs ended in between. Who asks is the
-//! server's to tell: the process at the other end of the connection, and the
-//! sandbox it runs in, if any.
+//! The server process. Connections are read on a tokio runtime; the
+//! `Workit` lives on the event loop thread, which takes their requests and
+//! the ends of the server's own work from one inbox, one at a time. Who asks
+//! is the server's to tell: the process at the other end of the connection,
+//! and the sandbox it runs in, if any.
 
 use std::fs::File;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
+use std::sync::mpsc::{self, Sender};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -21,18 +21,12 @@ use workit_protocol::{Ask, Command, Output, Reply, Request, decode, encode};
 use workit_core::SandboxId;
 
 use crate::sandbox::Programs;
-use crate::{Error, Workit};
+use crate::{Error, Event, Workit};
 
 /// Held by the running server, with its process id written in it.
 const LOCK: &str = "server.lock";
 /// How long `stop` waits for the server to end.
 const STOPPING: Duration = Duration::from_secs(10);
-
-/// How long an ended sandbox may wait to be closed while no command comes.
-const EXITS_EVERY: Duration = Duration::from_millis(100);
-
-/// A request, with the process that sent it.
-type Job = (Option<u32>, Ask, oneshot::Sender<Reply>);
 
 /// Carries out a command line for the sandbox it comes from, none for a person.
 pub trait Run: FnMut(&mut Workit, Option<SandboxId>, Command) -> Output {}
@@ -71,10 +65,9 @@ pub fn serve(
     lock.set_len(0)?;
     write!(lock, "{}", std::process::id())?;
     let socket = workit_protocol::socket(&home);
-    let (jobs, queue) = mpsc::channel();
     let (started, start) = mpsc::channel();
-    thread::spawn(move || own(home, programs, queue, run, started));
-    start.recv().expect("the owner reports how it started")?;
+    thread::spawn(move || event_loop(home, programs, run, started));
+    let inbox = start.recv().expect("the event loop thread reports how it started")?;
 
     if socket.exists() {
         std::fs::remove_file(&socket)?;
@@ -85,9 +78,9 @@ pub fn serve(
         let listener = UnixListener::bind(&socket)?;
         loop {
             let (stream, _) = listener.accept().await?;
-            let jobs = jobs.clone();
+            let inbox = inbox.clone();
             tokio::spawn(async move {
-                if let Err(error) = answer(stream, jobs, build).await {
+                if let Err(error) = answer(stream, inbox, build).await {
                     eprintln!("workit server: {error}");
                 }
             });
@@ -95,32 +88,24 @@ pub fn serve(
     })
 }
 
-fn own(
-    home: PathBuf,
-    programs: Programs,
-    queue: Receiver<Job>,
-    mut run: impl Run,
-    started: Sender<Result<(), Error>>,
-) {
+/// Starts the `Workit`, hands its inbox to the connections, and takes one
+/// event at a time for as long as the server runs.
+fn event_loop(home: PathBuf, programs: Programs, mut run: impl Run, started: Sender<Result<Sender<Event>, Error>>) {
     let mut workit = match Workit::start(home, programs) {
         Ok(workit) => workit,
         Err(error) => return started.send(Err(error)).unwrap_or(()),
     };
-    started.send(Ok(())).unwrap_or(());
-    loop {
-        match queue.recv_timeout(EXITS_EVERY) {
-            Ok((peer, ask, reply)) => {
+    started.send(Ok(workit.inbox())).unwrap_or(());
+    while let Some(event) = workit.next(None) {
+        match event {
+            Event::Asked { peer, ask, reply } => {
                 let caller = peer.and_then(|pid| workit.sandbox_of(pid));
                 reply.send(answer_ask(&mut workit, &mut run, caller, ask)).unwrap_or(())
             }
-            Err(RecvTimeoutError::Timeout) => {}
-            Err(RecvTimeoutError::Disconnected) => return,
-        }
-        loop {
-            match workit.close_exited(Duration::ZERO) {
-                Ok(Some(_)) => {}
-                Ok(None) => break,
-                Err(error) => eprintln!("workit server: closing an ended sandbox: {error}"),
+            Event::Ended(ended) => {
+                if let Err(error) = workit.handle(ended) {
+                    eprintln!("workit server: {error}");
+                }
             }
         }
     }
@@ -147,7 +132,7 @@ fn opened(sandbox: SandboxId) -> Reply {
 }
 
 /// Answers the connection's requests until the client closes it.
-async fn answer(mut stream: UnixStream, jobs: Sender<Job>, build: u64) -> io::Result<()> {
+async fn answer(mut stream: UnixStream, inbox: Sender<Event>, build: u64) -> io::Result<()> {
     let peer = stream.peer_cred()?.pid().and_then(|pid| u32::try_from(pid).ok());
     loop {
         let length = match stream.read_u32_le().await {
@@ -161,7 +146,7 @@ async fn answer(mut stream: UnixStream, jobs: Sender<Job>, build: u64) -> io::Re
         let reply = if request.build == build {
             let (reply, replied) = oneshot::channel();
             let stopped = || io::Error::other("the server stopped");
-            jobs.send((peer, request.ask, reply)).map_err(|_| stopped())?;
+            inbox.send(Event::Asked { peer, ask: request.ask, reply }).map_err(|_| stopped())?;
             replied.await.map_err(|_| stopped())?
         } else {
             Reply::Refused("the server runs another build of workit; run `workit server stop` and try again".into())

@@ -5,6 +5,7 @@
 mod action;
 pub mod claude;
 pub mod disk;
+mod event;
 pub mod sandbox;
 mod serve;
 pub mod store;
@@ -15,6 +16,7 @@ mod workspace;
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
+use std::sync::mpsc::{self, Receiver, Sender};
 use std::time::Duration;
 
 use disk::Disk;
@@ -28,6 +30,7 @@ use terminal::Terminal;
 use workspace::Workspaces;
 
 pub use action::Action;
+pub use event::{Ended, Event};
 pub use serve::{serve, stop};
 
 #[derive(Debug, thiserror::Error)]
@@ -92,6 +95,8 @@ pub struct Workit {
     sandboxes: Sandboxes,
     programs: Programs,
     meter: Meter,
+    inbox: Sender<Event>,
+    events: Receiver<Event>,
 }
 
 impl Workit {
@@ -107,7 +112,9 @@ impl Workit {
             eprintln!("workit server: could not remove {folder}: {error}");
         }
         let workspaces = Workspaces::new(disk.workspaces(), &state.workspaces)?;
-        let mut workit = Workit { store, disk, workspaces, sandboxes: Sandboxes::default(), programs, meter: Meter::default() };
+        let (inbox, events) = mpsc::channel();
+        let sandboxes = Sandboxes::new(inbox.clone());
+        let mut workit = Workit { store, disk, workspaces, sandboxes, programs, meter: Meter::default(), inbox, events };
         let sandboxes = state.running.into_keys().map(|agent| (agent, SandboxId::new())).collect();
         workit.request(Action::Restart { sandboxes })?;
         Ok(workit)
@@ -338,14 +345,27 @@ impl Workit {
         self.sandboxes.terminal(sandbox)
     }
 
-    /// Waits up to `timeout` for a sandbox's program to end, and closes the
-    /// sandbox if the server has not already.
-    pub fn close_exited(&mut self, timeout: Duration) -> Result<Option<SandboxId>, Error> {
-        let Ok(exit) = self.sandboxes.exited().recv_timeout(timeout) else { return Ok(None) };
-        if self.sandboxes.is_current(&exit) {
-            self.request(Action::Close(exit.sandbox.clone()))?;
+    /// Where clients' requests and the ends of the server's own work go, for
+    /// the event loop thread to take one at a time.
+    pub fn inbox(&self) -> Sender<Event> {
+        self.inbox.clone()
+    }
+
+    /// The next event, waiting for it at most `timeout`, or for ever.
+    pub fn next(&self, timeout: Option<Duration>) -> Option<Event> {
+        match timeout {
+            Some(timeout) => self.events.recv_timeout(timeout).ok(),
+            None => Some(self.events.recv().expect("the server holds its own inbox")),
         }
-        Ok(Some(exit.sandbox))
+    }
+
+    /// Takes in work that ended outside the event loop thread: a sandbox
+    /// whose program ended closes, unless the server already closed it.
+    pub fn handle(&mut self, ended: Ended) -> Result<(), Error> {
+        match ended {
+            Ended::Program(exit) if self.sandboxes.is_current(&exit) => self.request(Action::Close(exit.sandbox)),
+            Ended::Program(_) => Ok(()),
+        }
     }
 }
 

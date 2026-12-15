@@ -8,8 +8,8 @@ use std::time::Duration;
 
 use tempfile::TempDir;
 use jiff::civil::date;
-use workit_server::{Action, Workit};
-use workit_core::{Project, ProjectId, Work, WorkId};
+use workit_server::{Action, Ended, Event, Workit};
+use workit_core::{Project, ProjectId, SandboxId, Work, WorkId};
 use workit_server::claude::Claude;
 use workit_server::store::Text;
 use workit_server::sandbox::Programs;
@@ -74,6 +74,19 @@ pub fn active_work_with(dir: &TempDir, claude: Option<Claude>) -> (Workit, WorkI
     workit.request(Action::CreateWork { id: id.clone(), work, text: text("") }).unwrap();
     workit.request(Action::OpenShell { sandbox: "x0".into(), work: id.clone() }).unwrap();
     workit.request(Action::Close("x0".into())).unwrap();
-    assert_eq!(workit.close_exited(Duration::from_secs(10)).unwrap(), Some("x0".into()), "the first shell ends");
+    assert_eq!(close_exited(&mut workit, Duration::from_secs(10)), Some("x0".into()), "the first shell ends");
     (workit, id)
+}
+
+/// Waits up to `patience` for a sandbox's program to end, closes it as the
+/// event loop thread would, and names it. No client asks in a test.
+pub fn close_exited(workit: &mut Workit, patience: Duration) -> Option<SandboxId> {
+    match workit.next(Some(patience))? {
+        Event::Ended(Ended::Program(exit)) => {
+            let sandbox = exit.sandbox.clone();
+            workit.handle(Ended::Program(exit)).unwrap();
+            Some(sandbox)
+        }
+        Event::Asked { .. } => unreachable!("no client asks in a test"),
+    }
 }
