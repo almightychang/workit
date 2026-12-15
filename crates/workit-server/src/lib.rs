@@ -19,7 +19,7 @@ use disk::Disk;
 use workit_core::{Refused, SandboxId, SessionId, State, WorkId, desk, refused, workspace};
 use usage::Meter;
 use workit_core::{Relation, RelationKind, Work};
-use workit_protocol::{Agent, Frame, Line, Overview, Workspace};
+use workit_protocol::{Agent, Frame, Line, Mouse, Overview, Workspace};
 use sandbox::{Programs, Sandboxes};
 use store::{Latest, Store, Text, Version, changed};
 use terminal::Terminal;
@@ -309,6 +309,11 @@ impl Workit {
 
     pub fn input(&self, sandbox: &SandboxId, bytes: Vec<u8>) -> Result<(), Error> {
         self.terminal(sandbox).ok_or(refused!("sandbox {sandbox} is not open"))?.input(bytes);
+        Ok(())
+    }
+
+    pub fn mouse(&self, sandbox: &SandboxId, mouse: Mouse) -> Result<(), Error> {
+        self.terminal(sandbox).ok_or(refused!("sandbox {sandbox} is not open"))?.mouse(mouse);
         Ok(())
     }
 

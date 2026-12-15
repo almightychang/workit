@@ -1,14 +1,16 @@
 //! What a terminal event asks of the app: keys and clicks become `Input`s,
 //! and while a screen is attached its keys become the bytes a terminal
-//! would send.
+//! would send and its mouse a cell of the sandbox's screen.
 
 use std::time::Instant;
 
-use ratatui::crossterm::event::{Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEventKind};
-use ratatui::layout::Rect;
+use ratatui::crossterm::event::{Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
+use ratatui::layout::{Position, Rect};
 use terminput::Encoding;
+use workit_protocol::{Mouse, MouseAction, MouseButton as Button};
 
 use crate::app::{App, Input, Tab};
+use crate::view;
 
 /// What a terminal event asks of the app: while attached, everything but
 /// Ctrl-Space goes to the sandbox.
@@ -19,6 +21,7 @@ pub fn input(app: &App, event: Event, area: Rect, now: Instant) -> Option<Input>
             Event::Key(key) if key.kind == KeyEventKind::Release => None,
             Event::Paste(text) => Some(Input::Type(text.into_bytes())),
             Event::Key(_) => encode(event).map(Input::Type),
+            Event::Mouse(mouse) => on_screen(mouse, view::sandbox_area(app, area)).map(Input::Mouse),
             _ => None,
         };
     }
@@ -67,10 +70,33 @@ pub fn input(app: &App, event: Event, area: Rect, now: Instant) -> Option<Input>
             _ => None,
         },
         Event::Mouse(mouse) if mouse.kind == MouseEventKind::Down(MouseButton::Left) => {
-            crate::view::work_at(app, area, mouse.column, mouse.row).map(|work| Input::Click { work, at: now })
+            view::work_at(app, area, mouse.column, mouse.row).map(|work| Input::Click { work, at: now })
         }
         _ => None,
     }
+}
+
+/// The mouse at a cell of the sandbox's screen drawn in `screen`, if it is
+/// over it.
+fn on_screen(mouse: MouseEvent, screen: Rect) -> Option<Mouse> {
+    if !screen.contains(Position { x: mouse.column, y: mouse.row }) {
+        return None;
+    }
+    let button = |button| match button {
+        MouseButton::Left => Button::Left,
+        MouseButton::Middle => Button::Middle,
+        MouseButton::Right => Button::Right,
+    };
+    let (action, button) = match mouse.kind {
+        MouseEventKind::Down(pressed) => (MouseAction::Press, Some(button(pressed))),
+        MouseEventKind::Up(released) => (MouseAction::Release, Some(button(released))),
+        MouseEventKind::Drag(held) => (MouseAction::Motion, Some(button(held))),
+        MouseEventKind::Moved => (MouseAction::Motion, None),
+        MouseEventKind::ScrollUp => (MouseAction::Press, Some(Button::WheelUp)),
+        MouseEventKind::ScrollDown => (MouseAction::Press, Some(Button::WheelDown)),
+        MouseEventKind::ScrollLeft | MouseEventKind::ScrollRight => return None,
+    };
+    Some(Mouse { action, button, col: mouse.column - screen.x, row: mouse.row - screen.y })
 }
 
 /// Ctrl-Space, which leaves an attached screen, the Desk's or an agent's.
@@ -84,4 +110,30 @@ fn encode(event: Event) -> Option<Vec<u8>> {
     let mut buffer = [0; 32];
     let written = event.encode(&mut buffer, Encoding::Xterm).ok()?;
     Some(buffer[..written].to_vec())
+}
+
+#[cfg(test)]
+mod tests {
+    use ratatui::crossterm::event::{KeyModifiers, MouseEvent};
+    use workit_protocol::Agent;
+
+    use super::*;
+    use crate::app::tests::app;
+
+    #[test]
+    fn the_mouse_over_the_desk_reaches_it_at_its_own_cell_and_not_elsewhere() {
+        let mut app = app();
+        app.desk = Some(Agent { sandbox: "desk".into(), program: "claude".into(), running: 0, status: None });
+        app.attached = Some("desk".into());
+        let area = Rect::new(0, 0, 100, 40);
+        let inside = view::sandbox_area(&app, area);
+        let click = |column, row| Event::Mouse(MouseEvent { kind: MouseEventKind::Down(MouseButton::Left), column, row, modifiers: KeyModifiers::NONE });
+
+        let at = |input| match input {
+            Some(Input::Mouse(mouse)) => Some((mouse.col, mouse.row)),
+            _ => None,
+        };
+        assert_eq!(at(input(&app, click(inside.x + 2, inside.y + 3), area, Instant::now())), Some((2, 3)));
+        assert_eq!(at(input(&app, click(0, 0), area, Instant::now())), None, "the list around the box is not the Desk's");
+    }
 }

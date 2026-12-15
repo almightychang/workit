@@ -63,6 +63,34 @@ pub enum Ask {
     Screen { sandbox: String, cols: u16, rows: u16 },
     /// Bytes typed into a sandbox: `Reply::Done`.
     Input { sandbox: String, bytes: Vec<u8> },
+    /// The mouse on a sandbox's screen. It reaches the program only if the
+    /// program asked for the mouse, as in any terminal: `Reply::Done`.
+    Mouse { sandbox: String, mouse: Mouse },
+}
+
+/// What the mouse did at a cell of a sandbox's screen.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Mouse {
+    pub action: MouseAction,
+    pub button: Option<MouseButton>,
+    pub col: u16,
+    pub row: u16,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum MouseAction {
+    Press,
+    Release,
+    Motion,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum MouseButton {
+    Left,
+    Middle,
+    Right,
+    WheelUp,
+    WheelDown,
 }
 
 #[derive(Debug, Serialize, Deserialize)]

@@ -4,7 +4,7 @@
 use std::time::{Duration, Instant};
 
 use workit_core::work::Status;
-use workit_protocol::{Agent, Frame, Line, Overview, ProgramStatus, Report};
+use workit_protocol::{Agent, Frame, Line, Mouse, Overview, ProgramStatus, Report};
 
 /// Two clicks on one Work this close together open it.
 const DOUBLE_CLICK: Duration = Duration::from_millis(400);
@@ -44,6 +44,8 @@ pub enum Input {
     Click { work: String, at: Instant },
     /// A key or paste for the attached sandbox, already encoded.
     Type(Vec<u8>),
+    /// The mouse on the attached sandbox's screen.
+    Mouse(Mouse),
     Detach,
 }
 
@@ -58,6 +60,7 @@ pub enum Effect {
     /// Drops the Work's workspace, keeping its branch.
     Release(String),
     Type { sandbox: String, bytes: Vec<u8> },
+    Mouse { sandbox: String, mouse: Mouse },
     Quit,
 }
 
@@ -173,6 +176,9 @@ impl App {
             }
             Input::Type(bytes) => {
                 return self.attached.clone().map(|sandbox| Effect::Type { sandbox, bytes }).into_iter().collect();
+            }
+            Input::Mouse(mouse) => {
+                return self.attached.clone().map(|sandbox| Effect::Mouse { sandbox, mouse }).into_iter().collect();
             }
             Input::Detach => (self.attached, self.screen) = (None, None),
         }

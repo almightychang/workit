@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 
 use fixture::{active_work, active_work_with, start, start_at};
 use tempfile::TempDir;
-use workit_protocol::Line;
+use workit_protocol::{Line, Mouse, MouseAction, MouseButton};
 use workit_server::Workit;
 use workit_server::claude::Claude;
 use workit_server::status::Status;
@@ -234,4 +234,21 @@ fn a_sandbox_reaches_the_socket_its_server_makes_later_even_with_the_home_under_
     let _server = std::os::unix::net::UnixListener::bind(&socket).unwrap();
     workit.input(&sandbox, format!("test -S {} && touch reached\n", socket.display()).into_bytes()).unwrap();
     assert!(eventually(|| home.path().join("desk/reached").exists()), "the socket is in sight inside the sandbox");
+}
+
+#[test]
+fn the_mouse_reaches_a_program_only_once_it_asks_for_the_mouse() {
+    let dir = workdir();
+    let mut workit = start(&dir);
+    let sandbox = workit.launch_desk().unwrap();
+    wait_for_screen(&workit, &sandbox, "You are the Desk");
+    let click = Mouse { action: MouseAction::Press, button: Some(MouseButton::Left), col: 2, row: 3 };
+    workit.mouse(&sandbox, click).unwrap();
+    let asks_and_reads = "stty raw -echo; printf '\\033[?1000h\\033[?1006h'; dd bs=1 count=9 of=heard 2>/dev/null\n";
+    workit.input(&sandbox, asks_and_reads.as_bytes().to_vec()).unwrap();
+
+    let heard = dir.path().join("home/desk/heard");
+    let read = || std::fs::read(&heard).unwrap_or_default();
+    assert!(eventually(|| workit.mouse(&sandbox, click).is_ok() && read().len() == 9), "{}", screen_text(&workit, &sandbox));
+    assert_eq!(read(), b"\x1b[<0;3;4M", "a left press at the third column of the fourth row, in SGR");
 }

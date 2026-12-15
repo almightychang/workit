@@ -126,6 +126,7 @@ fn answer_ask(workit: &mut Workit, run: &mut impl FnMut(&mut Workit, Command) ->
         Ask::Stop { work } => workit.stop(work.as_str().into()).map(|()| Reply::Done),
         Ask::Screen { sandbox, cols, rows } => workit.screen(&sandbox.as_str().into(), cols, rows).map(Reply::Screen),
         Ask::Input { sandbox, bytes } => workit.input(&sandbox.as_str().into(), bytes).map(|()| Reply::Done),
+        Ask::Mouse { sandbox, mouse } => workit.mouse(&sandbox.as_str().into(), mouse).map(|()| Reply::Done),
     };
     replied.unwrap_or_else(|error| Reply::Refused(error.to_string()))
 }

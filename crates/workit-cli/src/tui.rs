@@ -43,8 +43,8 @@ fn drive(terminal: &mut DefaultTerminal, server: &mut Server) -> io::Result<()> 
             overview_at = Instant::now();
         }
         if let Some(sandbox) = app.attached.clone() {
-            let (cols, rows) = view::screen_size(&app, terminal.size()?.into());
-            match server.ask(Ask::Screen { sandbox, cols, rows })? {
+            let area = view::sandbox_area(&app, terminal.size()?.into());
+            match server.ask(Ask::Screen { sandbox, cols: area.width, rows: area.height })? {
                 Reply::Screen(frame) => app.screen = Some(frame),
                 Reply::Refused(_) => {
                     app.update(Input::Detach);
@@ -111,6 +111,10 @@ fn perform(app: &mut App, server: &mut Server, effect: Effect) -> io::Result<boo
             other => return Err(unexpected(other)),
         },
         Effect::Type { sandbox, bytes } => match server.ask(Ask::Input { sandbox, bytes })? {
+            Reply::Done | Reply::Refused(_) => {}
+            other => return Err(unexpected(other)),
+        },
+        Effect::Mouse { sandbox, mouse } => match server.ask(Ask::Mouse { sandbox, mouse })? {
             Reply::Done | Reply::Refused(_) => {}
             other => return Err(unexpected(other)),
         },

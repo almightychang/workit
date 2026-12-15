@@ -11,6 +11,7 @@ use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread;
 use std::time::Instant;
 
+use libghostty_vt::mouse::{self, EncoderSize, Position};
 use libghostty_vt::render::{CellIterator, RenderState, RowIterator};
 use libghostty_vt::screen::CellWide;
 use libghostty_vt::style::{RgbColor, Underline};
@@ -23,6 +24,8 @@ use crate::status::{Heard, Reader, Report};
 const COLS: u16 = 80;
 const ROWS: u16 = 24;
 const SCROLLBACK: usize = 10_000;
+/// The pixel size libghostty is told a cell has; workit draws no pixels.
+const CELL: (u32, u32) = (8, 16);
 
 pub struct Terminal {
     inbox: Sender<Message>,
@@ -33,10 +36,12 @@ pub struct Terminal {
 }
 
 pub use workit_protocol::{Cell, Frame};
+use workit_protocol::{Mouse, MouseAction, MouseButton};
 
 enum Message {
     Output(Vec<u8>),
     Input(Vec<u8>),
+    Mouse(Mouse),
     Resize { cols: u16, rows: u16 },
     Frame(Sender<Result<Frame, Error>>),
     Status(Sender<Option<Report>>),
@@ -76,6 +81,10 @@ impl Terminal {
 
     pub fn input(&self, bytes: Vec<u8>) {
         let _ = self.inbox.send(Message::Input(bytes));
+    }
+
+    pub fn mouse(&self, mouse: Mouse) {
+        let _ = self.inbox.send(Message::Mouse(mouse));
     }
 
     pub fn resize(&self, cols: u16, rows: u16) {
@@ -118,9 +127,9 @@ fn own(
             screen.on_pty_write(move |_, bytes| {
                 let _ = answers.borrow_mut().write_all(bytes);
             })?;
-            Ok((screen, Painter::new()?))
+            Ok((screen, Painter::new()?, Pointer::new()?))
         });
-    let (mut screen, mut painter) = match started {
+    let (mut screen, mut painter, mut pointer) = match started {
         Ok(parts) => {
             let _ = ready.send(Ok(()));
             parts
@@ -148,8 +157,13 @@ fn own(
             Message::Input(bytes) => {
                 let _ = writer.borrow_mut().write_all(&bytes);
             }
+            Message::Mouse(mouse) => {
+                if let Ok(bytes) = pointer.encode(&screen, current, mouse) {
+                    let _ = writer.borrow_mut().write_all(&bytes);
+                }
+            }
             Message::Resize { cols, rows } if (cols, rows) != current => {
-                if screen.resize(cols, rows, 8, 16).is_err() || master.resize(size(cols, rows)).is_err() {
+                if screen.resize(cols, rows, CELL.0, CELL.1).is_err() || master.resize(size(cols, rows)).is_err() {
                     return;
                 }
                 current = (cols, rows);
@@ -209,6 +223,51 @@ impl Painter {
             }
         }
         Ok(Frame { cols, rows, cells, cursor })
+    }
+}
+
+/// libghostty's mouse encoder: it writes a mouse event the way the program
+/// asked for the mouse, or nothing if it did not ask.
+struct Pointer {
+    encoder: mouse::Encoder<'static>,
+    event: mouse::Event<'static>,
+}
+
+impl Pointer {
+    fn new() -> Result<Pointer, Error> {
+        Ok(Pointer { encoder: mouse::Encoder::new()?, event: mouse::Event::new()? })
+    }
+
+    fn encode(&mut self, screen: &Screen<'static, 'static>, (cols, rows): (u16, u16), mouse: Mouse) -> Result<Vec<u8>, Error> {
+        let size = EncoderSize {
+            screen_width: u32::from(cols) * CELL.0,
+            screen_height: u32::from(rows) * CELL.1,
+            cell_width: CELL.0,
+            cell_height: CELL.1,
+            padding_top: 0,
+            padding_bottom: 0,
+            padding_right: 0,
+            padding_left: 0,
+        };
+        let held = mouse.button.is_some() && mouse.action != MouseAction::Release;
+        self.encoder.set_options_from_terminal(screen).set_size(size).set_any_button_pressed(held);
+        let action = match mouse.action {
+            MouseAction::Press => mouse::Action::Press,
+            MouseAction::Release => mouse::Action::Release,
+            MouseAction::Motion => mouse::Action::Motion,
+        };
+        let button = mouse.button.map(|button| match button {
+            MouseButton::Left => mouse::Button::Left,
+            MouseButton::Middle => mouse::Button::Middle,
+            MouseButton::Right => mouse::Button::Right,
+            MouseButton::WheelUp => mouse::Button::Four,
+            MouseButton::WheelDown => mouse::Button::Five,
+        });
+        let centre = |cell: u16, size: u32| (u32::from(cell) * size + size / 2) as f32;
+        self.event.set_action(action).set_button(button).set_position(Position { x: centre(mouse.col, CELL.0), y: centre(mouse.row, CELL.1) });
+        let mut bytes = Vec::new();
+        self.encoder.encode_to_vec(&self.event, &mut bytes)?;
+        Ok(bytes)
     }
 }
 

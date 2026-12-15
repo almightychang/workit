@@ -52,8 +52,7 @@ struct Fold<'a> {
 /// Draws the app; `tick` counts tenths of a second and moves the icons.
 pub fn draw(screen: &mut Screen, app: &App, tick: usize) {
     if app.attached.is_some() && !app.desk_focused() {
-        let [body, foot] = Split::vertical([Constraint::Fill(1), Constraint::Length(1)]).areas(screen.area());
-        draw_attached(screen, app, body, foot);
+        draw_attached(screen, app);
         return;
     }
     let [head, body, foot] = areas(screen.area());
@@ -86,7 +85,7 @@ fn draw_desk(screen: &mut Screen, app: &App) {
     let block = Block::bordered().border_type(BorderType::Rounded).border_style(Style::new().fg(Color::Cyan)).title(" Desk ").title_bottom(keys);
     screen.render_widget(Clear, area);
     if let Some(frame) = &app.screen {
-        paint(screen, frame, block.inner(area));
+        paint(screen, frame, sandbox_area(app, screen.area()));
     }
     screen.render_widget(block, area);
 }
@@ -170,14 +169,13 @@ fn areas(screen: Rect) -> [Rect; 3] {
     [head, body, foot]
 }
 
-/// The size of the attached sandbox's screen: inside the Desk's box, or all
-/// but the bottom line for a Work's agent.
-pub fn screen_size(app: &App, area: Rect) -> (u16, u16) {
+/// Where the attached sandbox's screen is drawn: inside the Desk's box, or
+/// all but the bottom line for a Work's agent.
+pub fn sandbox_area(app: &App, screen: Rect) -> Rect {
     if app.desk_focused() {
-        let inside = desk_area(area).inner(Margin { horizontal: 1, vertical: 1 });
-        return (inside.width, inside.height);
+        return desk_area(screen).inner(Margin { horizontal: 1, vertical: 1 });
     }
-    (area.width, area.height.saturating_sub(1))
+    Rect { height: screen.height.saturating_sub(1), ..screen }
 }
 
 fn layout<'a>(app: &'a App, body: Rect) -> Layout<'a> {
@@ -368,7 +366,9 @@ fn footer(app: &App) -> Text<'static> {
     Text::styled(format!("{keys}  [Tab] details  [q] quit"), DIM)
 }
 
-fn draw_attached(screen: &mut Screen, app: &App, body: Rect, foot: Rect) {
+fn draw_attached(screen: &mut Screen, app: &App) {
+    let body = sandbox_area(app, screen.area());
+    let foot = Rect { y: body.bottom(), height: 1, ..screen.area() };
     if let Some(frame) = &app.screen {
         paint(screen, frame, body);
     }
