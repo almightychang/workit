@@ -196,9 +196,6 @@ fn execute(
     run: &workit_protocol::Command,
     output: &mut Output,
 ) -> Result<(), Box<dyn Error>> {
-    for (folder, error) in workit.collect_garbage()? {
-        writeln!(output.stderr, "{BIN}: could not remove {folder}: {error}")?;
-    }
     let out = &mut output.stdout;
     match command {
         Command::Project(ProjectCommand::Add { name, url }) => {

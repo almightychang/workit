@@ -131,9 +131,9 @@ fn answer_ask(workit: &mut Workit, run: &mut impl Run, caller: Option<SandboxId>
     let replied = match ask {
         Ask::Run(command) => return Reply::Output(run(workit, caller, command)),
         Ask::Overview => workit.overview().map(Reply::Overview),
-        Ask::Launch { agent } => collect_garbage(workit).and_then(|()| workit.launch(agent.as_str().into())).map(opened),
+        Ask::Launch { agent } => workit.launch(agent.as_str().into()).map(opened),
         Ask::Stop { agent } => workit.stop(agent.as_str().into()).map(|()| Reply::Done),
-        Ask::OpenShell { work } => collect_garbage(workit).and_then(|()| workit.open_shell(work.as_str().into())).map(opened),
+        Ask::OpenShell { work } => workit.open_shell(work.as_str().into()).map(opened),
         Ask::Screen { sandbox, cols, rows } => workit.screen(&sandbox.as_str().into(), cols, rows).map(Reply::Screen),
         Ask::Input { sandbox, bytes } => workit.input(&sandbox.as_str().into(), bytes).map(|()| Reply::Done),
         Ask::Mouse { sandbox, mouse } => workit.mouse(&sandbox.as_str().into(), mouse).map(|()| Reply::Done),
@@ -143,15 +143,6 @@ fn answer_ask(workit: &mut Workit, run: &mut impl Run, caller: Option<SandboxId>
 
 fn opened(sandbox: SandboxId) -> Reply {
     Reply::Opened { sandbox: sandbox.to_string() }
-}
-
-/// Clears stale folders before a request may make a workspace, logging those
-/// it could not remove.
-fn collect_garbage(workit: &Workit) -> Result<(), Error> {
-    for (folder, error) in workit.collect_garbage()? {
-        eprintln!("workit server: could not remove {folder}: {error}");
-    }
-    Ok(())
 }
 
 /// Answers the connection's requests until the client closes it.

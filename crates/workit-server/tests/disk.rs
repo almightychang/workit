@@ -22,16 +22,14 @@ fn released_work_keeps_its_branch_and_resumes_from_it() {
     assert_eq!(git(&workspace, &["branch", "--show-current"]), format!("workit/{id}"));
 
     git(&workspace, &["commit", "--quiet", "--allow-empty", "-m", "work"]);
-    assert!(workit.collect_garbage().unwrap().is_empty());
-    assert!(workspace.exists());
+    std::fs::write(workspace.join("uncommitted"), "").unwrap();
     finish(&mut workit, &id, Status::Done);
     assert!(workit.load().unwrap().workspaces.is_empty());
-    assert!(workit.collect_garbage().unwrap().is_empty());
-    assert!(!workspace.exists());
 
     finish(&mut workit, &id, Status::InProgress);
     workit.request(|state| workspace::open(state, "x1".into(), id.clone())).unwrap();
     assert_eq!(git(&workspace, &["log", "-1", "--format=%s"]), "work");
+    assert!(!workspace.join("uncommitted").exists(), "the released folder was collected before it was made again");
 }
 
 #[test]
@@ -40,7 +38,10 @@ fn a_clone_the_database_never_recorded_is_collected() {
     let (workit, _) = active_work(&dir);
     let crashed = dir.path().join("home/projects").join(ProjectId::new().to_string());
     std::fs::create_dir_all(crashed.join(".git")).unwrap();
-    assert!(workit.collect_garbage().unwrap().is_empty());
+    drop(workit);
+
+    let workit = start(&dir);
+
     assert!(!crashed.exists(), "a clone made before a crash, never committed, is garbage");
     let known = workit.load().unwrap().projects.keys().map(|project| dir.path().join("home/projects").join(project.to_string())).collect::<Vec<_>>();
     assert!(known.iter().all(|clone| clone.exists()));

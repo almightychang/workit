@@ -124,8 +124,10 @@ the disk holds only the work that is active. The formal model is in `spec/work.q
   - Finishing is the consent. Changes made after it are dropped with the workspace.
   - The branch is kept, so reopening and launching resumes from it.
 - Deleting folders is not part of the domain. Release only removes the workspace from
-  the database. A folder the database does not name is garbage, collected before every
-  command:
+  the database. A folder the database does not name is garbage, collected when the
+  server starts and before a request makes a clone or a workspace, so a folder left
+  there never stands in the way of a new one. A released folder stays on disk until
+  then:
   - the workspace of a Work that is not active
   - the clone of a project whose request failed or crashed before it committed
 - Large data outside git will have its own lifecycle. It is not designed yet.

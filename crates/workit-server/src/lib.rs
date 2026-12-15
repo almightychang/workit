@@ -98,6 +98,7 @@ impl Workit {
         let disk = Disk::new(home)?;
         let store = Store::open(disk.database().as_ref())?;
         let mut workit = Workit { store, disk, sandboxes: Sandboxes::default(), programs, meter: Meter::default() };
+        collect_garbage(&workit.disk, &workit.load()?);
         workit.request(|state| workspace::restart(state, SandboxId::new))?;
         Ok(workit)
     }
@@ -125,12 +126,6 @@ impl Workit {
         self.disk.is_dirty(id)
     }
 
-    /// Removes what the disk holds for Works that are not Active, and
-    /// returns the folders it could not remove; run it before making new
-    /// folders, so stale ones do not pile up.
-    pub fn collect_garbage(&self) -> Result<Vec<(String, Error)>, Error> {
-        Ok(self.disk.collect_garbage(&self.load()?))
-    }
 
     /// Handles one request. The clones, worktrees and sandboxes it adds are
     /// made before it commits, so a failure leaves the database as it was
@@ -158,10 +153,17 @@ impl Workit {
     ) -> Result<(), Error> {
         let pending = self.store.request(text, action)?;
         let (before, after) = (&pending.before, &pending.after);
-        for (id, project) in after.projects.iter().filter(|(id, _)| !before.projects.contains_key(id)) {
+        let clones: Vec<_> = after.projects.iter().filter(|(id, _)| !before.projects.contains_key(id)).collect();
+        let worktrees: Vec<_> = after.workspaces.difference(&before.workspaces).collect();
+        if !clones.is_empty() || !worktrees.is_empty() {
+            // TODO: a released folder waits here for the next folder to be made;
+            // free it sooner without blocking the request.
+            collect_garbage(&self.disk, before);
+        }
+        for (id, project) in clones {
             self.disk.clone_project(id, &project.url)?;
         }
-        for work in after.workspaces.difference(&before.workspaces) {
+        for work in worktrees {
             self.disk.add_worktree(&after.project_of(work)?, work)?;
         }
         let (was_open, open) = (before.sandboxes(), after.sandboxes());
@@ -353,4 +355,12 @@ impl Workit {
 /// The Works the Work points to with this kind of relation.
 fn targets(work: &Work, kind: RelationKind) -> Vec<String> {
     work.relations.iter().filter(|relation| relation.kind() == kind).map(|relation| relation.target().to_string()).collect()
+}
+
+/// Removes the folders the state does not name, logging those it could not
+/// remove.
+fn collect_garbage(disk: &Disk, state: &State) {
+    for (folder, error) in disk.collect_garbage(state) {
+        eprintln!("workit server: could not remove {folder}: {error}");
+    }
 }
