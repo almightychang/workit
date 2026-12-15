@@ -76,7 +76,7 @@ the disk holds only the work that is active. The formal model is in `spec/work.q
     has not seen stays unseen.
   - `workit poke <agent> <message>` sends it a message, pasted whole and sent with Enter.
     Its first line, `# workit poke from <sender>`, names the sender as the server tells
-    it: a Work's id, `desk`, or `person`.
+    it: a Work's id, `desk`, or `outside` for any process in no sandbox.
 - A poke goes only to a program that turned on bracketed paste, as Claude Code does,
   since a shell would run each line by itself. libghostty encodes the paste and blanks
   its control bytes, so a message cannot end the paste early and type past its sender.

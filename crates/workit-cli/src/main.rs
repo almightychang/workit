@@ -100,7 +100,8 @@ enum Command {
     /// Print what an agent's screen shows: a Work's agent by the Work's id, or `desk`
     Peek { agent: String },
     /// Send an agent a message, pasted as one piece and sent with Enter. Its first line,
-    /// `# workit poke from <sender>`, names who sends it: a Work's id, `desk` or `person`.
+    /// `# workit poke from <sender>`, names who sends it: a Work's id, `desk`, or `outside`
+    /// for any process in no sandbox.
     /// - reads the message from stdin
     Poke { agent: String, message: String },
     /// Print the full guide for humans and agents
@@ -345,10 +346,10 @@ fn agent_sandbox(state: &State, agent: &str) -> Result<SandboxId, Box<dyn Error>
 }
 
 /// Who a command comes from, as a poke names it: the Work whose sandbox it
-/// runs in, the Desk, or a person outside every sandbox.
+/// runs in, the Desk, or any process outside every sandbox.
 fn sender(state: &State, caller: Option<&SandboxId>) -> String {
     match caller {
-        None => "person".into(),
+        None => "outside".into(),
         Some(sandbox) if state.desk.sandbox.as_ref() == Some(sandbox) => "desk".into(),
         Some(sandbox) => state.sandboxes.get(sandbox).map_or(sandbox.to_string(), ToString::to_string),
     }
