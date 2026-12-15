@@ -9,6 +9,7 @@ edition = "2024"
 [workspace.dependencies]
 anyhow = "1.0.100"
 workit-core = { path = "crates/workit-core" }
+workit-forge = { path = "crates/workit-forge" }
 workit-server = { path = "crates/workit-server" }
 workit-protocol = { path = "crates/workit-protocol" }
 workit-tui = { path = "crates/workit-tui" }

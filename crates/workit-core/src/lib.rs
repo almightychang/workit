@@ -5,6 +5,7 @@
 mod agent;
 mod id;
 pub mod project;
+pub mod watch;
 pub mod work;
 pub mod workspace;
 

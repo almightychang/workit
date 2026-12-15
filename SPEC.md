@@ -337,6 +337,36 @@ the disk holds only the work that is active. The formal model is in `spec/work.q
 
   herdr's terminal approach is absorbed, not its workspace model.
 
+## Forges
+
+- Goal: notice what changes on a Work's issues and pull requests on GitHub and GitLab,
+  without a person or an agent polling for it. A GitLab merge request is a pull
+  request here.
+- Only the forge is built so far. Watching, linking threads to Works and acting on what
+  changed come next.
+- workit polls; it takes no webhooks. Both forges ask for webhooks first, but a server on
+  a person's machine has no address the forge can reach.
+- An issue or a pull request is read from its own REST resource, with the ETag of the
+  last answer:
+  - GitHub answers 304 while it is unchanged, and a 304 does not count against its
+    rate limit when the request carries a token.
+  - GitLab answers 304 too, though its documentation does not say so, and counts it
+    (seen on gitlab.com, 2026-12).
+  - A snapshot of it holds its title, state (open, closed or merged), when it last
+    changed and how many comments it has. Whether it changed is the core's to decide.
+- A repository is asked for its pull requests by branch, which finds a Work's own from
+  `workit/<id>`, and for the threads changed since a time, which GitLab needs to poll a
+  project in one request rather than one per thread.
+- Neither forge publishes a Rust client; their documentation lists only third-party
+  ones. The forge calls the REST APIs with ureq, through the system's OpenSSL, so no
+  TLS crate needs a licence beyond the allowed ones.
+- Tokens are borrowed, never stored:
+  - GitHub: `GH_TOKEN` or `GITHUB_TOKEN` for github.com, the enterprise variables
+    elsewhere, then `gh auth token --hostname <host>`.
+  - GitLab: `GITLAB_TOKEN`, sent only to the host `GITLAB_HOST` names, gitlab.com by
+    default, as glab does. Without it, public projects are read anonymously. Reading
+    glab's stored token is not built.
+
 ## Crates
 
 - `workit-core` is the functional core: the state and the rules for changing it.
@@ -351,6 +381,8 @@ the disk holds only the work that is active. The formal model is in `spec/work.q
     or `workspace`, which also holds the agents and the shells. It changes a
     `&mut State` or refuses with a message for a person. A refused state is thrown
     away.
+  - `watch` holds what a forge said of an issue or a pull request. No rule reads it
+    yet.
 - `workit-server` is the shell around the core.
   - A request reads the state in an immediate transaction, runs the action on a copy,
     and writes only the rows that differ. The Desk's conversation and sandbox are a row
@@ -371,6 +403,14 @@ the disk holds only the work that is active. The formal model is in `spec/work.q
     with ratatui's widgets; a terminal event becomes an `Input` with the time given.
   - It reads no terminal and talks to no server. ast-grep keeps it off `std`'s IO, and
     cargo-deny keeps it from depending on `workit-server`.
+- `workit-forge` talks to GitHub and GitLab over the web, and to nothing else.
+  - It asks and turns the answers into the core's values, such as a snapshot; it
+    decides nothing.
+  - `lib.rs` is the one interface, sending each call to `github` or `gitlab` by the
+    thread's or repository's site. A thread's page tells the site by its shape; a
+    repository's clone address only by its host's name.
+  - cargo-deny keeps ureq to it, and it only to the server.
+  - Its tests against the real forges are ignored unless asked for.
 - `workit-cli` is the `workit` binary.
   - As a client, it sends the command line over the socket.
   - Its TUI module is the shell around `workit-tui`: it reads the terminal's events,

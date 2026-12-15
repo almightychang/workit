@@ -15,6 +15,8 @@ multiple-versions = "warn"
 wildcards = "deny"
 allow-wildcard-paths = true
 deny = [
+    { crate = "ureq", wrappers = ["workit-forge"], reason = "only the forge talks to the web" },
+    { crate = "workit-forge", wrappers = ["workit-server"], reason = "the server polls the forges; the core decides on what they said" },
     { crate = "rusqlite", wrappers = ["workit-server"], reason = "SQL lives in the server's store" },
     { crate = "serde-saphyr", wrappers = ["workit-cli"], reason = "the ticket text format belongs to the CLI" },
     { crate = "workit-server", wrappers = ["workit-cli"], reason = "only the CLI's shell reaches the server; the TUI's core returns effects" },
