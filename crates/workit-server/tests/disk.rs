@@ -4,11 +4,11 @@
 
 mod fixture;
 
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
-use fixture::{active_work, git, start};
+use fixture::{active_work, git, start, until_ended};
 use workit_core::{Actor, Project, ProjectId, Status, WorkId};
-use workit_server::{Action, Error, Workit};
+use workit_server::{Action, Ended, Error, Workit};
 
 fn finish(workit: &mut Workit, id: &WorkId, status: Status) {
     let mut work = workit.load().unwrap().works[id].clone();
@@ -46,11 +46,9 @@ fn a_workspace_left_from_before_a_restart_is_made_anew() {
     drop(workit);
 
     let mut workit = start(&dir);
-    let deadline = Instant::now() + Duration::from_secs(10);
-    while workspace.exists() {
-        assert!(Instant::now() < deadline, "a folder left from before is deleted");
-        std::thread::sleep(Duration::from_millis(10));
-    }
+    let deleted = until_ended(&mut workit, Duration::from_secs(10), |ended| matches!(ended, Ended::Deleted(work) if *work == id).then_some(()));
+    assert!(deleted.is_some(), "a folder left from before is deleted");
+    assert!(!workspace.exists());
     finish(&mut workit, &id, Status::InProgress);
     workit.request(Action::OpenShell { sandbox: "x1".into(), work: id.clone() }).unwrap();
     assert_eq!(git(&workspace, &["log", "-1", "--format=%s"]), "work");

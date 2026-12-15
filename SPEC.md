@@ -129,12 +129,12 @@ the disk holds only the work that is active. The formal model is in `spec/work.q
   - The branch is kept, so reopening and launching resumes from it.
 - Deleting folders is not part of the domain. Release only removes the workspace from
   the database, and the server's `workspace` module makes the folders follow:
-  - A released folder waits 10 minutes, then a worker thread deletes it, so no request
-    waits on deleting a large folder.
+  - A released folder waits 10 minutes. Then it is deleted on a thread of its own, one
+    folder at a time, so the event loop thread never waits on a large folder.
   - A Work opened again while its folder waits takes it back as it was, uncommitted
     changes and build caches included. Reopening a finished Work is mostly that.
-  - While the worker deletes a Work's folder, opening the Work is refused, for the
-    moment it takes.
+  - While a Work's folder is being deleted, opening the Work is refused, for the moment
+    it takes.
   - When the server starts, every workspace folder the database does not name is left
     from before, perhaps half deleted. It is deleted at once and never taken back; a
     Work opened before then gets a new worktree from its branch.

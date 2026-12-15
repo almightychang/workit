@@ -5,6 +5,8 @@
 use tokio::sync::oneshot;
 use workit_protocol::{Ask, Reply};
 
+use workit_core::WorkId;
+
 use crate::sandbox::Exit;
 
 pub enum Event {
@@ -18,4 +20,6 @@ pub enum Event {
 pub enum Ended {
     /// A sandbox's program.
     Program(Exit),
+    /// Deleting the folder of a Work's old workspace.
+    Deleted(WorkId),
 }

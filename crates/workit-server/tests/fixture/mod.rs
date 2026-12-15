@@ -4,7 +4,7 @@
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use tempfile::TempDir;
 use jiff::civil::date;
@@ -78,15 +78,27 @@ pub fn active_work_with(dir: &TempDir, claude: Option<Claude>) -> (Workit, WorkI
     (workit, id)
 }
 
-/// Waits up to `patience` for a sandbox's program to end, closes it as the
-/// event loop thread would, and names it. No client asks in a test.
+/// Runs the event loop for up to `patience` until a sandbox's program ends,
+/// closes it, and names it. No client asks in a test.
 pub fn close_exited(workit: &mut Workit, patience: Duration) -> Option<SandboxId> {
-    match workit.next(Some(patience))? {
-        Event::Ended(Ended::Program(exit)) => {
-            let sandbox = exit.sandbox.clone();
-            workit.handle(Ended::Program(exit)).unwrap();
-            Some(sandbox)
+    until_ended(workit, patience, |ended| match ended {
+        Ended::Program(exit) => Some(exit.sandbox.clone()),
+        _ => None,
+    })
+}
+
+/// Handles events as the event loop thread would, until `wanted` picks one
+/// out, or `patience` runs out.
+pub fn until_ended<T>(workit: &mut Workit, patience: Duration, wanted: impl Fn(&Ended) -> Option<T>) -> Option<T> {
+    let deadline = Instant::now() + patience;
+    loop {
+        let Event::Ended(ended) = workit.next(Some(deadline.saturating_duration_since(Instant::now())))? else {
+            unreachable!("no client asks in a test")
+        };
+        let found = wanted(&ended);
+        workit.handle(ended).unwrap();
+        if found.is_some() {
+            return found;
         }
-        Event::Asked { .. } => unreachable!("no client asks in a test"),
     }
 }

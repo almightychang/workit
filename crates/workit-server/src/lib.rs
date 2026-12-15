@@ -16,8 +16,8 @@ mod workspace;
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
-use std::sync::mpsc::{self, Receiver, Sender};
-use std::time::Duration;
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
+use std::time::{Duration, Instant};
 
 use disk::Disk;
 use workit_core::{Agent, Refused, SandboxId, SessionId, State, WorkId, refused};
@@ -111,8 +111,8 @@ impl Workit {
         for (folder, error) in disk.collect_clones(&state) {
             eprintln!("workit server: could not remove {folder}: {error}");
         }
-        let workspaces = Workspaces::new(disk.workspaces(), &state.workspaces)?;
         let (inbox, events) = mpsc::channel();
+        let workspaces = Workspaces::new(disk.workspaces(), &state.workspaces, inbox.clone())?;
         let sandboxes = Sandboxes::new(inbox.clone());
         let mut workit = Workit { store, disk, workspaces, sandboxes, programs, meter: Meter::default(), inbox, events };
         let sandboxes = state.running.into_keys().map(|agent| (agent, SandboxId::new())).collect();
@@ -351,11 +351,21 @@ impl Workit {
         self.inbox.clone()
     }
 
-    /// The next event, waiting for it at most `timeout`, or for ever.
-    pub fn next(&self, timeout: Option<Duration>) -> Option<Event> {
-        match timeout {
-            Some(timeout) => self.events.recv_timeout(timeout).ok(),
-            None => Some(self.events.recv().expect("the server holds its own inbox")),
+    /// The next event, waiting for it at most `patience`, or for ever.
+    /// While it waits, the server starts the work that falls due.
+    pub fn next(&mut self, patience: Option<Duration>) -> Option<Event> {
+        let deadline = patience.map(|patience| Instant::now() + patience);
+        loop {
+            let now = Instant::now();
+            let due = self.workspaces.collect(now);
+            let wait = [due, deadline.map(|deadline| deadline.saturating_duration_since(now))].into_iter().flatten().min();
+            let Some(wait) = wait else { return Some(self.events.recv().expect("the server holds its own inbox")) };
+            match self.events.recv_timeout(wait) {
+                Ok(event) => return Some(event),
+                Err(RecvTimeoutError::Timeout) if deadline.is_some_and(|deadline| Instant::now() >= deadline) => return None,
+                Err(RecvTimeoutError::Timeout) => {}
+                Err(RecvTimeoutError::Disconnected) => unreachable!("the server holds its own inbox"),
+            }
         }
     }
 
@@ -365,6 +375,10 @@ impl Workit {
         match ended {
             Ended::Program(exit) if self.sandboxes.is_current(&exit) => self.request(Action::Close(exit.sandbox)),
             Ended::Program(_) => Ok(()),
+            Ended::Deleted(work) => {
+                self.workspaces.deleted(&work);
+                Ok(())
+            }
         }
     }
 }

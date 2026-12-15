@@ -1,12 +1,12 @@
 //! The folders of Works' workspaces under the home's `workspaces/`: each a
 //! worktree of its project's clone, on the Work's branch. A folder the state
-//! stops naming waits a while before a worker thread deletes it, so a Work
-//! opened again soon takes it back as it was, and no request waits on
-//! deleting a large folder.
+//! stops naming waits a while to be deleted, so a Work opened again soon
+//! takes it back as it was. It is deleted on a thread of its own, one folder
+//! at a time, so the event loop thread never waits on a large folder.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
-use std::sync::{Arc, Condvar, Mutex, MutexGuard};
+use std::sync::mpsc::Sender;
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -14,6 +14,7 @@ use workit_core::{WorkId, refused};
 
 use crate::Error;
 use crate::disk::git;
+use crate::event::{Ended, Event};
 
 /// How long a dropped folder waits before it is deleted.
 const KEPT: Duration = Duration::from_secs(10 * 60);
@@ -21,12 +22,8 @@ const KEPT: Duration = Duration::from_secs(10 * 60);
 pub struct Workspaces {
     root: String,
     kept: Duration,
-    shared: Arc<Shared>,
-}
-
-struct Shared {
-    queue: Mutex<Queue>,
-    changed: Condvar,
+    queue: Queue,
+    inbox: Sender<Event>,
 }
 
 /// The folders waiting to be deleted, and the one being deleted.
@@ -34,7 +31,6 @@ struct Shared {
 struct Queue {
     waiting: BTreeMap<WorkId, Waiting>,
     deleting: Option<WorkId>,
-    stopped: bool,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -52,8 +48,11 @@ enum Claim {
     Make,
 }
 
+#[derive(Debug, PartialEq)]
 enum Next {
     Delete(WorkId),
+    /// Nothing to start until then; none while a folder is being deleted or
+    /// none waits, since its end or a new one comes through the inbox.
     Wait(Option<Duration>),
 }
 
@@ -70,9 +69,12 @@ impl Queue {
         }
     }
 
-    /// Takes the folder due first by `now` to delete, or says how long until
-    /// one is due.
+    /// Takes the folder due first by `now` to delete, unless one is being
+    /// deleted, or says how long until one is due.
     fn next(&mut self, now: Instant) -> Next {
+        if self.deleting.is_some() {
+            return Next::Wait(None);
+        }
         let Some((id, waiting)) = self.waiting.iter().min_by_key(|(_, waiting)| waiting.due) else { return Next::Wait(None) };
         if waiting.due > now {
             return Next::Wait(Some(waiting.due - now));
@@ -85,22 +87,20 @@ impl Queue {
 }
 
 impl Workspaces {
-    /// Starts the worker. The folders of Works that are not `active` are left
-    /// from before, and are deleted first.
-    pub fn new(root: String, active: &BTreeSet<WorkId>) -> Result<Workspaces, Error> {
-        Workspaces::keeping(root, active, KEPT)
+    /// The folders of Works that are not `active` are left from before, and
+    /// are due to be deleted at once. Each deletion says in the inbox when it
+    /// ends.
+    pub fn new(root: String, active: &BTreeSet<WorkId>, inbox: Sender<Event>) -> Result<Workspaces, Error> {
+        Workspaces::keeping(root, active, inbox, KEPT)
     }
 
-    fn keeping(root: String, active: &BTreeSet<WorkId>, kept: Duration) -> Result<Workspaces, Error> {
+    fn keeping(root: String, active: &BTreeSet<WorkId>, inbox: Sender<Event>, kept: Duration) -> Result<Workspaces, Error> {
         std::fs::create_dir_all(&root)?;
         let now = Instant::now();
         let names = std::fs::read_dir(&root)?.flatten().map(|entry| entry.file_name().to_string_lossy().into_owned());
         let left = names.map(|name| WorkId::from(name.as_str())).filter(|id| !active.contains(id));
         let waiting = left.map(|id| (id, Waiting { due: now, whole: false })).collect();
-        let shared = Arc::new(Shared { queue: Mutex::new(Queue { waiting, ..Queue::default() }), changed: Condvar::new() });
-        let worker = (root.clone(), Arc::clone(&shared));
-        thread::spawn(move || collect(&worker.0, &worker.1));
-        Ok(Workspaces { root, kept, shared })
+        Ok(Workspaces { root, kept, queue: Queue { waiting, deleting: None }, inbox })
     }
 
     pub fn folder(&self, id: &WorkId) -> String {
@@ -115,9 +115,8 @@ impl Workspaces {
     /// Gives the Work its folder: the one it dropped, if that still waits,
     /// as it was; otherwise a worktree of `clone`, from where its branch
     /// left off, or from the remote's default branch for a new Work.
-    pub fn make(&self, clone: &str, id: &WorkId) -> Result<(), Error> {
-        let claim = self.queue().claim(id);
-        match claim {
+    pub fn make(&mut self, clone: &str, id: &WorkId) -> Result<(), Error> {
+        match self.queue.claim(id) {
             Claim::TakeBack => Ok(()),
             Claim::Busy => Err(refused!("{id}'s old workspace is being deleted; try again in a moment").into()),
             Claim::Make => self.add_worktree(clone, id),
@@ -125,9 +124,33 @@ impl Workspaces {
     }
 
     /// The state no longer names the Work's folder: it waits to be deleted.
-    pub fn discard(&self, id: WorkId) {
-        self.queue().waiting.insert(id, Waiting { due: Instant::now() + self.kept, whole: true });
-        self.shared.changed.notify_all();
+    pub fn discard(&mut self, id: WorkId) {
+        self.queue.waiting.insert(id, Waiting { due: Instant::now() + self.kept, whole: true });
+    }
+
+    /// Starts deleting the folder due first, if one is, and says how long
+    /// until another may start.
+    pub fn collect(&mut self, now: Instant) -> Option<Duration> {
+        match self.queue.next(now) {
+            Next::Delete(id) => {
+                let (folder, inbox) = (self.folder(&id), self.inbox.clone());
+                thread::spawn(move || {
+                    if let Err(error) = std::fs::remove_dir_all(&folder) {
+                        eprintln!("workit server: could not remove {folder}: {error}");
+                    }
+                    let _ = inbox.send(Event::Ended(Ended::Deleted(id)));
+                });
+                None
+            }
+            Next::Wait(wait) => wait,
+        }
+    }
+
+    /// The folder being deleted is gone, or could not be removed.
+    pub fn deleted(&mut self, id: &WorkId) {
+        if self.queue.deleting.as_ref() == Some(id) {
+            self.queue.deleting = None;
+        }
     }
 
     fn add_worktree(&self, clone: &str, id: &WorkId) -> Result<(), Error> {
@@ -144,47 +167,12 @@ impl Workspaces {
         }
         Ok(())
     }
-
-    fn queue(&self) -> MutexGuard<'_, Queue> {
-        lock(&self.shared)
-    }
-}
-
-impl Drop for Workspaces {
-    fn drop(&mut self) {
-        self.queue().stopped = true;
-        self.shared.changed.notify_all();
-    }
-}
-
-/// The worker: deletes each folder once it is due, until the workspaces
-/// are dropped.
-fn collect(root: &str, shared: &Shared) {
-    let mut queue = lock(shared);
-    while !queue.stopped {
-        queue = match queue.next(Instant::now()) {
-            Next::Delete(id) => {
-                drop(queue);
-                let folder = format!("{root}/{id}");
-                if let Err(error) = std::fs::remove_dir_all(&folder) {
-                    eprintln!("workit server: could not remove {folder}: {error}");
-                }
-                let mut queue = lock(shared);
-                queue.deleting = None;
-                queue
-            }
-            Next::Wait(None) => shared.changed.wait(queue).expect("no one panics holding the queue"),
-            Next::Wait(Some(wait)) => shared.changed.wait_timeout(queue, wait).expect("no one panics holding the queue").0,
-        };
-    }
-}
-
-fn lock(shared: &Shared) -> MutexGuard<'_, Queue> {
-    shared.queue.lock().expect("no one panics holding the queue")
 }
 
 #[cfg(test)]
 mod tests {
+    use std::sync::mpsc;
+
     use super::*;
 
     fn id(name: &str) -> WorkId {
@@ -207,23 +195,32 @@ mod tests {
     }
 
     #[test]
-    fn the_folder_due_first_is_deleted_first() {
+    fn folders_are_deleted_one_at_a_time_the_first_due_first() {
         let now = Instant::now();
         let mut queue = Queue::default();
         queue.waiting.insert(id("later"), Waiting { due: now + Duration::from_secs(60), whole: true });
         queue.waiting.insert(id("due"), Waiting { due: now, whole: true });
 
-        assert!(matches!(queue.next(now), Next::Delete(deleted) if deleted == id("due")));
-        assert_eq!(queue.deleting, Some(id("due")));
-        assert!(matches!(queue.next(now), Next::Wait(Some(wait)) if wait == Duration::from_secs(60)));
+        assert_eq!(queue.next(now), Next::Delete(id("due")));
+        assert_eq!(queue.next(now), Next::Wait(None), "one folder at a time");
+        queue.deleting = None;
+        assert_eq!(queue.next(now), Next::Wait(Some(Duration::from_secs(60))));
     }
 
-    fn eventually(what: &str, done: impl Fn() -> bool) {
-        let deadline = Instant::now() + Duration::from_secs(10);
-        while !done() {
-            assert!(Instant::now() < deadline, "{what}");
-            thread::sleep(Duration::from_millis(10));
-        }
+    /// Workspaces in `root`, and the inbox their deletions report to.
+    fn workspaces(root: &Path, active: &[&str], kept: Duration) -> (Workspaces, mpsc::Receiver<Event>) {
+        let (inbox, events) = mpsc::channel();
+        let active = active.iter().map(|name| id(name)).collect();
+        (Workspaces::keeping(root.to_str().unwrap().into(), &active, inbox, kept).unwrap(), events)
+    }
+
+    /// Starts the next deletion and waits for it to end, as the event loop
+    /// thread would.
+    fn delete_next(workspaces: &mut Workspaces, events: &mpsc::Receiver<Event>) -> WorkId {
+        assert_eq!(workspaces.collect(Instant::now()), None, "a deletion starts");
+        let Ok(Event::Ended(Ended::Deleted(deleted))) = events.recv_timeout(Duration::from_secs(10)) else { panic!("the deletion ends") };
+        workspaces.deleted(&deleted);
+        deleted
     }
 
     #[test]
@@ -233,11 +230,12 @@ mod tests {
         for name in ["left", "active"] {
             std::fs::create_dir_all(root.join(name).join("deep")).unwrap();
         }
-        let active = BTreeSet::from([id("active")]);
-        let _workspaces = Workspaces::keeping(root.to_str().unwrap().into(), &active, KEPT).unwrap();
+        let (mut workspaces, events) = workspaces(&root, &["active"], KEPT);
 
-        eventually("the left folder is deleted", || !root.join("left").exists());
+        assert_eq!(delete_next(&mut workspaces, &events), id("left"));
+        assert!(!root.join("left").exists());
         assert!(root.join("active").exists());
+        assert_eq!(workspaces.collect(Instant::now()), None, "nothing else waits");
     }
 
     #[test]
@@ -246,9 +244,10 @@ mod tests {
         let root = dir.path().join("workspaces");
         std::fs::create_dir_all(root.join("a")).unwrap();
         std::fs::write(root.join("a/notes"), "draft").unwrap();
-        let workspaces = Workspaces::keeping(root.to_str().unwrap().into(), &BTreeSet::from([id("a")]), KEPT).unwrap();
+        let (mut workspaces, _events) = workspaces(&root, &["a"], KEPT);
 
         workspaces.discard(id("a"));
+        assert!(workspaces.collect(Instant::now()).is_some_and(|wait| wait > Duration::ZERO), "it waits");
         workspaces.make("no clone is needed to take it back", &id("a")).unwrap();
         assert_eq!(std::fs::read_to_string(root.join("a/notes")).unwrap(), "draft");
     }
@@ -258,9 +257,10 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().join("workspaces");
         std::fs::create_dir_all(root.join("a")).unwrap();
-        let workspaces = Workspaces::keeping(root.to_str().unwrap().into(), &BTreeSet::from([id("a")]), Duration::ZERO).unwrap();
+        let (mut workspaces, events) = workspaces(&root, &["a"], Duration::ZERO);
 
         workspaces.discard(id("a"));
-        eventually("the dropped folder is deleted", || !root.join("a").exists());
+        assert_eq!(delete_next(&mut workspaces, &events), id("a"));
+        assert!(!root.join("a").exists());
     }
 }
