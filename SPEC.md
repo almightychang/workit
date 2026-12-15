@@ -214,8 +214,8 @@ the disk holds only the work that is active. The formal model is in `spec/work.q
 
 ## TUI
 
-- The TUI has three views, switched with 1, 2 or 3. Each is one list, driven by keys
-  or the mouse.
+- The TUI has three views, switched with 1, 2 or 3. Each is one list, driven by the
+  arrow keys or the mouse.
   - **Inbox** lists the Works whose agent waits for a person: any reported status but
     working. Works no one has looked at come first, then the longest waiting.
   - **Works** shows backlog, to-do, in-progress, in-review and done, one box each, one
@@ -246,9 +246,9 @@ the disk holds only the work that is active. The formal model is in `spec/work.q
   from grey to green: ◌ backlog, ○ to-do, ◔ in-progress, ◕ in-review, ● done, ⊘ closed.
 - Enter or a double-click attaches to the Work's agent. If no agent runs, it delegates
   the Work. Attached, the sandbox's screen fills the TUI and every key goes to it except
-  Ctrl-], which detaches.
-- Space brings up the Desk from any view, filling the TUI like an attached agent, and
-  Ctrl-] puts it away.
+  Ctrl-Space, which leaves it.
+- Ctrl-Space brings up the Desk from any view, filling the TUI like an attached agent,
+  and puts it away again. It is also the only way out of an attached screen.
   - The TUI starts the Desk whenever it finds it stopped.
   - The top line shows what the Desk asks, the same way a row does.
 - d pauses the selected Work's agent, asking first if it is working. The agent stops

@@ -134,11 +134,11 @@ fn overview(server: &mut Server) -> io::Result<workit_protocol::Overview> {
 }
 
 /// What a terminal event asks of the app: while attached, everything but
-/// Ctrl-] goes to the sandbox.
+/// Ctrl-Space goes to the sandbox.
 fn input(app: &App, event: Event, area: ratatui::layout::Rect) -> Option<Input> {
     if app.attached.is_some() {
         return match event {
-            Event::Key(key) if is_detach(key) => Some(Input::Detach),
+            Event::Key(key) if is_toggle(key) => Some(Input::Detach),
             Event::Key(key) if key.kind == KeyEventKind::Release => None,
             Event::Paste(text) => Some(Input::Type(text.into_bytes())),
             Event::Key(_) => encode(event).map(Input::Type),
@@ -149,8 +149,8 @@ fn input(app: &App, event: Event, area: ratatui::layout::Rect) -> Option<Input> 
         return match event {
             Event::Key(key) if key.kind == KeyEventKind::Release => None,
             Event::Key(key) => match key.code {
-                KeyCode::Up | KeyCode::Char('k') => Some(Input::Scroll(-1)),
-                KeyCode::Down | KeyCode::Char('j') => Some(Input::Scroll(1)),
+                KeyCode::Up => Some(Input::Scroll(-1)),
+                KeyCode::Down => Some(Input::Scroll(1)),
                 KeyCode::PageUp => Some(Input::Scroll(-10)),
                 KeyCode::PageDown | KeyCode::Char(' ') => Some(Input::Scroll(10)),
                 KeyCode::Tab | KeyCode::Esc | KeyCode::Char('q') => Some(Input::Close),
@@ -172,6 +172,7 @@ fn input(app: &App, event: Event, area: ratatui::layout::Rect) -> Option<Input> 
         };
     }
     match event {
+        Event::Key(key) if is_toggle(key) => Some(Input::Desk),
         Event::Key(key) if key.kind != KeyEventKind::Release => match key.code {
             KeyCode::Char('q') => Some(Input::Quit),
             KeyCode::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => Some(Input::Quit),
@@ -179,14 +180,13 @@ fn input(app: &App, event: Event, area: ratatui::layout::Rect) -> Option<Input> 
             KeyCode::Char('2') => Some(Input::Tab(Tab::Works)),
             KeyCode::Char('3') => Some(Input::Tab(Tab::Agents)),
             KeyCode::Tab => Some(Input::Details),
-            KeyCode::Up | KeyCode::Char('k') => Some(Input::Up),
-            KeyCode::Down | KeyCode::Char('j') => Some(Input::Down),
-            KeyCode::Left | KeyCode::Char('h') => Some(Input::Left),
-            KeyCode::Right | KeyCode::Char('l') => Some(Input::Right),
+            KeyCode::Up => Some(Input::Up),
+            KeyCode::Down => Some(Input::Down),
+            KeyCode::Left => Some(Input::Left),
+            KeyCode::Right => Some(Input::Right),
             KeyCode::Enter => Some(Input::Open),
             KeyCode::Char('d') => Some(Input::Pause),
             KeyCode::Char('x') => Some(Input::Release),
-            KeyCode::Char(' ') => Some(Input::Desk),
             _ => None,
         },
         Event::Mouse(mouse) if mouse.kind == MouseEventKind::Down(MouseButton::Left) => {
@@ -196,9 +196,9 @@ fn input(app: &App, event: Event, area: ratatui::layout::Rect) -> Option<Input> 
     }
 }
 
-/// Ctrl-] arrives as Ctrl-5 from terminals that send it as the 0x1d byte.
-fn is_detach(key: KeyEvent) -> bool {
-    key.modifiers.contains(KeyModifiers::CONTROL) && matches!(key.code, KeyCode::Char(']' | '5'))
+/// Ctrl-Space, which brings up the Desk and leaves any attached screen.
+fn is_toggle(key: KeyEvent) -> bool {
+    key.kind == KeyEventKind::Press && key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char(' ')
 }
 
 /// The bytes a terminal sends for the key.

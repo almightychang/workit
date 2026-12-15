@@ -331,7 +331,7 @@ fn footer(app: &App) -> Text<'static> {
         Some(line) if line.workspace.is_some() => "[Enter] delegate  [x] release",
         _ => "[Enter] delegate",
     };
-    Text::from(vec![Span::raw(selected), Span::styled(format!("{keys}  [Tab] details  [Space] Desk  [q] quit"), DIM)])
+    Text::from(vec![Span::raw(selected), Span::styled(format!("{keys}  [Tab] details  [^Space] Desk  [q] quit"), DIM)])
 }
 
 fn draw_attached(screen: &mut Screen, app: &App, body: Rect, foot: Rect) {
@@ -344,7 +344,7 @@ fn draw_attached(screen: &mut Screen, app: &App, body: Rect, foot: Rect) {
         None if app.desk_focused() => "Desk".into(),
         None => app.attached.clone().unwrap_or_default(),
     };
-    let bar = Text::from(vec![Span::raw(format!("{title}   ")), Span::styled("[Ctrl-]] detach", DIM)]);
+    let bar = Text::from(vec![Span::raw(format!("{title}   ")), Span::styled("[^Space] back", DIM)]);
     screen.render_widget(bar.style(Style::new().bg(Color::Rgb(22, 27, 34))), foot);
 }
 
