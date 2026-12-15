@@ -1,8 +1,10 @@
 //! A Work's workspace is a worktree of its project's clone: it starts from
-//! the remote, its folder is collected once it is released, its branch
-//! outlives it, and launching again resumes from that branch.
+//! the remote, its branch outlives it, and a Work opened again soon after
+//! it was released takes back its folder as it was.
 
 mod fixture;
+
+use std::time::{Duration, Instant};
 
 use fixture::{active_work, git, start};
 use workit_core::{Actor, Project, ProjectId, Status, WorkId};
@@ -16,7 +18,7 @@ fn finish(workit: &mut Workit, id: &WorkId, status: Status) {
 }
 
 #[test]
-fn released_work_keeps_its_branch_and_resumes_from_it() {
+fn a_work_opened_again_soon_takes_back_its_folder() {
     let dir = tempfile::tempdir().unwrap();
     let (mut workit, id) = active_work(&dir);
     let workspace = dir.path().join("home/workspaces").join(id.to_string());
@@ -30,7 +32,29 @@ fn released_work_keeps_its_branch_and_resumes_from_it() {
     finish(&mut workit, &id, Status::InProgress);
     workit.request(Action::OpenShell { sandbox: "x1".into(), work: id.clone() }).unwrap();
     assert_eq!(git(&workspace, &["log", "-1", "--format=%s"]), "work");
-    assert!(!workspace.join("uncommitted").exists(), "the released folder was collected before it was made again");
+    assert!(workspace.join("uncommitted").exists(), "the folder waited to be deleted, so it came back as it was");
+}
+
+#[test]
+fn a_workspace_left_from_before_a_restart_is_made_anew() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut workit, id) = active_work(&dir);
+    let workspace = dir.path().join("home/workspaces").join(id.to_string());
+    git(&workspace, &["commit", "--quiet", "--allow-empty", "-m", "work"]);
+    std::fs::write(workspace.join("uncommitted"), "").unwrap();
+    finish(&mut workit, &id, Status::Done);
+    drop(workit);
+
+    let mut workit = start(&dir);
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while workspace.exists() {
+        assert!(Instant::now() < deadline, "a folder left from before is deleted");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    finish(&mut workit, &id, Status::InProgress);
+    workit.request(Action::OpenShell { sandbox: "x1".into(), work: id.clone() }).unwrap();
+    assert_eq!(git(&workspace, &["log", "-1", "--format=%s"]), "work");
+    assert!(!workspace.join("uncommitted").exists(), "a folder left from before may be half deleted, so it is made from the branch");
 }
 
 #[test]

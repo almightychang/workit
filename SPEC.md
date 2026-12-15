@@ -120,19 +120,27 @@ the disk holds only the work that is active. The formal model is in `spec/work.q
   This is refused while its agent runs. It ends the Work's shells, and the Work keeps its
   status.
 - There is no limit on how many Works are active or how many agents run at once.
-- What matters is kept in git. Everything else in a workspace is dropped on release:
+- What matters is kept in git. Everything else in a workspace is dropped once its
+  folder is deleted:
   - Whoever finishes or releases a Work commits first. `edit` that finishes a Work and
     `release` are both refused while its workspace has uncommitted changes. Dropping
     them is done with git in the workspace, not by workit.
   - Finishing is the consent. Changes made after it are dropped with the workspace.
   - The branch is kept, so reopening and launching resumes from it.
 - Deleting folders is not part of the domain. Release only removes the workspace from
-  the database. A folder the database does not name is garbage, collected when the
-  server starts and before a request makes a clone or a workspace, so a folder left
-  there never stands in the way of a new one. A released folder stays on disk until
-  then:
-  - the workspace of a Work that is not active
-  - the clone of a project whose request failed or crashed before it committed
+  the database, and the server's `workspace` module makes the folders follow:
+  - A released folder waits 10 minutes, then a worker thread deletes it, so no request
+    waits on deleting a large folder.
+  - A Work opened again while its folder waits takes it back as it was, uncommitted
+    changes and build caches included. Reopening a finished Work is mostly that.
+  - While the worker deletes a Work's folder, opening the Work is refused, for the
+    moment it takes.
+  - When the server starts, every workspace folder the database does not name is left
+    from before, perhaps half deleted. It is deleted at once and never taken back; a
+    Work opened before then gets a new worktree from its branch.
+  - A clone of a project whose request failed or crashed before it committed is deleted
+    when the server starts. A project's id is never made again, so it stands in the way
+    of nothing until then.
 - Large data outside git will have its own lifecycle. It is not designed yet.
 
 ## Sandboxes
@@ -393,7 +401,7 @@ the disk holds only the work that is active. The formal model is in `spec/work.q
     of their own, since a Work's rows must name a Work.
   - The disk and the sandboxes follow the same difference, before the commit: a new
     project is cloned, a new workspace gets a worktree, a new sandbox starts. A closed
-    sandbox ends after the commit.
+    sandbox ends after the commit, and an ended workspace's folder waits to be deleted.
   - A refusal or a failure throws the copy away, rolls back, and ends what it started.
   - Works' versions sit in their own tables beside the state; the latest holds a Work's
     text. A request reads none of them. An action that creates or changes a Work

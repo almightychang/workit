@@ -1,13 +1,12 @@
-//! The folders workit owns under its home: a clone per project and a
-//! worktree per Active Work, on a branch of its own that outlives it. The
-//! folders follow the database: whatever is there for a Work that is not
-//! Active is garbage.
+//! Where workit keeps things under its home: the database, the server's
+//! socket, a clone per project, the Desk's folder, and the folder holding
+//! the Works' workspaces, which `workspace` keeps.
 
 use std::path::PathBuf;
 use std::process::Command;
 
 use crate::Error;
-use workit_core::{ProjectId, State, Url, WorkId};
+use workit_core::{ProjectId, State, Url};
 use crate::sandbox::Mounts;
 
 pub struct Disk {
@@ -32,14 +31,14 @@ impl Disk {
         format!("{}/projects/{project}", self.home)
     }
 
-    pub fn workspace(&self, id: &WorkId) -> String {
-        format!("{}/workspaces/{id}", self.home)
+    pub fn workspaces(&self) -> String {
+        format!("{}/workspaces", self.home)
     }
 
-    /// What a sandbox of the Work may write.
-    pub fn mounts(&self, project: &ProjectId, id: &WorkId) -> Result<Mounts, Error> {
+    /// What a sandbox in a workspace of the project may write.
+    pub fn mounts(&self, project: &ProjectId, workspace: String) -> Result<Mounts, Error> {
         let git = Some(format!("{}/.git", self.clone_of(project)));
-        Ok(Mounts { workspace: self.workspace(id), git, home: user_home()?, server: self.server.clone() })
+        Ok(Mounts { workspace, git, home: user_home()?, server: self.server.clone() })
     }
 
     /// The Desk's folder, made if missing.
@@ -59,50 +58,22 @@ impl Disk {
         Ok(())
     }
 
-    /// Whether the Work's workspace holds changes git has not committed.
-    pub fn is_dirty(&self, id: &WorkId) -> Result<bool, Error> {
-        Ok(!git(&self.workspace(id), &["status", "--porcelain"])?.is_empty())
-    }
-
-    /// Removes the folders the database does not name: workspaces of Works
-    /// that are not Active, keeping their branches, and clones of projects a
-    /// request made but never committed. Returns what it could not remove.
-    pub fn collect_garbage(&self, state: &State) -> Vec<(String, Error)> {
-        let mut left = self.remove_unnamed("workspaces", |name| name.parse().is_ok_and(|id| state.workspaces.contains(&id)));
-        left.extend(self.remove_unnamed("projects", |name| name.parse().is_ok_and(|id| state.projects.contains_key(&id))));
-        for project in state.projects.keys() {
-            if let Err(error) = git(&self.clone_of(project), &["worktree", "prune"]) {
-                left.push((self.clone_of(project), error));
-            }
-        }
-        left
-    }
-
-    fn remove_unnamed(&self, folder: &str, named: impl Fn(&str) -> bool) -> Vec<(String, Error)> {
-        let folder = format!("{}/{folder}", self.home);
+    /// Removes the clones of projects a request made but never committed,
+    /// and returns what it could not remove. A project's id is never made
+    /// again, so this waits for the server to start.
+    pub fn collect_clones(&self, state: &State) -> Vec<(String, Error)> {
+        let folder = format!("{}/projects", self.home);
         let Ok(entries) = std::fs::read_dir(&folder) else { return Vec::new() };
-        let unnamed = entries.flatten().filter(|entry| !named(&entry.file_name().to_string_lossy()));
-        unnamed
+        let known = |name: &str| name.parse().is_ok_and(|id| state.projects.contains_key(&id));
+        let unknown = entries.flatten().filter(|entry| !known(&entry.file_name().to_string_lossy()));
+        unknown
             .filter_map(|entry| std::fs::remove_dir_all(entry.path()).err().map(|error| (entry.path().display().to_string(), error.into())))
             .collect()
-    }
-
-    /// Starts a new Work from the remote's default branch, and a released
-    /// one from where its branch left off.
-    pub fn add_worktree(&self, project: &ProjectId, id: &WorkId) -> Result<(), Error> {
-        let (clone, workspace, branch) = (self.clone_of(project), self.workspace(id), format!("workit/{id}"));
-        git(&clone, &["fetch", "--quiet", "origin"])?;
-        if git(&clone, &["rev-parse", "--verify", "--quiet", &format!("refs/heads/{branch}")]).is_ok() {
-            git(&clone, &["worktree", "add", "--quiet", &workspace, &branch])?;
-        } else {
-            git(&clone, &["worktree", "add", "--quiet", "-b", &branch, &workspace, "origin/HEAD"])?;
-        }
-        Ok(())
     }
 }
 
 /// Runs git in `cwd` and returns what it printed.
-fn git(cwd: &str, args: &[&str]) -> Result<String, Error> {
+pub(crate) fn git(cwd: &str, args: &[&str]) -> Result<String, Error> {
     std::fs::create_dir_all(cwd)?;
     let output = Command::new("git").current_dir(cwd).args(args).output()?;
     if output.status.success() {

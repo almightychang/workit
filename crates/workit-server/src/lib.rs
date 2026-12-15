@@ -11,6 +11,7 @@ pub mod store;
 pub mod status;
 pub mod terminal;
 mod usage;
+mod workspace;
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -24,6 +25,7 @@ use workit_protocol::{Frame, Line, Mouse, Overview, Workspace};
 use sandbox::{Programs, Sandboxes};
 use store::{Latest, Store, Text, Version, changed};
 use terminal::Terminal;
+use workspace::Workspaces;
 
 pub use action::Action;
 pub use serve::{serve, stop};
@@ -86,6 +88,7 @@ impl Link {
 pub struct Workit {
     store: Store,
     disk: Disk,
+    workspaces: Workspaces,
     sandboxes: Sandboxes,
     programs: Programs,
     meter: Meter,
@@ -99,9 +102,12 @@ impl Workit {
         std::fs::create_dir_all(&home)?;
         let disk = Disk::new(home)?;
         let store = Store::open(disk.database().as_ref())?;
-        let mut workit = Workit { store, disk, sandboxes: Sandboxes::default(), programs, meter: Meter::default() };
-        let state = workit.load()?;
-        collect_garbage(&workit.disk, &state);
+        let state = store.load()?;
+        for (folder, error) in disk.collect_clones(&state) {
+            eprintln!("workit server: could not remove {folder}: {error}");
+        }
+        let workspaces = Workspaces::new(disk.workspaces(), &state.workspaces)?;
+        let mut workit = Workit { store, disk, workspaces, sandboxes: Sandboxes::default(), programs, meter: Meter::default() };
         let sandboxes = state.running.into_keys().map(|agent| (agent, SandboxId::new())).collect();
         workit.request(Action::Restart { sandboxes })?;
         Ok(workit)
@@ -128,7 +134,7 @@ impl Workit {
     /// Refuses while the Work's workspace holds uncommitted changes, which
     /// finishing or releasing it would drop.
     pub fn check_committed(&self, id: &WorkId) -> Result<(), Error> {
-        if self.load()?.workspaces.contains(id) && self.disk.is_dirty(id)? {
+        if self.load()?.workspaces.contains(id) && self.workspaces.is_dirty(id)? {
             return Err(refused!("{id} has uncommitted changes in its workspace; commit them, or drop them with git, first").into());
         }
         Ok(())
@@ -141,25 +147,18 @@ impl Workit {
     }
 
 
-    /// Handles one request. The clones, worktrees and sandboxes it adds are
+    /// Handles one request. The clones, workspaces and sandboxes it adds are
     /// made before it commits, so a failure leaves the database as it was
     /// and ends the programs it started; the sandboxes it closes end once it
-    /// has committed.
+    /// has committed, and the workspaces it ends wait to be deleted.
     pub fn request(&mut self, action: Action) -> Result<(), Error> {
         let pending = self.store.request(action)?;
         let (before, after) = (&pending.before, &pending.after);
-        let clones: Vec<_> = after.projects.iter().filter(|(id, _)| !before.projects.contains_key(id)).collect();
-        let worktrees: Vec<_> = after.workspaces.difference(&before.workspaces).collect();
-        if !clones.is_empty() || !worktrees.is_empty() {
-            // TODO: a released folder waits here for the next folder to be made;
-            // free it sooner without blocking the request.
-            collect_garbage(&self.disk, before);
-        }
-        for (id, project) in clones {
+        for (id, project) in after.projects.iter().filter(|(id, _)| !before.projects.contains_key(id)) {
             self.disk.clone_project(id, &project.url)?;
         }
-        for work in worktrees {
-            self.disk.add_worktree(&after.project_of(work)?, work)?;
+        for work in after.workspaces.difference(&before.workspaces) {
+            self.workspaces.make(&self.disk.clone_of(&after.project_of(work)?), work)?;
         }
         let (was_open, open) = (before.sandboxes(), after.sandboxes());
         let mut started = Vec::new();
@@ -167,7 +166,7 @@ impl Workit {
             let (mounts, repository) = match program.work() {
                 Some(work) => {
                     let project = after.project_of(work)?;
-                    (self.disk.mounts(&project, work)?, self.disk.clone_of(&project))
+                    (self.disk.mounts(&project, self.workspaces.folder(work))?, self.disk.clone_of(&project))
                 }
                 None => {
                     let mounts = self.disk.desk_mounts()?;
@@ -184,9 +183,11 @@ impl Workit {
             started.push(self.sandboxes.start(sandbox, &mounts, &command)?);
         }
         let closed: Vec<SandboxId> = changed(&open, &was_open).map(|(sandbox, _)| sandbox.clone()).collect();
+        let ended: Vec<WorkId> = before.workspaces.difference(&after.workspaces).cloned().collect();
         pending.commit()?;
         started.into_iter().for_each(|started| self.sandboxes.keep(started));
         closed.iter().for_each(|sandbox| self.sandboxes.end(sandbox));
+        ended.into_iter().for_each(|work| self.workspaces.discard(work));
         Ok(())
     }
 
@@ -201,7 +202,7 @@ impl Workit {
             .filter_map(|sandbox| Some((sandbox, self.terminal(sandbox)?.pid?)))
             .collect();
         let uses = self.meter.processes(&pids.values().copied().collect::<Vec<_>>()).clone();
-        let disks = self.meter.disks(state.workspaces.iter().map(|id| self.disk.workspace(id)).collect());
+        let disks = self.meter.disks(state.workspaces.iter().map(|id| self.workspaces.folder(id)).collect());
         let program = self.programs.agent.first().map(|program| program.rsplit('/').next().unwrap_or(program).to_owned());
 
         let mut works: Vec<_> = state.works.iter().collect();
@@ -214,7 +215,7 @@ impl Workit {
                 sandboxes: sandboxes.len() as u16,
                 cpu: (!used.is_empty()).then(|| used.iter().map(|used| used.cpu.unwrap_or(0)).sum()),
                 memory: (!used.is_empty()).then(|| used.iter().map(|used| used.memory).sum()),
-                disk: disks.get(&self.disk.workspace(id)).copied(),
+                disk: disks.get(&self.workspaces.folder(id)).copied(),
             });
             let agent = state.running.get(&Agent::Work(id.clone())).map(|sandbox| self.agent(sandbox, &program)).transpose()?.flatten();
             lines.push(Line {
@@ -351,12 +352,4 @@ impl Workit {
 /// The Works the Work points to with this kind of relation.
 fn targets(work: &Work, kind: RelationKind) -> Vec<String> {
     work.relations.iter().filter(|relation| relation.kind() == kind).map(|relation| relation.target().to_string()).collect()
-}
-
-/// Removes the folders the state does not name, logging those it could not
-/// remove.
-fn collect_garbage(disk: &Disk, state: &State) {
-    for (folder, error) in disk.collect_garbage(state) {
-        eprintln!("workit server: could not remove {folder}: {error}");
-    }
 }
