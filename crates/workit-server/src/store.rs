@@ -22,6 +22,14 @@ pub struct Text {
     pub body: String,
 }
 
+/// What the Work's latest version says of it.
+pub struct Latest {
+    pub title: String,
+    pub created: Date,
+    /// When the Work last changed.
+    pub changed: Timestamp,
+}
+
 /// A Work as one change left it.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Version {
@@ -61,13 +69,12 @@ impl Store {
         Ok((revision, Text { title, created: created.parse().map_err(|_| Error::Unreadable(created))?, body }))
     }
 
-    /// Every Work's current title and the day it was created.
-    pub fn titles(&self) -> Result<BTreeMap<WorkId, (String, Date)>, Error> {
+    pub fn latest(&self) -> Result<BTreeMap<WorkId, Latest>, Error> {
         rows(
             &self.connection,
-            "SELECT work, title, created FROM versions AS v
+            "SELECT work, title, created, at FROM versions AS v
              WHERE revision = (SELECT MAX(revision) FROM versions WHERE work = v.work)",
-            |row| Ok((parsed(row, 0)?, (row.get(1)?, parsed(row, 2)?))),
+            |row| Ok((parsed(row, 0)?, Latest { title: row.get(1)?, created: parsed(row, 2)?, changed: parsed(row, 3)? })),
         )
     }
 

@@ -34,3 +34,17 @@ fn every_change_is_kept_and_the_latest_is_current() {
     assert_eq!(workit.text(&id).unwrap(), (3, text("third")));
     assert_eq!(workit.load().unwrap().works[&id], versions[2].work);
 }
+
+#[test]
+fn the_screens_list_the_most_recently_changed_work_first() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut workit = start(&dir);
+    let [older, newer] = [WorkId::new(), WorkId::new()];
+    for id in [&older, &newer] {
+        workit.request_with_text(id, &text("new"), |state| work::create(state, id.clone(), Work::default())).unwrap();
+    }
+    apply(&mut workit, &older, Status::ToDo, "changed last");
+
+    let order: Vec<String> = workit.overview().unwrap().works.into_iter().map(|line| line.id).collect();
+    assert_eq!(order, [older.to_string(), newer.to_string()]);
+}

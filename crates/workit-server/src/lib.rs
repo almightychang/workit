@@ -21,7 +21,7 @@ use usage::Meter;
 use workit_core::{Relation, RelationKind, Work};
 use workit_protocol::{Agent, Frame, Line, Overview, Workspace};
 use sandbox::{Programs, Sandboxes};
-use store::{Store, Text, Version, changed};
+use store::{Latest, Store, Text, Version, changed};
 use terminal::Terminal;
 
 pub use serve::{serve, stop};
@@ -116,8 +116,8 @@ impl Workit {
         self.store.versions(id)
     }
 
-    pub fn titles(&self) -> Result<BTreeMap<WorkId, (String, jiff::civil::Date)>, Error> {
-        self.store.titles()
+    pub fn latest(&self) -> Result<BTreeMap<WorkId, Latest>, Error> {
+        self.store.latest()
     }
 
     /// Whether the Work's workspace holds changes git has not committed.
@@ -196,10 +196,11 @@ impl Workit {
         Ok(())
     }
 
-    /// Every Work as the screens show it: its agent's last status, and what
-    /// its workspace and sandboxes use as last measured.
+    /// Every Work as the screens show it, the most recently changed first:
+    /// its agent's last status, and what its workspace and sandboxes use as
+    /// last measured.
     pub fn overview(&mut self) -> Result<Overview, Error> {
-        let (state, titles) = (self.load()?, self.titles()?);
+        let (state, latest) = (self.load()?, self.latest()?);
         let pids: BTreeMap<&SandboxId, u32> = state
             .sandboxes
             .keys()
@@ -209,8 +210,10 @@ impl Workit {
         let disks = self.meter.disks(state.workspaces.iter().map(|id| self.disk.workspace(id)).collect());
         let program = self.programs.agent.first().map(|program| program.rsplit('/').next().unwrap_or(program).to_owned());
 
+        let mut works: Vec<_> = state.works.iter().collect();
+        works.sort_by_key(|(id, _)| std::cmp::Reverse(latest.get(*id).map(|latest| latest.changed)));
         let mut lines = Vec::new();
-        for (id, work) in &state.works {
+        for (id, work) in works {
             let sandboxes: Vec<&SandboxId> = state.sandboxes.iter().filter(|(_, of)| *of == id).map(|(sandbox, _)| sandbox).collect();
             let used: Vec<_> = sandboxes.iter().filter_map(|sandbox| uses.get(pids.get(sandbox)?)).collect();
             let workspace = state.workspaces.contains(id).then(|| Workspace {
@@ -224,7 +227,7 @@ impl Workit {
                 id: id.to_string(),
                 project: work.project.as_ref().map(|project| state.projects[project].name.to_string()),
                 status: work.status,
-                title: titles.get(id).map(|(title, _)| title.clone()).unwrap_or_default(),
+                title: latest.get(id).map(|latest| latest.title.clone()).unwrap_or_default(),
                 blocked: state.is_blocked(work),
                 blocked_by: targets(work, RelationKind::BlockedBy),
                 derives_from: targets(work, RelationKind::DerivesFrom),
@@ -254,7 +257,7 @@ impl Workit {
 
     /// The Works related to this one either way, by link and then id.
     pub fn neighbors(&self, id: &WorkId) -> Result<Vec<Neighbor>, Error> {
-        let (state, titles) = (self.load()?, self.titles()?);
+        let (state, latest) = (self.load()?, self.latest()?);
         let outgoing = state.work(id)?.relations.iter().map(|relation| match relation {
             Relation::BlockedBy(other) => (Link::BlockedBy, other),
             Relation::DerivesFrom(other) => (Link::DerivesFrom, other),
@@ -272,7 +275,7 @@ impl Workit {
             link,
             id: other.to_string(),
             status: state.works[other].status.to_string(),
-            title: titles[other].0.clone(),
+            title: latest[other].title.clone(),
         };
         Ok(links.into_iter().map(neighbor).collect())
     }

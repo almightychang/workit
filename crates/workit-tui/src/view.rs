@@ -313,23 +313,23 @@ fn draw_header(screen: &mut Screen, app: &App, tick: usize, area: Rect) {
     let workspaces: Vec<&Workspace> = app.lines.iter().filter_map(|line| line.workspace.as_ref()).collect();
     let total = |of: fn(&Workspace) -> Option<u64>| bytes(workspaces.iter().filter_map(|workspace| of(workspace)).reduce(|a, b| a + b));
     let sandboxes: u16 = workspaces.iter().map(|workspace| workspace.sandboxes).sum();
-    let status = Text::from(vec![
-        icon(attention_of(app.desk.as_ref()), tick),
-        Span::styled(" Desk", DIM),
-        Span::styled(format!("   workspaces {}  sandboxes {sandboxes}  mem {}  disk {}", workspaces.len(), total(|w| w.memory), total(|w| w.disk)), DIM),
-    ]);
+    let status = Text::styled(format!("workspaces {}  sandboxes {sandboxes}  mem {}  disk {}", workspaces.len(), total(|w| w.memory), total(|w| w.disk)), DIM);
+    let desk = Text::from(vec![icon(attention_of(app.desk.as_ref()), tick), Span::raw(" [Space] Desk")]);
     let inbox = Text::from(vec![Span::raw("[1] Inbox "), Span::styled(app.inbox().len().to_string(), WAITING)]);
-    let titles = [inbox, Text::raw("[2] Works"), Text::raw("[3] Agents")];
+    let titles = [desk, inbox, Text::raw("[2] Works"), Text::raw("[3] Agents")];
     let tabs_width = titles.iter().map(|title| title.width() as u16 + 4).sum();
+    let selected = if app.desk_focused() { Some(0) } else { [Tab::Inbox, Tab::Works, Tab::Agents].iter().position(|tab| *tab == app.tab).map(|at| at + 1) };
     let tabs = Tabs::new(titles)
-        .select([Tab::Inbox, Tab::Works, Tab::Agents].iter().position(|tab| *tab == app.tab))
+        .select(selected)
         .style(DIM)
         .highlight_style(Style::new().fg(Color::Reset).add_modifier(Modifier::BOLD | Modifier::UNDERLINED))
         .divider("  ");
     let [name, tabs_area, status_area] = Split::horizontal([Constraint::Length(7), Constraint::Length(tabs_width), Constraint::Fill(1)]).areas(area);
     screen.render_widget(Text::styled("workit", Style::new().add_modifier(Modifier::BOLD)), name);
     screen.render_widget(tabs, tabs_area);
-    screen.render_widget(status.right_aligned(), status_area);
+    if status.width() <= usize::from(status_area.width) {
+        screen.render_widget(status.right_aligned(), status_area);
+    }
 }
 
 fn bytes(bytes: Option<u64>) -> String {
@@ -365,7 +365,7 @@ fn footer(app: &App) -> Text<'static> {
         Some(line) if line.workspace.is_some() => "[Enter] delegate  [x] release",
         _ => "[Enter] delegate",
     };
-    Text::styled(format!("{keys}  [Tab] details  [Space] Desk  [q] quit"), DIM)
+    Text::styled(format!("{keys}  [Tab] details  [q] quit"), DIM)
 }
 
 fn draw_attached(screen: &mut Screen, app: &App, body: Rect, foot: Rect) {

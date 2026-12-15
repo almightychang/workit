@@ -205,14 +205,14 @@ fn execute(command: Command, workit: &mut Workit, run: &workit_protocol::Command
             writeln!(out, "{id}")?;
         }
         Command::List { query } => {
-            let (state, titles) = (workit.load()?, workit.titles()?);
+            let (state, latest) = (workit.load()?, workit.latest()?);
             let project_of = |work: &Work| work.project.as_ref().map(|id| &state.projects[id].name);
             let mut matching: Vec<(&WorkId, &Work)> =
                 state.works.iter().filter(|(_, work)| query.iter().all(|term| term.matches(work, &state))).collect();
-            matching.sort_by_key(|(id, work)| (project_of(work), work.status, titles[*id].1));
+            matching.sort_by_key(|(id, work)| (project_of(work), work.status, latest[*id].created));
             for (id, work) in matching {
                 let project = project_of(work).map_or("-".to_owned(), ToString::to_string);
-                writeln!(out, "{id}\t{project}\t{}\t{}", work.status, titles[id].0)?;
+                writeln!(out, "{id}\t{project}\t{}\t{}", work.status, latest[id].title)?;
             }
         }
         Command::Graph { id } => {

@@ -227,14 +227,15 @@ the disk holds only the work that is active. The formal model is in `spec/work.q
     working. Works no one has looked at come first, then the longest waiting.
   - **Works** shows backlog, to-do, in-progress, in-review and done, one box each, one
     line per Work.
-    - Each box's title carries its status icon.
+    - Each box's title carries its status icon. Within a box, Works with a running agent
+      come first, each group the most recently changed first.
     - Three boxes stay open and the others fold to their icon and count. The open boxes
       slide by one only when the selection moves past them.
     - A click on a folded box selects its first Work.
     - Closed Works are left to the CLI.
   - **Agents** lists every Work holding a workspace with what it uses: its agent
     program and uptime, its sandboxes, and their CPU, memory and disk.
-    - The top line totals workspaces, sandboxes, memory and disk.
+    - The top line totals workspaces, sandboxes, memory and disk, when they fit whole.
     - The server reads CPU and memory from /proc at most every 5 seconds. It walks the
       workspaces for disk use in the background every 5 minutes.
 - Each row starts with what its agent asks of the person, not its exact state:
@@ -254,7 +255,8 @@ the disk holds only the work that is active. The formal model is in `spec/work.q
 - Space brings up the Desk from any view, in a box over the list, and Ctrl-Space leaves
   it as it leaves an agent. Every key but Ctrl-Space goes to the Desk while it is up.
   - The TUI starts the Desk whenever it finds it stopped.
-  - The top line shows what the Desk asks, the same way a row does.
+  - The top line shows it left of the views, `[Space] Desk`, with what it asks the same
+    way a row does, and lit while it is up.
 - d pauses the selected Work's agent, asking first if it is working. The agent stops
   and its sandbox ends, while the workspace and conversation stay. Enter resumes it.
 - x releases the selected Work's workspace, as `workit release` does.

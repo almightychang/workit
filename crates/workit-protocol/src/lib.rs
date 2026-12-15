@@ -79,6 +79,7 @@ pub enum Reply {
 pub struct Overview {
     /// The Desk's agent, while it runs.
     pub desk: Option<Agent>,
+    /// The most recently changed first.
     pub works: Vec<Line>,
 }
 
