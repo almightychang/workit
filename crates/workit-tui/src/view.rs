@@ -848,7 +848,7 @@ mod tests {
         let mut app = app();
         app.update(Input::Tab(Tab::Works));
         let buffer = drawn(&app);
-        let (x, y) = find(&buffer, "- todo").unwrap();
+        let (x, y) = find(&buffer, "p todo").unwrap();
         assert_eq!(work_at(&app, SCREEN, x + 3, y).as_deref(), Some("todo"));
         let (x, y) = find(&buffer, "◕").unwrap();
         assert_eq!(work_at(&app, SCREEN, x, y).as_deref(), Some("short"), "the folded outbound column opens at its first Work");
