@@ -23,6 +23,6 @@ pub enum Ended {
     Program(Exit),
     /// Deleting the folder of a Work's old workspace.
     Deleted(WorkId),
-    /// A look at the forge pages Works watch.
+    /// A look at the forge threads Works watch.
     Looked(Looked),
 }

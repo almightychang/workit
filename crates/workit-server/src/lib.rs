@@ -12,7 +12,7 @@ pub mod store;
 pub mod status;
 pub mod terminal;
 mod usage;
-mod watch;
+pub mod watch;
 mod workspace;
 
 use std::collections::BTreeMap;
@@ -29,6 +29,7 @@ use sandbox::{Programs, Sandboxes};
 use store::{Latest, Seen, Store, Text, Version, changed};
 use terminal::Terminal;
 use watch::Watcher;
+use workit_core::watch::{self as forge, Change, Effect};
 use workspace::Workspaces;
 
 pub use action::Action;
@@ -163,6 +164,12 @@ impl Workit {
     /// and ends the programs it started; the sandboxes it closes end once it
     /// has committed, and the workspaces it ends wait to be deleted.
     pub fn request(&mut self, action: Action) -> Result<(), Error> {
+        self.request_opening(action, None)
+    }
+
+    /// Carries out the request; an agent it starts reads `first` before
+    /// anything else.
+    fn request_opening(&mut self, action: Action, first: Option<&str>) -> Result<(), Error> {
         let pending = self.store.request(action)?;
         let (before, after) = (&pending.before, &pending.after);
         for (id, project) in after.projects.iter().filter(|(id, _)| !before.projects.contains_key(id)) {
@@ -190,7 +197,7 @@ impl Workit {
             {
                 eprintln!("workit server: trusting {repository} for Claude Code: {error}");
             }
-            let command = self.programs.command(before, after, program, &mounts.workspace);
+            let command = self.programs.command(before, after, program, &mounts.workspace, first);
             started.push(self.sandboxes.start(sandbox, &mounts, &command)?);
         }
         let closed: Vec<SandboxId> = changed(&open, &was_open).map(|(sandbox, _)| sandbox.clone()).collect();
@@ -294,6 +301,16 @@ impl Workit {
         Ok(sandbox)
     }
 
+    /// Gives the Work's agent the text: typed in if it runs, its first
+    /// message if not.
+    fn tell(&mut self, work: WorkId, text: &str) -> Result<(), Error> {
+        let agent = Agent::Work(work);
+        match self.load()?.running.get(&agent) {
+            Some(sandbox) => self.poke(sandbox, text),
+            None => self.request_opening(Action::Launch { agent, sandbox: SandboxId::new(), fresh: SessionId::new() }, Some(text)),
+        }
+    }
+
     /// Ends the agent; a Work's workspace and every conversation stay, so the
     /// next launch resumes it.
     pub fn stop(&mut self, agent: Agent) -> Result<(), Error> {
@@ -391,38 +408,68 @@ impl Workit {
         }
     }
 
-    /// Links the pull requests found on Works' branches, and has the core
-    /// tell what changed on the pages seen.
-    fn take_in(&mut self, seen: watch::Seen) -> Result<(), Error> {
+    /// Links the pull requests found on Works' branches, keeps what the
+    /// threads seen are now, and carries out what the core makes of it.
+    pub fn take_in(&mut self, seen: watch::Seen) -> Result<(), Error> {
         for failure in &seen.failed {
             eprintln!("workit server: looking at a forge: {failure}");
         }
         let links = self.load()?.links;
-        for (work, page) in seen.found.into_iter().filter(|link| !links.contains(link)) {
-            self.request(Action::Link { work, page })?;
+        for (work, thread) in seen.found.into_iter().filter(|link| !links.contains(link)) {
+            self.request(Action::Link { work, thread })?;
             self.watcher.soon();
         }
-        for (page, snapshot) in seen.snapshots {
-            self.request(Action::Observe { page, snapshot })?;
+        let before = self.load()?;
+        for (thread, snapshot) in seen.snapshots {
+            self.request(Action::Observe { thread, snapshot })?;
+        }
+        let after = self.load()?;
+        let mut analyses: BTreeMap<WorkId, Vec<(Url, Change)>> = BTreeMap::new();
+        for effect in forge::effects(&before, &after) {
+            match effect {
+                Effect::Finish { work, thread, change } => {
+                    if self.finish(&work).is_err() {
+                        analyses.entry(work).or_default().push((thread, change));
+                    }
+                }
+                Effect::Analyze { work, thread, change } => analyses.entry(work).or_default().push((thread, change)),
+            }
+        }
+        for (work, told) in analyses {
+            let brief = forge::brief(&told);
+            self.tell(work.clone(), &brief).unwrap_or_else(|error| eprintln!("workit server: telling {work}'s agent: {error}"));
         }
         Ok(())
     }
 
+    /// Marks the Work done for its threads, refused while its workspace holds
+    /// uncommitted changes or its agent runs.
+    fn finish(&mut self, id: &WorkId) -> Result<(), Error> {
+        self.check_committed(id)?;
+        let (_, text) = self.text(id)?;
+        self.request(Action::Finish { id: id.clone(), text })
+    }
+
+    /// A person saw that the Work was done for its merge.
+    pub fn dismiss(&mut self, work: WorkId) -> Result<(), Error> {
+        self.request(Action::Dismiss(work))
+    }
+
     /// The Work watches the issue or pull request at `url` from now on, and
-    /// it is looked at soon. Returns its page.
+    /// it is looked at soon. Returns its thread.
     pub fn watch(&mut self, work: WorkId, url: &str) -> Result<Url, Error> {
-        let page = watch::page(url)?;
-        self.request(Action::Link { work, page: page.clone() })?;
+        let thread = watch::thread(url)?;
+        self.request(Action::Link { work, thread: thread.clone() })?;
         self.watcher.soon();
-        Ok(page)
+        Ok(thread)
     }
 
     pub fn unwatch(&mut self, work: WorkId, url: &str) -> Result<(), Error> {
-        let page = watch::page(url)?;
-        self.request(Action::Unlink { work, page })
+        let thread = watch::thread(url)?;
+        self.request(Action::Unlink { work, thread })
     }
 
-    /// What changed on the pages the Work watches, oldest first.
+    /// What changed on the threads the Work watches, oldest first.
     pub fn changes(&self, work: &WorkId) -> Result<Vec<Seen>, Error> {
         self.store.changes(work)
     }

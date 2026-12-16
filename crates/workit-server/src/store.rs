@@ -5,7 +5,7 @@
 //! latest is its current text. The core never reads texts, so a request
 //! reads none and writes only the version it is given. The Desk's
 //! conversation and sandbox have a row of their own, apart from the Works'
-//! whose keys must name a Work. What changed on a watched page is kept like
+//! whose keys must name a Work. What changed on a watched thread is kept like
 //! a version: added, never removed.
 
 use std::collections::BTreeMap;
@@ -35,11 +35,11 @@ pub struct Latest {
     pub changed: Timestamp,
 }
 
-/// Something that changed on a page a Work watches.
+/// Something that changed on a thread a Work watches.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Seen {
     pub at: Timestamp,
-    pub page: Url,
+    pub thread: Url,
     pub change: Change,
 }
 
@@ -119,14 +119,14 @@ impl Store {
         Ok(versions)
     }
 
-    /// What changed on the pages the Work watches, oldest first.
+    /// What changed on the threads the Work watches, oldest first.
     pub fn changes(&self, id: &WorkId) -> Result<Vec<Seen>, Error> {
         rows_with(
             &self.connection,
-            "SELECT c.at, c.page, c.change FROM changes AS c JOIN links AS l ON l.page = c.page
+            "SELECT c.at, c.thread, c.change FROM changes AS c JOIN links AS l ON l.thread = c.thread
              WHERE l.work = ?1 ORDER BY c.at, c.rowid",
             [id.to_string()],
-            |row| Ok(Seen { at: parsed(row, 0)?, page: text(row, 1)?, change: parsed(row, 2)? }),
+            |row| Ok(Seen { at: parsed(row, 0)?, thread: text(row, 1)?, change: parsed(row, 2)? }),
         )
     }
 
@@ -143,7 +143,7 @@ impl Store {
         match record {
             Record::Nothing => {}
             Record::Version(id, text) => add_version(&transaction, &id, &after.works[&id], &text)?,
-            Record::Changes(page, changes) => add_changes(&transaction, &page, &changes)?,
+            Record::Changes(thread, changes) => add_changes(&transaction, &thread, &changes)?,
         }
         Ok(Pending { transaction, before, after })
     }
@@ -246,12 +246,16 @@ fn schema() -> String {
 
         CREATE TABLE IF NOT EXISTS links (
             work TEXT NOT NULL REFERENCES works,
-            page TEXT NOT NULL,
-            PRIMARY KEY (work, page)
+            thread TEXT NOT NULL,
+            PRIMARY KEY (work, thread)
+        ) STRICT;
+
+        CREATE TABLE IF NOT EXISTS merged (
+            work TEXT PRIMARY KEY REFERENCES works
         ) STRICT;
 
         CREATE TABLE IF NOT EXISTS snapshots (
-            page     TEXT PRIMARY KEY,
+            thread     TEXT PRIMARY KEY,
             title    TEXT NOT NULL,
             state    TEXT NOT NULL CHECK (state IN ({states})),
             updated  TEXT NOT NULL,
@@ -260,7 +264,7 @@ fn schema() -> String {
         ) STRICT;
 
         CREATE TABLE IF NOT EXISTS changes (
-            page   TEXT NOT NULL,
+            thread   TEXT NOT NULL,
             at     TEXT NOT NULL,
             change TEXT NOT NULL
         ) STRICT;
@@ -303,13 +307,14 @@ fn read(connection: &Connection) -> Result<State, Error> {
         workspaces: rows(connection, "SELECT work FROM workspaces", |row| parsed(row, 0))?,
         running,
         shells: rows(connection, "SELECT sandbox, work FROM shells", |row| Ok((text(row, 0)?, parsed(row, 1)?)))?,
-        links: rows(connection, "SELECT work, page FROM links", |row| Ok((parsed(row, 0)?, text(row, 1)?)))?,
-        snapshots: rows(connection, "SELECT page, title, state, updated, comments, checks FROM snapshots", |row| {
+        links: rows(connection, "SELECT work, thread FROM links", |row| Ok((parsed(row, 0)?, text(row, 1)?)))?,
+        snapshots: rows(connection, "SELECT thread, title, state, updated, comments, checks FROM snapshots", |row| {
             let checks: Option<String> = row.get(5)?;
             let checks = checks.map(|checks| checks.parse().map_err(|_| Error::Unreadable(checks))).transpose()?;
             let snapshot = Snapshot { title: row.get(1)?, state: parsed(row, 2)?, updated: parsed(row, 3)?, comments: row.get(4)?, checks };
             Ok((text(row, 0)?, snapshot))
         })?,
+        merged: rows(connection, "SELECT work FROM merged", |row| parsed(row, 0))?,
     })
 }
 
@@ -376,11 +381,14 @@ fn write(transaction: &Transaction, before: &State, after: &State) -> Result<(),
     for work in before.workspaces.difference(&after.workspaces) {
         execute("DELETE FROM workspaces WHERE work = ?1", &[&work.to_string()])?;
     }
-    for (work, page) in before.links.difference(&after.links) {
-        execute("DELETE FROM links WHERE work = ?1 AND page = ?2", &[&work.to_string(), &page.to_string()])?;
+    for (work, thread) in before.links.difference(&after.links) {
+        execute("DELETE FROM links WHERE work = ?1 AND thread = ?2", &[&work.to_string(), &thread.to_string()])?;
     }
-    for page in before.snapshots.keys().filter(|page| !after.snapshots.contains_key(*page)) {
-        execute("DELETE FROM snapshots WHERE page = ?1", &[&page.to_string()])?;
+    for work in before.merged.difference(&after.merged) {
+        execute("DELETE FROM merged WHERE work = ?1", &[&work.to_string()])?;
+    }
+    for thread in before.snapshots.keys().filter(|thread| !after.snapshots.contains_key(*thread)) {
+        execute("DELETE FROM snapshots WHERE thread = ?1", &[&thread.to_string()])?;
     }
 
     for (id, project) in changed(&before.projects, &after.projects) {
@@ -419,16 +427,19 @@ fn write(transaction: &Transaction, before: &State, after: &State) -> Result<(),
     for (sandbox, work) in changed(&before.shells, &after.shells) {
         execute("INSERT INTO shells (sandbox, work) VALUES (?1, ?2)", &[&sandbox.to_string(), &work.to_string()])?;
     }
-    for (work, page) in after.links.difference(&before.links) {
-        execute("INSERT INTO links (work, page) VALUES (?1, ?2)", &[&work.to_string(), &page.to_string()])?;
+    for (work, thread) in after.links.difference(&before.links) {
+        execute("INSERT INTO links (work, thread) VALUES (?1, ?2)", &[&work.to_string(), &thread.to_string()])?;
     }
-    for (page, snapshot) in changed(&before.snapshots, &after.snapshots) {
+    for work in after.merged.difference(&before.merged) {
+        execute("INSERT INTO merged (work) VALUES (?1)", &[&work.to_string()])?;
+    }
+    for (thread, snapshot) in changed(&before.snapshots, &after.snapshots) {
         transaction.execute(
-            "INSERT INTO snapshots (page, title, state, updated, comments, checks) VALUES (?1, ?2, ?3, ?4, ?5, ?6)
-             ON CONFLICT (page) DO UPDATE SET title = excluded.title, state = excluded.state,
+            "INSERT INTO snapshots (thread, title, state, updated, comments, checks) VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+             ON CONFLICT (thread) DO UPDATE SET title = excluded.title, state = excluded.state,
                  updated = excluded.updated, comments = excluded.comments, checks = excluded.checks",
             params![
-                page.to_string(),
+                thread.to_string(),
                 snapshot.title,
                 snapshot.state.to_string(),
                 snapshot.updated.to_string(),
@@ -458,10 +469,10 @@ fn works_of<'a, V: 'a>(entries: impl Iterator<Item = (&'a Agent, &'a V)>) -> imp
     })
 }
 
-fn add_changes(transaction: &Transaction, page: &Url, changes: &[Change]) -> Result<(), Error> {
+fn add_changes(transaction: &Transaction, thread: &Url, changes: &[Change]) -> Result<(), Error> {
     let at = Timestamp::now().to_string();
     for change in changes {
-        transaction.execute("INSERT INTO changes (page, at, change) VALUES (?1, ?2, ?3)", params![page.to_string(), at, change.to_string()])?;
+        transaction.execute("INSERT INTO changes (thread, at, change) VALUES (?1, ?2, ?3)", params![thread.to_string(), at, change.to_string()])?;
     }
     Ok(())
 }

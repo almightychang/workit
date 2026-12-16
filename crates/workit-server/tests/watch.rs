@@ -1,18 +1,21 @@
-//! A Work watches issues and pull requests on a forge by their pages. What
-//! the server sees of a page is kept, and each look after the first adds
+//! A Work watches issues and pull requests on a forge by their threads. What
+//! the server sees of a thread is kept, and each look after the first adds
 //! what changed, which outlives the server. What a forge says is given here
 //! as the look's result would be, so no test reaches the web.
 
 #[allow(dead_code)]
 mod fixture;
 
-use fixture::{start, text};
+use std::time::{Duration, Instant};
+
+use fixture::{active_work, start, text};
 use jiff::Timestamp;
-use workit_core::watch::{Change, Snapshot, State};
-use workit_core::{Url, Work, WorkId};
+use workit_core::watch::{Change, Checks, Snapshot, State};
+use workit_core::{Actor, Agent, Status, Url, Work, WorkId};
+use workit_server::watch::Seen;
 use workit_server::{Action, Workit};
 
-const PAGE: &str = "https://github.com/owner/name/pull/7";
+const THREAD: &str = "https://github.com/owner/name/pull/7";
 
 fn with_work(workit: &mut Workit) -> WorkId {
     let id = WorkId::new();
@@ -22,19 +25,19 @@ fn with_work(workit: &mut Workit) -> WorkId {
 
 fn seen(workit: &mut Workit, state: State, comments: u32) {
     let snapshot = Snapshot { title: "fix".into(), state, updated: Timestamp::UNIX_EPOCH, comments, checks: None };
-    workit.request(Action::Observe { page: PAGE.into(), snapshot }).unwrap();
+    workit.request(Action::Observe { thread: THREAD.into(), snapshot }).unwrap();
 }
 
 #[test]
-fn a_page_is_watched_by_its_one_spelling() {
+fn a_thread_is_watched_by_its_one_spelling() {
     let dir = tempfile::tempdir().unwrap();
     let mut workit = start(&dir);
     let id = with_work(&mut workit);
 
-    assert_eq!(workit.watch(id.clone(), &format!("{PAGE}/files#diff")).unwrap(), Url::from(PAGE));
-    assert!(workit.load().unwrap().links.contains(&(id.clone(), PAGE.into())));
+    assert_eq!(workit.watch(id.clone(), &format!("{THREAD}/files#diff")).unwrap(), Url::from(THREAD));
+    assert!(workit.load().unwrap().links.contains(&(id.clone(), THREAD.into())));
     assert!(workit.watch(id.clone(), "https://github.com/owner/name").is_err(), "a repository is no thread");
-    assert!(workit.watch(WorkId::from("none"), PAGE).is_err());
+    assert!(workit.watch(WorkId::from("none"), THREAD).is_err());
 }
 
 #[test]
@@ -42,7 +45,7 @@ fn what_changed_is_kept_across_restarts() {
     let dir = tempfile::tempdir().unwrap();
     let mut workit = start(&dir);
     let id = with_work(&mut workit);
-    workit.watch(id.clone(), PAGE).unwrap();
+    workit.watch(id.clone(), THREAD).unwrap();
     seen(&mut workit, State::Open, 0);
     assert!(workit.changes(&id).unwrap().is_empty(), "the first look only sets what later ones are told apart from");
     drop(workit);
@@ -54,17 +57,87 @@ fn what_changed_is_kept_across_restarts() {
 }
 
 #[test]
-fn a_page_no_work_watches_is_forgotten() {
+fn a_thread_no_work_watches_is_forgotten() {
     let dir = tempfile::tempdir().unwrap();
     let mut workit = start(&dir);
     let id = with_work(&mut workit);
-    workit.watch(id.clone(), PAGE).unwrap();
+    workit.watch(id.clone(), THREAD).unwrap();
     seen(&mut workit, State::Open, 0);
 
-    workit.unwatch(id.clone(), PAGE).unwrap();
+    workit.unwatch(id.clone(), THREAD).unwrap();
     let state = workit.load().unwrap();
     assert!(state.links.is_empty() && state.snapshots.is_empty());
     seen(&mut workit, State::Closed, 0);
-    assert!(workit.load().unwrap().snapshots.is_empty(), "a look that ended after the page was dropped is ignored");
-    assert!(workit.unwatch(id, PAGE).is_err());
+    assert!(workit.load().unwrap().snapshots.is_empty(), "a look that ended after the thread was dropped is ignored");
+    assert!(workit.unwatch(id, THREAD).is_err());
+}
+
+fn looked(workit: &mut Workit, state: State, checks: Option<Checks>) {
+    let snapshot = Snapshot { title: "fix".into(), state, updated: Timestamp::UNIX_EPOCH, comments: 0, checks };
+    workit.take_in(Seen { snapshots: vec![(THREAD.into(), snapshot)], ..Seen::default() }).unwrap();
+}
+
+/// The Work's pull request is at `THREAD`, and a person reviews it.
+fn in_review(workit: &mut Workit, work: &WorkId) {
+    workit.watch(work.clone(), THREAD).unwrap();
+    let (_, text) = workit.text(work).unwrap();
+    let reviewed = Work { status: Status::InReview, ..workit.load().unwrap().works[work].clone() };
+    workit.request(Action::Apply { actor: Actor::Outside, id: work.clone(), work: reviewed, text }).unwrap();
+}
+
+/// What the Work's agent was told, once its screen shows it.
+fn told(workit: &Workit, work: &WorkId) -> String {
+    let sandbox = workit.load().unwrap().running[&Agent::Work(work.clone())].clone();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let screen = workit.peek(&sandbox).unwrap().lines().join("\n");
+        if screen.contains("told:") || Instant::now() > deadline {
+            return screen;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+#[test]
+fn a_work_in_review_finishes_when_its_pull_request_merges_until_dismissed() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut workit = start(&dir);
+    let id = with_work(&mut workit);
+    in_review(&mut workit, &id);
+    looked(&mut workit, State::Open, None);
+    looked(&mut workit, State::Merged, None);
+
+    let state = workit.load().unwrap();
+    assert_eq!(state.works[&id].status, Status::Done);
+    assert!(state.merged.contains(&id));
+    workit.dismiss(id.clone()).unwrap();
+    assert!(workit.load().unwrap().merged.is_empty());
+}
+
+#[test]
+fn failed_ci_starts_the_agent_on_the_news() {
+    let dir = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
+    let (mut workit, id) = active_work(&dir);
+    in_review(&mut workit, &id);
+    looked(&mut workit, State::Open, Some(Checks::Pending));
+    looked(&mut workit, State::Open, Some(Checks::Passed));
+    assert!(workit.load().unwrap().running.is_empty(), "passing CI asks nothing");
+
+    looked(&mut workit, State::Open, Some(Checks::Failed));
+    let screen = told(&workit, &id);
+    assert!(screen.contains(&format!("{THREAD}: CI failed")), "{screen}");
+}
+
+#[test]
+fn uncommitted_work_keeps_a_merged_work_open_for_its_agent() {
+    let dir = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
+    let (mut workit, id) = active_work(&dir);
+    std::fs::write(dir.path().join("home/workspaces").join(id.to_string()).join("left"), "").unwrap();
+    in_review(&mut workit, &id);
+    looked(&mut workit, State::Open, None);
+    looked(&mut workit, State::Merged, None);
+
+    assert_ne!(workit.load().unwrap().works[&id].status, Status::Done);
+    let screen = told(&workit, &id);
+    assert!(screen.contains(&format!("{THREAD}: merged")), "{screen}");
 }

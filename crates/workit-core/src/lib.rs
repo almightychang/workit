@@ -35,10 +35,13 @@ pub struct State {
     pub running: BTreeMap<Agent, SandboxId>,
     /// A person's shells, and the Work each is open in.
     pub shells: BTreeMap<SandboxId, WorkId>,
-    /// The forge pages each Work watches.
+    /// The forge threads each Work watches.
     pub links: BTreeSet<(WorkId, Url)>,
-    /// What workit last saw of each watched page.
+    /// What workit last saw of each watched thread.
     pub snapshots: BTreeMap<Url, watch::Snapshot>,
+    /// Works done because their pull requests merged, until a person
+    /// dismisses it.
+    pub merged: BTreeSet<WorkId>,
 }
 
 impl State {
@@ -48,6 +51,12 @@ impl State {
 
     pub fn is_finished(&self, id: &WorkId) -> bool {
         self.works.get(id).is_some_and(|work| work.status.is_finished())
+    }
+
+    /// The Works that wait for this one and for nothing else unfinished.
+    pub fn unblocked_by(&self, id: &WorkId) -> Vec<WorkId> {
+        let waiting = self.works.iter().filter(|(_, work)| work.relations.contains(&Relation::BlockedBy(id.clone())));
+        waiting.filter(|(_, work)| !self.is_blocked(work)).map(|(waiting, _)| waiting.clone()).collect()
     }
 
     /// Blocked while any of its blockers is unfinished.

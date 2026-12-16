@@ -87,14 +87,14 @@ enum Command {
     /// again resumes from its branch, and a person's shell in it ends. Refused while its agent
     /// runs, or while it has uncommitted changes
     Release { id: WorkId },
-    /// Watch an issue or a pull request on GitHub or GitLab for a Work, and print its page;
-    /// with no URL, print what the Work watches: page, state, checks, title. A pull request
+    /// Watch an issue or a pull request on GitHub or GitLab for a Work, and print its thread;
+    /// with no URL, print what the Work watches: thread, state, checks, title. A pull request
     /// made from the Work's branch is watched without asking. The server looks every few
     /// minutes while the Work is unfinished
     Watch { id: WorkId, url: Option<String> },
     /// Stop watching an issue or a pull request for a Work
     Unwatch { id: WorkId, url: String },
-    /// Print what changed on the pages a Work watches, oldest first: time, page, change.
+    /// Print what changed on the threads a Work watches, oldest first: time, thread, change.
     /// A change is `state <from> <to>`, `comments <added>` or `checks <from> <to>`
     Events { id: WorkId },
     /// Print the Work, sandbox and session this command runs in, from inside a sandbox;
@@ -302,13 +302,13 @@ fn execute(
         Command::Watch { id, url: None } => {
             let state = workit.load()?;
             state.work(&id)?;
-            for (_, page) in state.links.iter().filter(|(work, _)| *work == id) {
-                match state.snapshots.get(page) {
+            for (_, thread) in state.links.iter().filter(|(work, _)| *work == id) {
+                match state.snapshots.get(thread) {
                     Some(seen) => {
                         let checks = seen.checks.map_or("-".into(), |checks| checks.to_string());
-                        writeln!(out, "{page}\t{}\t{checks}\t{}", seen.state, seen.title)?
+                        writeln!(out, "{thread}\t{}\t{checks}\t{}", seen.state, seen.title)?
                     }
-                    None => writeln!(out, "{page}\t-\t-\t(not looked at yet)")?,
+                    None => writeln!(out, "{thread}\t-\t-\t(not looked at yet)")?,
                 }
             }
         }
@@ -318,7 +318,7 @@ fn execute(
         Command::Events { id } => {
             workit.load()?.work(&id)?;
             for seen in workit.changes(&id)? {
-                writeln!(out, "{}\t{}\t{}", seen.at.strftime("%Y-%m-%dT%H:%M:%SZ"), seen.page, seen.change)?;
+                writeln!(out, "{}\t{}\t{}", seen.at.strftime("%Y-%m-%dT%H:%M:%SZ"), seen.thread, seen.change)?;
             }
         }
         Command::Me => {

@@ -1,6 +1,6 @@
 //! What a request may ask of the state: each of the core's actions, as
 //! data. An action that changes a Work carries the text of the version it
-//! adds, so no Work changes without one; a look at a watched page adds what
+//! adds, so no Work changes without one; a look at a watched thread adds what
 //! changed on it.
 
 use std::collections::BTreeMap;
@@ -23,10 +23,13 @@ pub enum Action {
     /// The server came back: every agent that was running runs again, each
     /// in the new sandbox given for it.
     Restart { sandboxes: BTreeMap<Agent, SandboxId> },
-    Link { work: WorkId, page: Url },
-    Unlink { work: WorkId, page: Url },
-    /// What a watched page was found to be.
-    Observe { page: Url, snapshot: Snapshot },
+    Link { work: WorkId, thread: Url },
+    Unlink { work: WorkId, thread: Url },
+    /// What a watched thread was found to be.
+    Observe { thread: Url, snapshot: Snapshot },
+    /// The Work is through with its threads; it keeps its text.
+    Finish { id: WorkId, text: Text },
+    Dismiss(WorkId),
 }
 
 /// What a request keeps besides the state, for good.
@@ -49,9 +52,13 @@ impl Action {
                 work::apply(state, &actor, id.clone(), work)?;
                 return Ok(Record::Version(id, text));
             }
-            Action::Observe { page, snapshot } => {
-                let changes = watch::observe(state, page.clone(), snapshot);
-                return Ok(Record::Changes(page, changes));
+            Action::Finish { id, text } => {
+                watch::finish(state, id.clone())?;
+                return Ok(Record::Version(id, text));
+            }
+            Action::Observe { thread, snapshot } => {
+                let changes = watch::observe(state, thread.clone(), snapshot);
+                return Ok(Record::Changes(thread, changes));
             }
             Action::AddProject { id, project } => project::add(state, id, project)?,
             Action::Release(id) => workspace::release(state, id)?,
@@ -60,8 +67,9 @@ impl Action {
             Action::Stop(agent) => workspace::stop(state, agent)?,
             Action::Close(sandbox) => workspace::close(state, sandbox)?,
             Action::Restart { sandboxes } => workspace::restart(state, sandboxes)?,
-            Action::Link { work, page } => watch::link(state, work, page)?,
-            Action::Unlink { work, page } => watch::unlink(state, work, page)?,
+            Action::Link { work, thread } => watch::link(state, work, thread)?,
+            Action::Unlink { work, thread } => watch::unlink(state, work, thread)?,
+            Action::Dismiss(id) => watch::dismiss(state, id)?,
         }
         Ok(Record::Nothing)
     }

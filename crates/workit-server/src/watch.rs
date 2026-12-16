@@ -1,4 +1,4 @@
-//! Looking at the forge pages Works watch, every few minutes, on a thread
+//! Looking at the forge threads Works watch, every few minutes, on a thread
 //! of its own, so the event loop thread never waits on the web. A look also
 //! finds the pull requests made from each unfinished Work's branch. What it
 //! saw comes back through the inbox, and the core decides what changed.
@@ -6,7 +6,6 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::sync::mpsc::Sender;
-use std::thread;
 use std::time::{Duration, Instant};
 
 use workit_core::watch::{self, Snapshot};
@@ -19,18 +18,18 @@ use crate::event::{Ended, Event};
 /// How long after one look the next one starts.
 const EVERY: Duration = Duration::from_secs(5 * 60);
 
-/// The page of the issue or pull request at `url`, spelled the one way
-/// every address of it reads back as.
-pub fn page(url: &str) -> Result<Url, Refused> {
-    let thread: Thread = url.parse().map_err(|error| refused!("{error}"))?;
-    Ok(thread.to_string().as_str().into())
+/// The issue or pull request at `url`, spelled the one way every address
+/// of it reads back as.
+pub fn thread(url: &str) -> Result<Url, Refused> {
+    let on_forge: Thread = url.parse().map_err(|error| refused!("{error}"))?;
+    Ok(on_forge.to_string().as_str().into())
 }
 
 pub struct Watcher {
     forge: Arc<Forge>,
     inbox: Sender<Event>,
-    /// What each page was when last fetched, so an unchanged one costs
-    /// little; forgotten with the server, when every page is fetched anew.
+    /// What each thread was when last fetched, so an unchanged one costs
+    /// little; forgotten with the server, when every thread is fetched anew.
     memos: BTreeMap<Url, Memo>,
     schedule: Schedule,
 }
@@ -56,7 +55,7 @@ pub struct Looked {
 struct Schedule {
     due: Instant,
     looking: bool,
-    /// A page to look at came while a look ran, so the next is due at once.
+    /// A thread to look at came while a look ran, so the next is due at once.
     again: bool,
 }
 
@@ -120,7 +119,7 @@ impl Watcher {
             return Some(EVERY);
         }
         let (forge, inbox) = (self.forge.clone(), self.inbox.clone());
-        thread::spawn(move || {
+        std::thread::spawn(move || {
             let _ = inbox.send(Event::Ended(Ended::Looked(round.run(&forge))));
         });
         None
@@ -134,35 +133,35 @@ impl Watcher {
         looked.seen
     }
 
-    /// A new page to watch: the next look is due at once.
+    /// A new thread to watch: the next look is due at once.
     pub fn soon(&mut self) {
         self.schedule.soon(Instant::now());
     }
 
-    /// What a look at `state` asks of the forges. What was fetched of pages
-    /// no longer watched is dropped; a project not on a forge has no pull
+    /// What a look at `state` asks of the forges. What was fetched of
+    /// threads no longer watched is dropped; a project not on a forge has no pull
     /// requests.
     fn round(&mut self, state: &State) -> Round {
-        let pages = watch::pages(state);
-        self.memos.retain(|page, _| pages.contains(page));
-        let threads = pages.into_iter().filter_map(|page| Some((page.to_string().parse().ok()?, self.memos.get(&page).cloned(), page)));
+        let threads = watch::threads(state);
+        self.memos.retain(|thread, _| threads.contains(thread));
+        let threads = threads.into_iter().filter_map(|thread| Some((thread.to_string().parse().ok()?, self.memos.get(&thread).cloned(), thread)));
         let branches = watch::branches(state).into_iter().filter_map(|(work, url)| Some((work, url.to_string().parse().ok()?)));
-        Round { pages: threads.collect(), branches: branches.collect() }
+        Round { threads: threads.collect(), branches: branches.collect() }
     }
 }
 
 #[derive(Default)]
 struct Round {
-    pages: Vec<(Thread, Option<Memo>, Url)>,
+    threads: Vec<(Thread, Option<Memo>, Url)>,
     branches: Vec<(WorkId, Repository)>,
 }
 
 impl Round {
     fn is_empty(&self) -> bool {
-        self.pages.is_empty() && self.branches.is_empty()
+        self.threads.is_empty() && self.branches.is_empty()
     }
 
-    /// Asks the forges, page by page. A forge that asks to wait ends the
+    /// Asks the forges, thread by thread. A forge that asks to wait ends the
     /// look; any other failure skips only what failed.
     fn run(self, forge: &Forge) -> Looked {
         let mut looked = Looked { seen: Seen::default(), memos: Vec::new(), wait: EVERY };
@@ -173,13 +172,13 @@ impl Round {
                 Err(_) => {}
             }
         }
-        for (thread, last, page) in self.pages {
-            match forge.get(&thread, last.as_ref()) {
+        for (on_forge, last, thread) in self.threads {
+            match forge.get(&on_forge, last.as_ref()) {
                 Ok(memo) => {
                     if last.as_ref().map(Memo::snapshot) != Some(memo.snapshot()) {
-                        looked.seen.snapshots.push((page.clone(), memo.snapshot().clone()));
+                        looked.seen.snapshots.push((thread.clone(), memo.snapshot().clone()));
                     }
-                    looked.memos.push((page, memo));
+                    looked.memos.push((thread, memo));
                 }
                 Err(error) if looked.failed(&error) => return looked,
                 Err(_) => {}
@@ -215,7 +214,7 @@ mod tests {
     }
 
     #[test]
-    fn a_new_page_is_looked_at_soon_even_while_a_look_runs() {
+    fn a_new_thread_is_looked_at_soon_even_while_a_look_runs() {
         let now = Instant::now();
         let mut schedule = Schedule { due: now + EVERY, looking: false, again: false };
         schedule.soon(now);
@@ -227,8 +226,8 @@ mod tests {
     }
 
     #[test]
-    fn a_page_reads_back_as_its_one_spelling() {
-        assert_eq!(page("https://gitlab.com/group/name/-/work_items/3").unwrap(), Url::from("https://gitlab.com/group/name/-/issues/3"));
-        assert!(page("https://example.com/somewhere").is_err());
+    fn a_thread_reads_back_as_its_one_spelling() {
+        assert_eq!(thread("https://gitlab.com/group/name/-/work_items/3").unwrap(), Url::from("https://gitlab.com/group/name/-/issues/3"));
+        assert!(thread("https://example.com/somewhere").is_err());
     }
 }
