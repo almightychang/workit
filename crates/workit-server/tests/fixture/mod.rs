@@ -47,12 +47,16 @@ pub fn start_with(dir: &TempDir, claude: Option<Claude>) -> Workit {
     start_at(dir, dir.path().join("home"), claude)
 }
 
-/// Starts the server on `home`, its agent kept in `dir`.
+/// Starts the server on `home`, its agent kept in `dir`. The agent is
+/// written once: a server started again runs the same file, which a process
+/// still forking from the last server could hold open for writing.
 pub fn start_at(dir: &TempDir, home: PathBuf, claude: Option<Claude>) -> Workit {
     let agent = dir.path().join("agent");
-    let script = "#!/bin/sh\necho \"agent $1 $2\"\nprintf '%s\\n' \"$4\" | grep -E 'Your Work is|You are the Desk'\n[ -n \"$5\" ] && printf 'told: %s\\n' \"$(printf '%s' \"$5\" | tr -s '\\n' ' ')\"\nexec sh\n";
-    std::fs::write(&agent, script).unwrap();
-    std::fs::set_permissions(&agent, std::fs::Permissions::from_mode(0o755)).unwrap();
+    if !agent.exists() {
+        let script = "#!/bin/sh\necho \"agent $1 $2\"\nprintf '%s\\n' \"$4\" | grep -E 'Your Work is|You are the Desk'\n[ -n \"$5\" ] && printf 'told: %s\\n' \"$(printf '%s' \"$5\" | tr -s '\\n' ' ')\"\nexec sh\n";
+        std::fs::write(&agent, script).unwrap();
+        std::fs::set_permissions(&agent, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
     let programs = Programs { shell: vec!["bash".into(), "--norc".into(), "--noprofile".into()], agent: vec![agent.to_str().unwrap().into()], claude };
     Workit::start(home, programs).unwrap()
 }
