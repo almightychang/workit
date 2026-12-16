@@ -5,7 +5,7 @@ use ratatui::Frame as Screen;
 use ratatui::layout::{Constraint, Layout as Split, Margin, Position, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::symbols::scrollbar;
-use ratatui::text::{Line as Text, Span};
+use ratatui::text::{Line as Text, Span, Text as Lines};
 use ratatui::widgets::{
     Block, BorderType, Cell, Clear, Padding, Paragraph, Row, Scrollbar, ScrollbarOrientation, ScrollbarState, Table, TableState, Tabs, Wrap,
 };
@@ -30,6 +30,8 @@ const RULE: Color = Color::Indexed(237);
 const FOLDED: u16 = 5;
 /// The width of the sidebar beside the sandbox a person interacts with.
 const SIDEBAR: u16 = 24;
+/// The width of a project's column.
+const PROJECT: u16 = 15;
 
 /// Where a click in the sidebar goes: to a sandbox of the Work, or a new
 /// shell in it.
@@ -287,12 +289,14 @@ pub fn spot_at(app: &App, screen: Rect, column: u16, row: u16) -> Option<Spot> {
 
 fn layout<'a>(app: &'a App, body: Rect) -> Layout<'a> {
     let panel = |name: &str, icon: Option<Span<'static>>, lines: Vec<&'a Line>, area: Rect| {
-        Panel::new(name, icon, lines, app.selected.as_deref(), app.tab == Tab::Agents, area)
+        let mut panel = Panel::new(name, icon, lines, app.selected.as_deref(), app.tab == Tab::Agents, area);
+        let width = marks_width(app.tab, panel.rows());
+        panel.heights = panel.lines.iter().map(|line| height(&cells(app, app.tab, line, 0, width))).collect();
+        panel
     };
     match app.tab {
         Tab::Inbox => {
             let mut inbox = panel("Inbox", None, app.inbox(), body);
-            inbox.heights = inbox.lines.iter().map(|line| 1 + details(app, line).len() as u16).collect();
             inbox.ruled = true;
             Layout { panels: vec![inbox], folds: Vec::new() }
         }
@@ -380,9 +384,9 @@ fn draw_panel(screen: &mut Screen, app: &App, panel: &Panel, tick: usize) {
     };
     let block = Block::bordered().border_type(BorderType::Rounded).border_style(border).title(panel.title.clone());
     let fields = fields(tab);
+    let width = marks_width(tab, panel.rows());
     let rows = panel.lines.iter().enumerate().map(|(at, line)| {
-        let details = if tab == Tab::Inbox { details(app, line) } else { Vec::new() };
-        Row::new(cells(tab, line, tick, details)).height(panel.heights[at]).bottom_margin(u16::from(panel.ruled))
+        Row::new(cells(app, tab, line, tick, width).into_iter().map(Cell::from)).height(panel.heights[at]).bottom_margin(u16::from(panel.ruled))
     });
     let mut table = Table::new(rows, fields.iter().map(|field| field.0))
         .block(block)
@@ -406,7 +410,7 @@ fn draw_panel(screen: &mut Screen, app: &App, panel: &Panel, tick: usize) {
     }
     let tall = (0..panel.lines.len()).map(|at| panel.pitch(at)).sum::<u16>() > rows.height + u16::from(panel.ruled);
     if tall {
-        let mut scrolled = ScrollbarState::new(panel.lines.len() - usize::from(rows.height)).position(panel.skip());
+        let mut scrolled = ScrollbarState::new(panel.lines.len().saturating_sub(usize::from(rows.height))).position(panel.skip());
         let bar = Scrollbar::new(ScrollbarOrientation::VerticalRight).symbols(scrollbar::VERTICAL).begin_symbol(None).end_symbol(None);
         screen.render_stateful_widget(bar, Rect { y: rows.y, height: rows.height, ..panel.area }, &mut scrolled);
     }
@@ -422,52 +426,70 @@ fn fields(tab: Tab) -> Vec<(Constraint, Text<'static>)> {
     let right = |width: u16, label: &'static str| (Constraint::Length(width), Text::raw(label).right_aligned());
     let id = left(WorkId::LEN as u16, "");
     let title = (Constraint::Fill(1), Text::default());
-    let work = [left(1, ""), left(1, ""), id.clone(), left(15, ""), title.clone()];
+    let work = [left(1, ""), left(1, ""), id.clone(), left(PROJECT, ""), title.clone()];
     match tab {
         Tab::Works => vec![left(1, ""), id, title],
-        Tab::Inbox => vec![left(1, ""), left(2, ""), id, left(15, ""), title, right(4, "")],
+        Tab::Inbox => vec![left(1, ""), left(2, ""), id, left(PROJECT, ""), title, right(4, "")],
         Tab::Agents => [work.to_vec(), vec![left(8, "agent"), right(3, "sbx"), right(5, "up"), right(5, "cpu"), right(6, "mem"), right(6, "disk")]].concat(),
     }
 }
 
-/// A Work's cells in a view's table, as `fields` lays them out.
-/// `details` go under the title of a row the Inbox opens.
-fn cells(tab: Tab, line: &Line, tick: usize, details: Vec<Text<'static>>) -> Vec<Cell<'static>> {
+/// A Work's cells in a view's table, as `fields` lays them out: the
+/// threads it watches under its project, no wider than `marks_width`, and
+/// in the Inbox what a person needs to act under its title.
+fn cells(app: &App, tab: Tab, line: &Line, tick: usize, marks_width: u16) -> Vec<Lines<'static>> {
     let agent = icon(attention(line), tick);
-    let work = || [agent.clone().into(), progress(line.status).into(), work_id(line).into(), Span::styled(line.project.clone(), Color::Magenta).into(), Cell::from(titled(line))];
+    let project = Span::styled(line.project.clone(), Color::Magenta);
+    let under = |head: Text<'static>| Lines::from([vec![head], marks(line, marks_width)].concat());
+    let title = Text::raw(line.title.clone());
     match tab {
-        Tab::Works => vec![agent.clone().into(), work_id(line).into(), Text::from([vec![Span::styled(format!("{} ", line.project), Color::Magenta)], titled(line).spans].concat()).into()],
+        Tab::Works => vec![agent.into(), work_id(line).into(), under(Text::from(vec![project, Span::raw(format!(" {}", line.title))]))],
         Tab::Inbox => {
             let waiting = line.inbox.as_ref();
             let action = waiting.map_or("", |waiting| asks(waiting.action));
             let unseen = waiting.is_some_and(|waiting| !waiting.seen);
-            let title = if unseen { titled(line).patch_style(Modifier::BOLD) } else { titled(line) };
+            let title = if unseen { title.patch_style(Modifier::BOLD) } else { title };
             let working = attention(line) == Some(Attention::Leave);
             vec![
-                if working { agent.into() } else { Span::raw("").into() },
-                Span::raw(action).into(),
+                if working { agent.into() } else { Lines::default() },
+                Lines::raw(action),
                 work_id(line).into(),
-                Span::styled(line.project.clone(), Color::Magenta).into(),
-                Cell::from(ratatui::text::Text::from([vec![title], details].concat())),
-                Text::styled(waiting.map_or(String::new(), |waiting| ago(waiting.ago)), DIM).right_aligned().into(),
+                under(project.into()),
+                Lines::from([vec![title], details(app, line)].concat()),
+                Lines::styled(waiting.map_or(String::new(), |waiting| ago(waiting.ago)), DIM).right_aligned(),
             ]
         }
         Tab::Agents => {
-            let (agent, workspace) = (line.agent.as_ref(), line.workspace.as_ref());
-            let right = |text: String| Cell::from(Text::raw(text).right_aligned());
-            [
-                work().to_vec(),
-                vec![
-                    Cell::from(agent.map_or("-".into(), |agent| agent.program.clone())),
-                    right(workspace.map_or(0, |workspace| workspace.sandboxes).to_string()),
-                    right(agent.map_or("-".into(), |agent| ago(agent.running))),
-                    right(workspace.and_then(|workspace| workspace.cpu).map_or("-".into(), |cpu| format!("{cpu}%"))),
-                    right(bytes(workspace.and_then(|workspace| workspace.memory))),
-                    right(bytes(workspace.and_then(|workspace| workspace.disk))),
-                ],
+            let (program, workspace) = (line.agent.as_ref(), line.workspace.as_ref());
+            let right = |text: String| Lines::raw(text).right_aligned();
+            vec![
+                agent.into(),
+                progress(line.status).into(),
+                work_id(line).into(),
+                under(project.into()),
+                title.into(),
+                Lines::raw(program.map_or("-".into(), |agent| agent.program.clone())),
+                right(workspace.map_or(0, |workspace| workspace.sandboxes).to_string()),
+                right(program.map_or("-".into(), |agent| ago(agent.running))),
+                right(workspace.and_then(|workspace| workspace.cpu).map_or("-".into(), |cpu| format!("{cpu}%"))),
+                right(bytes(workspace.and_then(|workspace| workspace.memory))),
+                right(bytes(workspace.and_then(|workspace| workspace.disk))),
             ]
-            .concat()
         }
+    }
+}
+
+/// How many lines a row of these cells takes: as many as its tallest.
+fn height(cells: &[Lines]) -> u16 {
+    cells.iter().map(Lines::height).max().unwrap_or(1) as u16
+}
+
+/// How wide the marks under a Work's project may run: its project's
+/// column, or in Works the card that holds its project and title.
+fn marks_width(tab: Tab, rows: Rect) -> u16 {
+    match tab {
+        Tab::Works => Split::horizontal(fields(tab).into_iter().map(|(width, _)| width)).spacing(1).split(rows).last().map_or(0, |card| card.width),
+        Tab::Inbox | Tab::Agents => PROJECT,
     }
 }
 
@@ -481,10 +503,18 @@ fn named(line: &Line) -> Text<'static> {
     Text::from(vec![Span::raw(" "), work_id(line), Span::raw(format!(" {} ", line.title))])
 }
 
-/// The Work's title, then the threads it watches as marks.
-fn titled(line: &Line) -> Text<'static> {
-    let marks = line.threads.iter().flat_map(|thread| [Span::raw("  "), Span::styled(format!("#{}", thread.number), Color::Cyan), seen(thread)]);
-    Text::from([vec![Span::raw(line.title.clone())], marks.collect()].concat())
+/// The threads a Work watches as marks, laid in lines no wider than
+/// `width`; a mark is never split across two.
+fn marks(line: &Line, width: u16) -> Vec<Text<'static>> {
+    let mut lines: Vec<Text<'static>> = Vec::new();
+    for thread in &line.threads {
+        let mark = Text::from(vec![Span::styled(format!("#{}", thread.number), Color::Cyan), seen(thread)]);
+        match lines.last_mut() {
+            Some(last) if last.width() + 2 + mark.width() <= usize::from(width) => last.spans.extend([Span::raw("  ")].into_iter().chain(mark.spans)),
+            _ => lines.push(mark),
+        }
+    }
+    lines
 }
 
 /// How a thread stands, as a mark after its number: merged or closed, else
@@ -800,13 +830,49 @@ mod tests {
         assert!(find(&buffer, "╭ shell ").is_some());
     }
 
+    /// What the screen shows on row `y`.
+    fn row(buffer: &Buffer, y: u16) -> String {
+        (0..buffer.area.width).map(|x| buffer[(x, y)].symbol()).collect()
+    }
+
     #[test]
-    fn a_work_shows_how_its_threads_stand_after_its_title_in_every_view() {
+    fn a_work_shows_how_its_threads_stand_under_its_project_in_every_view() {
         let mut app = inbox();
-        watching(&mut app, "short", vec![pull(12, ThreadState::Open, Some(Checks::Failed)), pull(13, ThreadState::Merged, None)]);
-        assert!(find(&drawn(&app), "#12 ✗  #13 ⇡").is_some(), "the Inbox");
+        app.lines.iter_mut().find(|line| line.id == "long").unwrap().project = "proj".into();
+        watching(&mut app, "long", vec![pull(12, ThreadState::Open, Some(Checks::Failed)), pull(13, ThreadState::Merged, None)]);
+        for tab in [Tab::Inbox, Tab::Works, Tab::Agents] {
+            app.update(Input::Tab(tab));
+            app.selected = None;
+            let buffer = drawn(&app);
+            let (x, y) = find(&buffer, "proj").unwrap();
+            assert_eq!(find(&buffer, "#12 ✗  #13 ⇡"), Some((x, y + 1)), "{tab:?}");
+            assert!(!row(&buffer, y).contains("#12"), "{tab:?}: the title's row holds no marks");
+            if tab == Tab::Inbox {
+                assert!(!buffer[(x, y + 1)].modifier.contains(Modifier::BOLD), "an unseen row's marks are not bold");
+            }
+        }
+    }
+
+    #[test]
+    fn marks_wider_than_the_project_column_go_on_whole_to_the_next_line() {
+        let mut app = inbox();
+        let threads = vec![pull(12, ThreadState::Open, Some(Checks::Failed)), pull(13, ThreadState::Merged, None), pull(1400, ThreadState::Open, Some(Checks::Passed)), pull(15, ThreadState::Open, None)];
+        app.lines.iter_mut().find(|line| line.id == "long").unwrap().project = "proj".into();
+        watching(&mut app, "long", threads);
+        let buffer = drawn(&app);
+        let (x, y) = find(&buffer, "proj").unwrap();
+        assert_eq!(find(&buffer, "#12 ✗  #13 ⇡"), Some((x, y + 1)));
+        assert_eq!(find(&buffer, "#1400 ✓  #15"), Some((x, y + 2)));
+        assert_eq!(work_at(&app, SCREEN, x, y + 2).as_deref(), Some("long"), "the row is as tall as its marks");
+    }
+
+    #[test]
+    fn a_work_without_threads_keeps_its_row_one_line_high() {
+        let mut app = app();
         app.update(Input::Tab(Tab::Works));
-        assert!(find(&drawn(&app), "#12 ✗  #13 ⇡").is_some(), "Works");
+        let buffer = drawn(&app);
+        let [(_, work), (_, long)] = ["p work", "p long"].map(|name| find(&buffer, name).unwrap());
+        assert_eq!(work.abs_diff(long), 1);
     }
 
     #[test]
