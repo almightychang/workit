@@ -253,6 +253,17 @@ fn the_desk_works_in_its_own_folder_and_resumes_after_a_restart() {
 }
 
 #[test]
+fn claude_code_draws_fullscreen_even_once_it_gave_fullscreen_up_on_this_machine() {
+    let dir = workdir();
+    let mut workit = start(&dir);
+    let sandbox = workit.launch(Agent::Desk).unwrap();
+    wait_for_screen(&workit, &sandbox, "You are the Desk");
+    workit.input(&sandbox, b"echo $CLAUDE_CODE_NO_FLICKER > flicker\n".to_vec()).unwrap();
+    let flicker = dir.path().join("home/desk/flicker");
+    assert!(eventually(|| std::fs::read_to_string(&flicker).is_ok_and(|text| text == "1\n")));
+}
+
+#[test]
 fn the_desk_greets_no_one_once_there_is_a_project() {
     let dir = workdir();
     let (mut workit, _) = active_work(&dir);
