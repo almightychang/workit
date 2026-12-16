@@ -23,7 +23,7 @@ fn workdir() -> TempDir {
 }
 
 fn screen_text(workit: &Workit, sandbox: &SandboxId) -> String {
-    let frame = workit.terminal(sandbox).unwrap().frame().unwrap();
+    let frame = workit.terminal(sandbox).unwrap().handle.frame().unwrap();
     let rows = frame.cells.chunks(usize::from(frame.cols));
     rows.map(|row| row.iter().map(|cell| cell.text.as_str()).collect::<String>()).collect::<Vec<_>>().join("\n")
 }
@@ -48,7 +48,7 @@ fn a_sandbox_writes_only_to_its_workspace() {
 
     let outside = dir.path().join("outside");
     let command = format!("touch inside {}; echo done-in-$WORKIT_SANDBOX\r", outside.display());
-    workit.terminal(&sandbox).unwrap().input(command.into_bytes());
+    workit.terminal(&sandbox).unwrap().handle.input(command.into_bytes());
     let text = wait_for_screen(&workit, &sandbox, "done-in-x1");
 
     assert!(text.contains("done-in-x1"), "{text}");
@@ -62,7 +62,7 @@ fn a_program_reports_its_status_and_has_its_question_answered() {
     let (mut workit, id) = active_work(&dir);
     let sandbox = SandboxId::from("x1");
     workit.request(Action::OpenShell { sandbox: sandbox.clone(), work: id.clone() }).unwrap();
-    let terminal = workit.terminal(&sandbox).unwrap();
+    let terminal = &workit.terminal(&sandbox).unwrap().handle;
 
     terminal.input(b"printf '\\033]7501;state=blocked:kind=question\\007'\r".to_vec());
     let deadline = Instant::now() + PATIENCE;
@@ -142,7 +142,7 @@ fn a_sandbox_closes_when_its_program_ends() {
     let sandbox = SandboxId::from("x1");
     workit.request(Action::OpenShell { sandbox: sandbox.clone(), work: id.clone() }).unwrap();
 
-    workit.terminal(&sandbox).unwrap().input(b"exit\r".to_vec());
+    workit.terminal(&sandbox).unwrap().handle.input(b"exit\r".to_vec());
 
     assert_eq!(close_exited(&mut workit, PATIENCE), Some(sandbox.clone()));
     assert!(workit.load().unwrap().sandboxes().is_empty());

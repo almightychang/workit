@@ -4,6 +4,7 @@
 
 use std::collections::BTreeMap;
 use std::sync::mpsc::Sender;
+use std::sync::{Arc, Mutex};
 
 use portable_pty::CommandBuilder;
 
@@ -11,7 +12,7 @@ use crate::Error;
 use crate::claude::Claude;
 use crate::event::{Ended, Event};
 use workit_core::{Agent, Program, SandboxId, State};
-use crate::terminal::Terminal;
+use crate::terminal::{Handle, Terminal};
 use crate::usage;
 
 /// What a Work's agent is told about workit on every launch, for its Work `{work}`.
@@ -72,8 +73,13 @@ pub struct Exit {
     run: u64,
 }
 
+/// Each open sandbox's terminal, for the connections to reach without
+/// waiting on the event loop thread.
+pub type Terminals = Arc<Mutex<BTreeMap<SandboxId, Handle>>>;
+
 pub struct Sandboxes {
     open: BTreeMap<SandboxId, (u64, Terminal)>,
+    reachable: Terminals,
     runs: u64,
     inbox: Sender<Event>,
 }
@@ -81,7 +87,7 @@ pub struct Sandboxes {
 impl Sandboxes {
     /// Sandboxes whose programs, when they end, say so in the inbox.
     pub fn new(inbox: Sender<Event>) -> Sandboxes {
-        Sandboxes { open: BTreeMap::new(), runs: 0, inbox }
+        Sandboxes { open: BTreeMap::new(), reachable: Terminals::default(), runs: 0, inbox }
     }
 
     /// Runs `program` confined to the mounts. The sandbox counts as open
@@ -101,10 +107,12 @@ impl Sandboxes {
     }
 
     pub fn keep(&mut self, started: Started) {
+        self.reachable.lock().unwrap().insert(started.sandbox.clone(), started.terminal.handle.clone());
         self.open.insert(started.sandbox, (started.run, started.terminal));
     }
 
     pub fn end(&mut self, sandbox: &SandboxId) {
+        self.reachable.lock().unwrap().remove(sandbox);
         self.open.remove(sandbox);
     }
 
@@ -113,6 +121,10 @@ impl Sandboxes {
     pub fn holding(&self, pid: u32) -> Option<SandboxId> {
         let programs: BTreeMap<u32, &SandboxId> = self.open.iter().filter_map(|(sandbox, (_, terminal))| Some((terminal.pid?, sandbox))).collect();
         usage::ancestry(pid).iter().find_map(|pid| programs.get(pid)).map(|sandbox| (*sandbox).clone())
+    }
+
+    pub fn reachable(&self) -> Terminals {
+        self.reachable.clone()
     }
 
     pub fn terminal(&self, sandbox: &SandboxId) -> Option<&Terminal> {

@@ -98,6 +98,10 @@ pub fn until_ended<T>(workit: &mut Workit, patience: Duration, wanted: impl Fn(&
                 workit.reported(sandbox, status).unwrap();
                 continue;
             }
+            Event::Seen(sandbox) => {
+                workit.seen(&sandbox).unwrap();
+                continue;
+            }
             Event::Asked { .. } => unreachable!("no client asks in a test"),
         };
         let found = wanted(&ended);

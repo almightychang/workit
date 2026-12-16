@@ -29,7 +29,7 @@ const SCROLLBACK: usize = 10_000;
 const CELL: (u32, u32) = (8, 16);
 
 pub struct Terminal {
-    inbox: Sender<Message>,
+    pub handle: Handle,
     killer: Box<dyn ChildKiller + Send + Sync>,
     /// The program's process, outside the sandbox's namespace.
     pub pid: Option<u32>,
@@ -85,11 +85,21 @@ impl Terminal {
         });
         let (ready, started) = mpsc::channel();
         thread::spawn(move || own(pair.master, writer, messages, ready, reported));
-        let terminal = Terminal { inbox, killer, pid, started: Instant::now() };
+        let terminal = Terminal { handle: Handle { inbox }, killer, pid, started: Instant::now() };
         started.recv().map_err(|_| stopped())??;
         Ok(terminal)
     }
 
+}
+
+/// What reaches a terminal from any thread: its screen, and what is typed
+/// and clicked into it. It does not keep the program running.
+#[derive(Clone)]
+pub struct Handle {
+    inbox: Sender<Message>,
+}
+
+impl Handle {
     pub fn input(&self, bytes: Vec<u8>) {
         let _ = self.inbox.send(Message::Input(bytes));
     }

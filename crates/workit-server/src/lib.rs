@@ -277,7 +277,7 @@ impl Workit {
             sandbox: sandbox.to_string(),
             program: program.clone().unwrap_or_default(),
             running: terminal.started.elapsed().as_secs(),
-            status: terminal.status()?.map(|report| workit_protocol::Report {
+            status: terminal.handle.status()?.map(|report| workit_protocol::Report {
                 status: report.status,
                 ago: report.since.elapsed().as_secs(),
                 seen: report.seen,
@@ -344,12 +344,18 @@ impl Workit {
     /// person sees its agent.
     pub fn screen(&mut self, sandbox: &SandboxId, cols: u16, rows: u16) -> Result<Frame, Error> {
         let terminal = self.terminal(sandbox).ok_or(refused!("sandbox {sandbox} is not open"))?;
-        terminal.resize(cols, rows);
-        let frame = terminal.frame()?;
+        terminal.handle.resize(cols, rows);
+        let frame = terminal.handle.frame()?;
+        self.seen(sandbox)?;
+        Ok(frame)
+    }
+
+    /// A person saw the sandbox's screen: what its Work waits for is seen.
+    pub fn seen(&mut self, sandbox: &SandboxId) -> Result<(), Error> {
         if self.store.is_unseen(sandbox)? {
             self.request(Action::See(sandbox.clone()))?;
         }
-        Ok(frame)
+        Ok(())
     }
 
     /// The sandbox's program reported a new status: its Work waits for a
@@ -366,31 +372,36 @@ impl Workit {
 
     /// The sandbox's screen, read without counting as a person seeing it.
     pub fn peek(&self, sandbox: &SandboxId) -> Result<Frame, Error> {
-        self.terminal(sandbox).ok_or(refused!("sandbox {sandbox} is not open"))?.peek()
+        self.terminal(sandbox).ok_or(refused!("sandbox {sandbox} is not open"))?.handle.peek()
     }
 
     /// Pastes the text into the sandbox's program and presses Enter: an agent
     /// reads it, a shell runs it.
     pub fn poke(&self, sandbox: &SandboxId, text: &str) -> Result<(), Error> {
         let terminal = self.terminal(sandbox).ok_or(refused!("sandbox {sandbox} is not open"))?;
-        if !terminal.paste(text)? {
+        if !terminal.handle.paste(text)? {
             return Err(refused!("the program in sandbox {sandbox} takes no pastes").into());
         }
         Ok(())
     }
 
     pub fn input(&self, sandbox: &SandboxId, bytes: Vec<u8>) -> Result<(), Error> {
-        self.terminal(sandbox).ok_or(refused!("sandbox {sandbox} is not open"))?.input(bytes);
+        self.terminal(sandbox).ok_or(refused!("sandbox {sandbox} is not open"))?.handle.input(bytes);
         Ok(())
     }
 
     pub fn mouse(&self, sandbox: &SandboxId, mouse: Mouse) -> Result<(), Error> {
-        self.terminal(sandbox).ok_or(refused!("sandbox {sandbox} is not open"))?.mouse(mouse);
+        self.terminal(sandbox).ok_or(refused!("sandbox {sandbox} is not open"))?.handle.mouse(mouse);
         Ok(())
     }
 
     pub fn terminal(&self, sandbox: &SandboxId) -> Option<&Terminal> {
         self.sandboxes.terminal(sandbox)
+    }
+
+    /// The open sandboxes' terminals, for the connections to reach directly.
+    pub fn terminals(&self) -> sandbox::Terminals {
+        self.sandboxes.reachable()
     }
 
     /// Where clients' requests and the ends of the server's own work go, for

@@ -16,6 +16,8 @@ pub enum Event {
     Asked { peer: Option<u32>, ask: Ask, reply: oneshot::Sender<Reply> },
     /// A sandbox's program reported a new status.
     Reported { sandbox: SandboxId, status: ProgramStatus },
+    /// A person was shown a sandbox's screen.
+    Seen(SandboxId),
     Ended(Ended),
 }
 

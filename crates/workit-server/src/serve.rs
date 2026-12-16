@@ -1,8 +1,10 @@
 //! The server process. Connections are read on a tokio runtime; the
 //! `Workit` lives on the event loop thread, which takes their requests and
-//! the ends of the server's own work from one inbox, one at a time. Who asks
-//! is the server's to tell: the process at the other end of the connection,
-//! and the sandbox it runs in, if any.
+//! the ends of the server's own work from one inbox, one at a time. What
+//! only reads or types into a sandbox's terminal goes to the terminal
+//! straight from the connection, so a person interacting never waits behind
+//! a request. Who asks is the server's to tell: the process at the other
+//! end of the connection, and the sandbox it runs in, if any.
 
 use std::fs::File;
 use std::io::{self, Write};
@@ -16,11 +18,11 @@ use rustix::process::{Pid, Signal, kill_process};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{UnixListener, UnixStream};
 use tokio::sync::oneshot;
-use workit_protocol::{Ask, Command, Output, Reply, Request, decode, encode};
+use workit_protocol::{Ask, Command, Mouse, Output, Reply, Request, decode, encode};
 
 use workit_core::SandboxId;
 
-use crate::sandbox::Programs;
+use crate::sandbox::{Programs, Terminals};
 use crate::{Error, Event, Workit};
 
 /// Held by the running server, with its process id written in it.
@@ -67,7 +69,7 @@ pub fn serve(
     let socket = workit_protocol::socket(&home);
     let (started, start) = mpsc::channel();
     thread::spawn(move || event_loop(home, programs, run, started));
-    let inbox = start.recv().expect("the event loop thread reports how it started")?;
+    let (inbox, terminals) = start.recv().expect("the event loop thread reports how it started")?;
 
     if socket.exists() {
         std::fs::remove_file(&socket)?;
@@ -78,9 +80,9 @@ pub fn serve(
         let listener = UnixListener::bind(&socket)?;
         loop {
             let (stream, _) = listener.accept().await?;
-            let inbox = inbox.clone();
+            let (inbox, terminals) = (inbox.clone(), terminals.clone());
             tokio::spawn(async move {
-                if let Err(error) = answer(stream, inbox, build).await {
+                if let Err(error) = answer(stream, inbox, terminals, build).await {
                     eprintln!("workit server: {error}");
                 }
             });
@@ -90,12 +92,12 @@ pub fn serve(
 
 /// Starts the `Workit`, hands its inbox to the connections, and takes one
 /// event at a time for as long as the server runs.
-fn event_loop(home: PathBuf, programs: Programs, mut run: impl Run, started: Sender<Result<Sender<Event>, Error>>) {
+fn event_loop(home: PathBuf, programs: Programs, mut run: impl Run, started: Sender<Result<(Sender<Event>, Terminals), Error>>) {
     let mut workit = match Workit::start(home, programs) {
         Ok(workit) => workit,
         Err(error) => return started.send(Err(error)).unwrap_or(()),
     };
-    started.send(Ok(workit.inbox())).unwrap_or(());
+    started.send(Ok((workit.inbox(), workit.terminals()))).unwrap_or(());
     while let Some(event) = workit.next(None) {
         match event {
             Event::Asked { peer, ask, reply } => {
@@ -104,6 +106,11 @@ fn event_loop(home: PathBuf, programs: Programs, mut run: impl Run, started: Sen
             }
             Event::Reported { sandbox, status } => {
                 if let Err(error) = workit.reported(sandbox, status) {
+                    eprintln!("workit server: {error}");
+                }
+            }
+            Event::Seen(sandbox) => {
+                if let Err(error) = workit.seen(&sandbox) {
                     eprintln!("workit server: {error}");
                 }
             }
@@ -140,7 +147,7 @@ fn opened(sandbox: SandboxId) -> Reply {
 }
 
 /// Answers the connection's requests until the client closes it.
-async fn answer(mut stream: UnixStream, inbox: Sender<Event>, build: u64) -> io::Result<()> {
+async fn answer(mut stream: UnixStream, inbox: Sender<Event>, terminals: Terminals, build: u64) -> io::Result<()> {
     let peer = stream.peer_cred()?.pid().and_then(|pid| u32::try_from(pid).ok());
     loop {
         let length = match stream.read_u32_le().await {
@@ -152,13 +159,63 @@ async fn answer(mut stream: UnixStream, inbox: Sender<Event>, build: u64) -> io:
         stream.read_exact(&mut body).await?;
         let request: Request = decode(&body)?;
         let reply = if request.build == build {
-            let (reply, replied) = oneshot::channel();
-            let stopped = || io::Error::other("the server stopped");
-            inbox.send(Event::Asked { peer, ask: request.ask, reply }).map_err(|_| stopped())?;
-            replied.await.map_err(|_| stopped())?
+            match at_terminal(&terminals, &inbox, request.ask).await {
+                Ok(reply) => reply,
+                Err(ask) => {
+                    let (reply, replied) = oneshot::channel();
+                    let stopped = || io::Error::other("the server stopped");
+                    inbox.send(Event::Asked { peer, ask, reply }).map_err(|_| stopped())?;
+                    replied.await.map_err(|_| stopped())?
+                }
+            }
         } else {
             Reply::Refused("the server runs another build of workit; run `workit server stop` and try again".into())
         };
         stream.write_all(&encode(&reply)).await?;
     }
+}
+
+/// What a request asks of a sandbox's terminal alone.
+enum Reach {
+    Screen { cols: u16, rows: u16 },
+    Peek,
+    Input(Vec<u8>),
+    Mouse(Mouse),
+}
+
+/// Answers what only reads or types into a sandbox's terminal, off the
+/// event loop thread; any other request is handed back. A screen shown is
+/// told to the event loop afterwards, so its Work's wait counts as seen.
+async fn at_terminal(terminals: &Terminals, inbox: &Sender<Event>, ask: Ask) -> Result<Reply, Ask> {
+    let (sandbox, reach) = match ask {
+        Ask::Screen { sandbox, cols, rows } => (sandbox, Reach::Screen { cols, rows }),
+        Ask::Peek { sandbox } => (sandbox, Reach::Peek),
+        Ask::Input { sandbox, bytes } => (sandbox, Reach::Input(bytes)),
+        Ask::Mouse { sandbox, mouse } => (sandbox, Reach::Mouse(mouse)),
+        ask => return Err(ask),
+    };
+    let sandbox = SandboxId::from(sandbox.as_str());
+    let Some(terminal) = terminals.lock().unwrap().get(&sandbox).cloned() else {
+        return Ok(Reply::Refused(format!("sandbox {sandbox} is not open")));
+    };
+    let inbox = inbox.clone();
+    let reached = tokio::task::spawn_blocking(move || match reach {
+        Reach::Screen { cols, rows } => {
+            terminal.resize(cols, rows);
+            let frame = terminal.frame()?;
+            inbox.send(Event::Seen(sandbox)).unwrap_or(());
+            Ok(Reply::Screen(frame))
+        }
+        Reach::Peek => terminal.peek().map(Reply::Screen),
+        Reach::Input(bytes) => {
+            terminal.input(bytes);
+            Ok(Reply::Done)
+        }
+        Reach::Mouse(mouse) => {
+            terminal.mouse(mouse);
+            Ok(Reply::Done)
+        }
+    });
+    let replied: Result<Reply, Error> = reached.await.unwrap_or_else(|error| Err(io::Error::other(error).into()));
+    Ok(replied.unwrap_or_else(|error| Reply::Refused(error.to_string())))
 }
