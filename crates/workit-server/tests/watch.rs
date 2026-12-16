@@ -78,11 +78,11 @@ fn looked(workit: &mut Workit, state: State, checks: Option<Checks>) {
     workit.take_in(Seen { snapshots: vec![(THREAD.into(), snapshot)], ..Seen::default() }).unwrap();
 }
 
-/// The Work's pull request is at `THREAD`, and a person reviews it.
-fn in_review(workit: &mut Workit, work: &WorkId) {
+/// The Work's pull request is at `THREAD`, and the Work waits for an answer on it.
+fn sent_out(workit: &mut Workit, work: &WorkId) {
     workit.watch(work.clone(), THREAD).unwrap();
     let (_, text) = workit.text(work).unwrap();
-    let reviewed = Work { status: Status::InReview, ..workit.load().unwrap().works[work].clone() };
+    let reviewed = Work { status: Status::Outbound, ..workit.load().unwrap().works[work].clone() };
     workit.request(Action::Apply { actor: Actor::Outside, id: work.clone(), work: reviewed, text }).unwrap();
 }
 
@@ -100,31 +100,36 @@ fn told(workit: &Workit, work: &WorkId) -> String {
 }
 
 #[test]
-fn a_work_in_review_finishes_when_its_pull_request_merges_until_dismissed() {
+fn an_outbound_work_finishes_when_its_pull_request_merges_until_dismissed() {
     let dir = tempfile::tempdir().unwrap();
     let mut workit = start(&dir);
     let id = with_work(&mut workit);
-    in_review(&mut workit, &id);
+    sent_out(&mut workit, &id);
     looked(&mut workit, State::Open, None);
     looked(&mut workit, State::Merged, None);
 
     let state = workit.load().unwrap();
     assert_eq!(state.works[&id].status, Status::Done);
     assert_eq!(state.inbox[&id].action, RequiredAction::Ack);
+    let versions = workit.versions(&id).unwrap();
+    let [.., sent, done] = versions.as_slice() else { panic!("finishing is a revision") };
+    assert_eq!((sent.work.status, done.work.status), (Status::Outbound, Status::Done));
+    assert_eq!(done.text, sent.text, "finishing keeps the text");
     workit.dismiss(id.clone()).unwrap();
     assert!(workit.load().unwrap().inbox.is_empty());
 }
 
 #[test]
-fn failed_ci_starts_the_agent_on_the_news() {
+fn failed_ci_puts_the_work_back_in_processing_and_starts_its_agent_on_the_news() {
     let dir = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
     let (mut workit, id) = active_work(&dir);
-    in_review(&mut workit, &id);
+    sent_out(&mut workit, &id);
     looked(&mut workit, State::Open, Some(Checks::Pending));
     looked(&mut workit, State::Open, Some(Checks::Passed));
     assert!(workit.load().unwrap().running.is_empty(), "passing CI asks nothing");
 
     looked(&mut workit, State::Open, Some(Checks::Failed));
+    assert_eq!(workit.load().unwrap().works[&id].status, Status::Processing, "the answer is the agent's to work on");
     let screen = told(&workit, &id);
     assert!(screen.contains(&format!("{THREAD}: CI failed")), "{screen}");
     let failed = Change::Checks { from: Some(Checks::Passed), to: Some(Checks::Failed) };
@@ -136,7 +141,7 @@ fn uncommitted_work_keeps_a_merged_work_open_for_its_agent() {
     let dir = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
     let (mut workit, id) = active_work(&dir);
     std::fs::write(dir.path().join("home/workspaces").join(id.to_string()).join("left"), "").unwrap();
-    in_review(&mut workit, &id);
+    sent_out(&mut workit, &id);
     looked(&mut workit, State::Open, None);
     looked(&mut workit, State::Merged, None);
 

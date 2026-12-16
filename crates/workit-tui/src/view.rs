@@ -447,12 +447,11 @@ fn project(line: &Line) -> &str {
 /// How far the Work has come, as a clock face filling up and ripening from grey to green.
 fn progress(status: Status) -> Span<'static> {
     let (symbol, color) = match status {
-        Status::Backlog => ("◌", DIM),
-        Status::ToDo => ("○", Color::White),
-        Status::InProgress => ("◔", Color::Yellow),
-        Status::InReview => ("◕", Color::LightGreen),
+        Status::Inbound => ("◌", DIM),
+        Status::Queued => ("○", Color::White),
+        Status::Processing => ("◔", Color::Yellow),
+        Status::Outbound => ("◕", Color::LightGreen),
         Status::Done => ("●", Color::Green),
-        Status::Closed => ("⊘", DIM),
     };
     Span::styled(symbol, color)
 }
@@ -635,7 +634,7 @@ mod tests {
         let (x, y) = find(&buffer, "- todo").unwrap();
         assert_eq!(work_at(&app, SCREEN, x + 3, y).as_deref(), Some("todo"));
         let (x, y) = find(&buffer, "◕").unwrap();
-        assert_eq!(work_at(&app, SCREEN, x, y).as_deref(), Some("short"), "the folded in-review column opens at its first Work");
+        assert_eq!(work_at(&app, SCREEN, x, y).as_deref(), Some("short"), "the folded outbound column opens at its first Work");
         let (x, y) = find(&buffer, "●").unwrap();
         assert_eq!(work_at(&app, SCREEN, x, y), None, "the folded done column holds no Work");
     }
@@ -643,7 +642,7 @@ mod tests {
     #[test]
     fn a_list_longer_than_its_box_scrolls_to_the_selection() {
         let mut app = app();
-        app.lines = (10..40).map(|at| line(&format!("w{at}"), Status::InProgress, Some((ProgramStatus::Done, 100 - at)))).collect();
+        app.lines = (10..40).map(|at| line(&format!("w{at}"), Status::Processing, Some((ProgramStatus::Done, 100 - at)))).collect();
         app.selected = Some("w39".into());
         let buffer = drawn(&app);
         assert!(find(&buffer, "w39").is_some(), "the selected Work is in sight");

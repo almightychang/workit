@@ -27,8 +27,17 @@ the disk holds only the work that is active. The formal model is in `spec/work.q
 ## Work
 
 - A **Work** is a ticket plus the workspace, sandboxes and session made for it.
-- Its status is backlog, to-do, in-progress, in-review, done or closed. Done and closed
-  are finished.
+- Its status says how a person treats it: **inbound**, not wanted yet; **queued**, meant
+  to be done; **processing**, being done; **outbound**, sent out and waiting for an
+  answer, with nothing to do until one comes; **done**, finished.
+  - A person moves it anywhere. workit moves it on what it sees, as the system, even
+    while its agent runs:
+    - delegating an inbound or queued Work puts it in processing;
+    - an answer on a thread of an outbound Work puts it back in processing;
+    - a processing or outbound Work through with every thread it watches, a pull
+      request among them merged, is done.
+  - Its agent sets outbound itself when it sent something out and only waits.
+  - Every change to a Work is a revision; one that leaves its text keeps the last.
 - A Work in a project may have:
   - a **workspace**: the folder its code lives in.
   - **sandboxes**: each runs one program and closes when that program ends: its agent,
@@ -273,14 +282,13 @@ the disk holds only the work that is active. The formal model is in `spec/work.q
   Work. The TUI is drawn with ratatui's own widgets wherever one fits.
   - **Inbox** lists the Works whose agent waits for a person: any reported status but
     working. Works no one has looked at come first, then the longest waiting.
-  - **Works** shows backlog, to-do, in-progress, in-review and done, one box each, one
+  - **Works** shows inbound, queued, processing, outbound and done, one box each, one
     line per Work.
     - Each box's title carries its status icon. Within a box, Works with a running agent
       come first, each group the most recently changed first.
     - Three boxes stay open and the others fold to their icon and count. The open boxes
       slide by one only when the selection moves past them.
     - A click on a folded box selects its first Work.
-    - Closed Works are left to the CLI.
   - **Agents** lists every Work holding a workspace with what it uses: its agent
     program and uptime, its sandboxes, and their CPU, memory and disk.
     - The top line totals workspaces, sandboxes, memory and disk, when they fit whole.
@@ -296,7 +304,7 @@ the disk holds only the work that is active. The formal model is in `spec/work.q
   Looking means the agent's screen was shown since its status last changed. The server
   keeps this beside the status, in memory; both end with the sandbox.
 - Outside Works, a row shows the Work's status as a clock face, filling up and ripening
-  from grey to green: ◌ backlog, ○ to-do, ◔ in-progress, ◕ in-review, ● done, ⊘ closed.
+  from grey to green: ◌ inbound, ○ queued, ◔ processing, ◕ outbound, ● done.
 - Enter or a double-click interacts with the Work's agent. If no agent runs, it delegates
   the Work. While a person interacts, the sandbox's screen fills the TUI and every key goes to it except
   Ctrl-Space, which leaves it. The bottom line names the Work and the sandbox's id, so a

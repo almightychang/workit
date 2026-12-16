@@ -13,7 +13,7 @@ use crate::item::{Act, AgentItem, InboxItem, WorkItem};
 /// Two clicks on one Work this close together open it.
 const DOUBLE_CLICK: Duration = Duration::from_millis(400);
 /// The statuses the Works view shows; the rest are agents' business, through the CLI.
-pub const COLUMNS: [Status; 5] = [Status::Backlog, Status::ToDo, Status::InProgress, Status::InReview, Status::Done];
+pub const COLUMNS: [Status; 5] = [Status::Inbound, Status::Queued, Status::Processing, Status::Outbound, Status::Done];
 /// How many Works columns open at once; the rest fold.
 pub const OPEN: usize = 3;
 
@@ -376,11 +376,11 @@ pub(crate) mod tests {
 
     pub(crate) fn app() -> App {
         let lines = vec![
-            line("work", Status::InProgress, Some((ProgramStatus::Working, 5))),
-            line("short", Status::InReview, Some((ProgramStatus::Done, 30))),
-            line("long", Status::InProgress, Some((ProgramStatus::Blocked, 600))),
-            line("todo", Status::ToDo, None),
-            line("later", Status::Backlog, None),
+            line("work", Status::Processing, Some((ProgramStatus::Working, 5))),
+            line("short", Status::Outbound, Some((ProgramStatus::Done, 30))),
+            line("long", Status::Processing, Some((ProgramStatus::Blocked, 600))),
+            line("todo", Status::Queued, None),
+            line("later", Status::Inbound, None),
         ];
         App { lines, ..App::default() }
     }
@@ -453,11 +453,11 @@ pub(crate) mod tests {
     fn the_works_view_moves_across_columns_past_empty_ones() {
         let mut app = app();
         app.tab = Tab::Works;
-        app.lines.retain(|line| line.status != Status::InProgress);
+        app.lines.retain(|line| line.status != Status::Processing);
         app.selected = Some("todo".into());
         app.update(Input::Right);
         assert_eq!(app.selected.as_deref(), Some("short"));
-        app.lines.retain(|line| ![Status::Backlog, Status::ToDo].contains(&line.status));
+        app.lines.retain(|line| ![Status::Inbound, Status::Queued].contains(&line.status));
         app.selected = None;
         app.update(Input::Tab(Tab::Works));
         assert_eq!(app.selected.as_deref(), Some("short"), "an empty first column does not leave nothing selected");

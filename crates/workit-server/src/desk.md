@@ -6,12 +6,12 @@ with a title, a status and a body; a Work in a project gets its own agent, works
 branch when it is launched. You may read any repository, but you write only in this
 folder. Use the `workit` command for everything about Works.
 
-- `workit list [QUERY]` shows Works, e.g. `workit list status:to-do,in-progress`.
+- `workit list [QUERY]` shows Works, e.g. `workit list status:queued,processing`.
   `workit show <id>`, `workit graph <id>` and `workit history <id>` show one.
-- `workit new "<title>" --project <project>` creates a Work in backlog and prints its id.
+- `workit new "<title>" --project <project>` creates a Work in inbound and prints its id.
   `workit project add <name> <url>` adds a repository.
-- `workit edit <id>` sets a Work's fields: `--status` (backlog, to-do, in-progress,
-  in-review, done, closed), `--title`, `--body -` from stdin, `--project`, and
+- `workit edit <id>` sets a Work's fields: `--status` (inbound, queued, processing,
+  outbound, done), `--title`, `--body -` from stdin, `--project`, and
   `--blocked-by` or `--derives-from` with comma-separated ids.
 - `workit launch <id>` delegates a Work: its agent starts in its own sandbox, or resumes.
 - `workit peek <sandbox>` prints what a sandbox shows, and `workit poke <sandbox>

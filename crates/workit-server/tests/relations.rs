@@ -75,7 +75,7 @@ impl Driver for WorksDriver {
         switch!(step {
             init => *self = WorksDriver::default(),
             create(i) => {
-                let work = self::work(SpecStatus::Backlog, BTreeSet::new(), BTreeSet::new());
+                let work = self::work(SpecStatus::Inbound, BTreeSet::new(), BTreeSet::new());
                 self.request(|state| work::create(state, work_id(&i), work))?
             },
             apply(i, status, blockers, origins) => {

@@ -17,22 +17,22 @@ pub struct Work {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Default, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
+/// Where a Work is, as a person treats it: not wanted yet, meant to be done,
+/// being done, sent out and waiting for an answer, or done.
 pub enum Status {
     #[default]
-    Backlog,
-    ToDo,
-    InProgress,
-    InReview,
+    Inbound,
+    Queued,
+    Processing,
+    Outbound,
     Done,
-    Closed,
 }
 
 impl Status {
-    pub const ALL: [Status; 6] =
-        [Status::Backlog, Status::ToDo, Status::InProgress, Status::InReview, Status::Done, Status::Closed];
+    pub const ALL: [Status; 5] = [Status::Inbound, Status::Queued, Status::Processing, Status::Outbound, Status::Done];
 
     pub fn is_finished(self) -> bool {
-        matches!(self, Status::Done | Status::Closed)
+        self == Status::Done
     }
 }
 
@@ -113,6 +113,17 @@ pub fn apply(state: &mut State, actor: &Actor, id: WorkId, work: Work) -> Result
     put(state, id.clone(), work)?;
     workspace::settle(state, &id);
     Ok(())
+}
+
+/// workit moves the Work on what it saw, if it stands where that moves it
+/// from.
+pub fn move_on(state: &mut State, id: &WorkId, from: &[Status], to: Status) -> Result<(), Refused> {
+    let work = state.work(id)?;
+    if !from.contains(&work.status) {
+        return Ok(());
+    }
+    let moved = Work { status: to, ..work.clone() };
+    apply(state, &Actor::System, id.clone(), moved)
 }
 
 fn is_inside(state: &State, actor: &Actor, id: &WorkId) -> bool {

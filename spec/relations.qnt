@@ -7,19 +7,19 @@
 // no kind of relation runs in a circle. A Work is shown blocked while any of
 // its blockers is unfinished, whatever happens to that blocker.
 //
-// Works are never deleted, only Closed, so a target never disappears.
+// Works are never deleted, only Done, so a target never disappears.
 module relations {
   type Id = str
-  type Status = Backlog | ToDo | InProgress | InReview | Done | Closed
+  type Status = Inbound | Queued | Processing | Outbound | Done
   type Ticket = { status: Status, blockedBy: Set[Id], derivesFrom: Set[Id] }
   type Kind = BlockedBy | DerivesFrom
 
   pure val IDS = Set("a", "b", "c", "d")
-  pure val STATUSES = Set(Backlog, ToDo, InProgress, InReview, Done, Closed)
+  pure val STATUSES = Set(Inbound, Queued, Processing, Outbound, Done)
   pure val KINDS = Set(BlockedBy, DerivesFrom)
-  pure val NEW_TICKET = { status: Backlog, blockedBy: Set(), derivesFrom: Set() }
+  pure val NEW_TICKET = { status: Inbound, blockedBy: Set(), derivesFrom: Set() }
 
-  pure def isFinished(s: Status): bool = s == Done or s == Closed
+  pure def isFinished(s: Status): bool = s == Done
 
   pure def targets(t: Ticket, k: Kind): Set[Id] = match k {
     | BlockedBy => t.blockedBy
@@ -90,19 +90,19 @@ module relations {
 
   run blockedUntilTheBlockerFinishesTest =
     init.then(create("a")).then(create("b"))
-      .then(apply("b", blockedBy(Backlog, Set("a"))))
+      .then(apply("b", blockedBy(Inbound, Set("a"))))
       .expect(isBlocked(works, "b"))
-      .then(apply("a", blockedBy(Closed, Set())))
+      .then(apply("a", blockedBy(Done, Set())))
       .expect(not(isBlocked(works, "b")))
-      .then(apply("a", blockedBy(ToDo, Set())))
+      .then(apply("a", blockedBy(Queued, Set())))
       .expect(isBlocked(works, "b"))
 
   run applyRefusesACycleTest =
     init.then(create("a")).then(create("b"))
-      .then(apply("b", blockedBy(Backlog, Set("a"))))
-      .expect(not(isWellFormed(works.set("a", blockedBy(Backlog, Set("b"))))))
+      .then(apply("b", blockedBy(Inbound, Set("a"))))
+      .expect(not(isWellFormed(works.set("a", blockedBy(Inbound, Set("b"))))))
 
   run applyRefusesAMissingTargetTest =
     init.then(create("a"))
-      .expect(not(isWellFormed(works.set("a", blockedBy(Backlog, Set("z"))))))
+      .expect(not(isWellFormed(works.set("a", blockedBy(Inbound, Set("z"))))))
 }

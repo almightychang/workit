@@ -4,6 +4,7 @@
 
 use std::collections::BTreeMap;
 
+use crate::work::{self, Status};
 use crate::{Agent, Refused, SandboxId, SessionId, State, WorkId, refused};
 
 /// Opens a person's shell in the Work's workspace, making the workspace if
@@ -30,11 +31,12 @@ pub fn close(state: &mut State, sandbox: SandboxId) -> Result<(), Refused> {
 /// needed. It resumes its conversation, or starts it as `fresh` the first
 /// time.
 pub fn launch(state: &mut State, agent: Agent, sandbox: SandboxId, fresh: SessionId) -> Result<(), Refused> {
-    if let Agent::Work(id) = &agent {
-        create(state, id)?;
-    }
     if !state.is_idle(&agent) {
         return Err(refused!("{agent}'s agent is already running"));
+    }
+    if let Agent::Work(id) = &agent {
+        create(state, id)?;
+        work::move_on(state, id, &[Status::Inbound, Status::Queued], Status::Processing)?;
     }
     state.check_free(&sandbox)?;
     if !state.sessions.contains_key(&agent) {

@@ -30,7 +30,7 @@ pub enum Action {
     /// What a watched thread was found to be.
     Observe { thread: Url, snapshot: Snapshot },
     /// The Work is through with its threads; it keeps its text.
-    Finish { id: WorkId, text: Text, at: Timestamp },
+    Finish { id: WorkId, at: Timestamp },
     Dismiss(WorkId),
     /// The agent in the sandbox works, or waits.
     Report { sandbox: SandboxId, works: bool, at: Timestamp },
@@ -60,10 +60,7 @@ impl Action {
                 work::apply(state, &actor, id.clone(), work)?;
                 return Ok(Record::Version(id, text));
             }
-            Action::Finish { id, text, at } => {
-                watch::finish(state, id.clone(), at)?;
-                return Ok(Record::Version(id, text));
-            }
+            Action::Finish { id, at } => watch::finish(state, id, at)?,
             Action::Observe { thread, snapshot } => {
                 let changes = watch::observe(state, thread.clone(), snapshot);
                 return Ok(Record::Changes(thread, changes));
@@ -82,7 +79,7 @@ impl Action {
             Action::Unlink { work, thread } => watch::unlink(state, work, thread)?,
             Action::Dismiss(id) => inbox::dismiss(state, &id)?,
             Action::Report { sandbox, works, at } => inbox::report(state, &sandbox, works, at),
-            Action::Tell { work, updates, at } => inbox::told(state, work, updates, at),
+            Action::Tell { work, updates, at } => watch::told(state, work, updates, at)?,
             Action::See(sandbox) => inbox::see(state, &sandbox),
         }
         Ok(Record::Nothing)

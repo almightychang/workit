@@ -19,12 +19,12 @@ fn every_change_is_kept_and_the_latest_is_current() {
     let mut workit = start(&dir);
     let id = WorkId::new();
     workit.request(Action::CreateWork { id: id.clone(), work: Work::default(), text: text("first") }).unwrap();
-    apply(&mut workit, &id, Status::InProgress, "second");
-    apply(&mut workit, &id, Status::ToDo, "third");
+    apply(&mut workit, &id, Status::Processing, "second");
+    apply(&mut workit, &id, Status::Queued, "third");
 
     let versions = workit.versions(&id).unwrap();
     let kept: Vec<_> = versions.iter().map(|v| (v.revision, v.work.status, v.text.body.as_str())).collect();
-    assert_eq!(kept, [(1, Status::Backlog, "first"), (2, Status::InProgress, "second"), (3, Status::ToDo, "third")]);
+    assert_eq!(kept, [(1, Status::Inbound, "first"), (2, Status::Processing, "second"), (3, Status::Queued, "third")]);
     assert_eq!(workit.text(&id).unwrap(), (3, text("third")));
     assert_eq!(workit.load().unwrap().works[&id], versions[2].work);
 }
@@ -37,7 +37,7 @@ fn the_screens_list_the_most_recently_changed_work_first() {
     for id in [&older, &newer] {
         workit.request(Action::CreateWork { id: id.clone(), work: Work::default(), text: text("new") }).unwrap();
     }
-    apply(&mut workit, &older, Status::ToDo, "changed last");
+    apply(&mut workit, &older, Status::Queued, "changed last");
 
     let order: Vec<String> = workit.overview().unwrap().works.into_iter().map(|line| line.id).collect();
     assert_eq!(order, [older.to_string(), newer.to_string()]);

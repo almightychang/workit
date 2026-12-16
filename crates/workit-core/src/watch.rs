@@ -3,10 +3,11 @@
 //! changed between two looks, and what to do about it. A GitLab merge
 //! request is a pull request here.
 //!
-//! A Work in review whose threads are all through is done without asking
+//! A Work under way whose threads are all through is done without asking
 //! anyone, and a person is shown it until they dismiss it. CI that runs or
 //! passes is only kept. Any other change goes to the Work's agent, which
-//! looks into it and waits for a person.
+//! looks into it and waits for a person; an outbound Work is back in
+//! processing.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -139,20 +140,20 @@ fn updates(before: &Workit, after: &Workit, work: &WorkId) -> Vec<(Url, Change)>
     seen.flat_map(|(thread, was, now)| changes(was, now).into_iter().map(|change| (thread.clone(), change))).collect()
 }
 
-/// Whether the Work in review is through with every thread it watches, as
+/// Whether the Work under way is through with every thread it watches, as
 /// last seen: none is open, and a pull request merged.
 pub fn finishes(state: &Workit, work: &WorkId) -> bool {
     let threads = state.links.iter().filter(|(linked, _)| linked == work);
     let seen: Option<Vec<State>> = threads.map(|(_, thread)| state.snapshots.get(thread).map(|snapshot| snapshot.state)).collect();
     let through = seen.is_some_and(|states| states.contains(&State::Merged) && !states.contains(&State::Open));
-    through && state.works.get(work).is_some_and(|work| work.status == Status::InReview)
+    through && state.works.get(work).is_some_and(|work| matches!(work.status, Status::Processing | Status::Outbound))
 }
 
 /// Marks the Work done for its threads, and has it wait for a person to
 /// see the pull requests that merged.
 pub fn finish(state: &mut Workit, id: WorkId, now: Timestamp) -> Result<(), Refused> {
     if !finishes(state, &id) {
-        return Err(refused!("{id} is not in review with every thread through"));
+        return Err(refused!("{id} is not under way with every thread through"));
     }
     let mut done = state.work(&id)?.clone();
     done.status = Status::Done;
@@ -160,6 +161,14 @@ pub fn finish(state: &mut Workit, id: WorkId, now: Timestamp) -> Result<(), Refu
     let merged = state.links.iter().filter(|(work, thread)| *work == id && state.snapshots[thread].state == State::Merged);
     let updates = merged.map(|(_, thread)| (thread.clone(), Change::State { from: State::Open, to: State::Merged })).collect();
     inbox::finished(state, id, updates, now);
+    Ok(())
+}
+
+/// The Work's agent is told what changed on its threads: an answer to what
+/// the Work sent out puts it back in processing.
+pub fn told(state: &mut Workit, work: WorkId, updates: Vec<(Url, Change)>, now: Timestamp) -> Result<(), Refused> {
+    work::move_on(state, &work, &[Status::Outbound], Status::Processing)?;
+    inbox::told(state, work, updates, now);
     Ok(())
 }
 
@@ -272,7 +281,7 @@ mod tests {
 
     #[test]
     fn the_first_look_changes_nothing_and_later_ones_say_what_did() {
-        let mut state = with_work("a", Status::InProgress);
+        let mut state = with_work("a", Status::Processing);
         link(&mut state, "a".into(), THREAD.into()).unwrap();
 
         assert_eq!(observe(&mut state, THREAD.into(), snapshot(State::Open, 1, None)), []);
@@ -287,7 +296,7 @@ mod tests {
 
     #[test]
     fn a_thread_no_work_watches_is_forgotten_and_ignored() {
-        let mut state = with_work("a", Status::InProgress);
+        let mut state = with_work("a", Status::Processing);
         state.works.insert("b".into(), Work::default());
         link(&mut state, "a".into(), THREAD.into()).unwrap();
         link(&mut state, "b".into(), THREAD.into()).unwrap();
@@ -305,7 +314,7 @@ mod tests {
 
     #[test]
     fn only_unfinished_works_are_looked_at() {
-        let mut state = with_work("open", Status::InReview);
+        let mut state = with_work("open", Status::Outbound);
         state.works.insert("done".into(), Work { status: Status::Done, ..Work::default() });
         link(&mut state, "open".into(), THREAD.into()).unwrap();
         link(&mut state, "done".into(), "https://github.com/owner/name/issues/2".into()).unwrap();
@@ -332,10 +341,10 @@ mod tests {
 
     const ISSUE: &str = "https://github.com/owner/name/issues/2";
 
-    /// A Work in review with its pull request at `THREAD`, open, and the issue
+    /// An outbound Work with its pull request at `THREAD`, open, and the issue
     /// it came from, closed.
-    fn in_review() -> Workit {
-        let mut state = with_work("a", Status::InReview);
+    fn outbound() -> Workit {
+        let mut state = with_work("a", Status::Outbound);
         link(&mut state, "a".into(), THREAD.into()).unwrap();
         link(&mut state, "a".into(), ISSUE.into()).unwrap();
         observe(&mut state, THREAD.into(), snapshot(State::Open, 0, None));
@@ -357,7 +366,7 @@ mod tests {
 
     #[test]
     fn what_asks_for_work_is_told_and_ci_only_when_it_fails() {
-        let mut state = in_review();
+        let mut state = outbound();
         assert_eq!(seen(&mut state, THREAD, snapshot(State::Open, 2, Some(Checks::Pending))), [told(THREAD, Change::Comments { added: 2 })]);
         let failed = Change::Checks { from: Some(Checks::Pending), to: Some(Checks::Failed) };
         assert_eq!(seen(&mut state, THREAD, snapshot(State::Open, 2, Some(Checks::Failed))), [told(THREAD, failed)]);
@@ -365,8 +374,8 @@ mod tests {
     }
 
     #[test]
-    fn a_work_in_review_through_with_every_thread_finishes_and_waits_for_a_person() {
-        let mut state = in_review();
+    fn an_outbound_work_through_with_every_thread_finishes_and_waits_for_a_person() {
+        let mut state = outbound();
         let finishing = Effect::Finish { work: "a".into(), updates: vec![(THREAD.into(), MERGED)] };
         assert_eq!(seen(&mut state, THREAD, snapshot(State::Merged, 0, None)), [finishing]);
 
@@ -379,35 +388,40 @@ mod tests {
 
     #[test]
     fn a_work_finishes_on_what_its_threads_are_not_only_on_what_changed() {
-        let mut state = with_work("a", Status::InReview);
+        let mut state = with_work("a", Status::Outbound);
         link(&mut state, "a".into(), THREAD.into()).unwrap();
         let finish = Effect::Finish { work: "a".into(), updates: Vec::new() };
         assert_eq!(seen(&mut state, THREAD, snapshot(State::Merged, 3, None)), std::slice::from_ref(&finish), "merged before the first look");
 
-        let mut late = in_review();
-        late.works.get_mut(&WorkId::from("a")).unwrap().status = Status::InProgress;
+        let mut late = outbound();
+        late.works.get_mut(&WorkId::from("a")).unwrap().status = Status::Queued;
         seen(&mut late, THREAD, snapshot(State::Merged, 0, None));
-        late.works.get_mut(&WorkId::from("a")).unwrap().status = Status::InReview;
-        assert_eq!(seen(&mut late, THREAD, snapshot(State::Merged, 0, None)), [finish], "put in review after the merge");
+        late.works.get_mut(&WorkId::from("a")).unwrap().status = Status::Outbound;
+        assert_eq!(seen(&mut late, THREAD, snapshot(State::Merged, 0, None)), [finish], "sent out after the merge");
     }
 
     #[test]
-    fn a_merge_is_told_while_a_thread_is_open_or_the_work_is_not_in_review() {
-        let mut state = in_review();
+    fn a_merge_is_told_while_a_thread_is_open_or_the_work_is_not_under_way() {
+        let mut state = outbound();
         let other = "https://github.com/owner/name/pull/3";
         link(&mut state, "a".into(), other.into()).unwrap();
         observe(&mut state, other.into(), snapshot(State::Open, 0, None));
         assert_eq!(seen(&mut state, THREAD, snapshot(State::Merged, 0, None)), [told(THREAD, MERGED)]);
         assert!(finish(&mut state, "a".into(), Timestamp::UNIX_EPOCH).is_err());
 
-        let mut waiting = in_review();
-        waiting.works.get_mut(&WorkId::from("a")).unwrap().status = Status::InProgress;
+        let mut waiting = outbound();
+        waiting.works.get_mut(&WorkId::from("a")).unwrap().status = Status::Queued;
         assert_eq!(seen(&mut waiting, THREAD, snapshot(State::Merged, 0, None)), [told(THREAD, MERGED)], "it waited for the thread");
+
+        let mut processing = outbound();
+        processing.works.get_mut(&WorkId::from("a")).unwrap().status = Status::Processing;
+        let finishing = Effect::Finish { work: "a".into(), updates: vec![(THREAD.into(), MERGED)] };
+        assert_eq!(seen(&mut processing, THREAD, snapshot(State::Merged, 0, None)), [finishing], "a merge ends a Work being reworked");
     }
 
     #[test]
     fn a_work_finishes_while_its_agent_runs() {
-        let mut state = in_review();
+        let mut state = outbound();
         observe(&mut state, THREAD.into(), snapshot(State::Merged, 0, None));
         state.sessions.insert(crate::Agent::Work("a".into()), "s".into());
         state.running.insert(crate::Agent::Work("a".into()), "x".into());

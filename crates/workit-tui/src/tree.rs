@@ -84,7 +84,7 @@ mod tests {
         Line {
             id: id.into(),
             project: None,
-            status: workit_core::work::Status::ToDo,
+            status: workit_core::work::Status::Queued,
             title: id.into(),
             blocked: false,
             blocked_by: Vec::new(),

@@ -71,16 +71,7 @@ impl Store {
 
     /// The Work's current revision and text.
     pub fn text(&self, id: &WorkId) -> Result<(u32, Text), Error> {
-        let found = self
-            .connection
-            .query_row(
-                "SELECT revision, title, created, body FROM versions WHERE work = ?1 ORDER BY revision DESC LIMIT 1",
-                [id.to_string()],
-                |row| Ok((row.get(0)?, row.get(1)?, row.get::<_, String>(2)?, row.get(3)?)),
-            )
-            .optional()?;
-        let (revision, title, created, body) = found.ok_or(Refused(format!("no Work {id}")))?;
-        Ok((revision, Text { title, created: created.parse().map_err(|_| Error::Unreadable(created))?, body }))
+        current_text(&self.connection, id)
     }
 
     pub fn latest(&self) -> Result<BTreeMap<WorkId, Latest>, Error> {
@@ -143,7 +134,8 @@ impl Store {
     }
 
     /// Runs the action on the state and writes what it changed, and the
-    /// version of the Work it changed or the changes it saw. Others wait until the request
+    /// changes it saw or a version of every Work it changed, keeping the
+    /// text of one whose text it did not give. Others wait until the request
     /// commits; a refused request, or one dropped before it commits, writes
     /// nothing.
     pub fn request(&mut self, action: Action) -> Result<Pending<'_>, Error> {
@@ -152,10 +144,17 @@ impl Store {
         let mut after = before.clone();
         let record = action.run(&mut after)?;
         write(&transaction, &before, &after)?;
+        let mut revised = None;
         match record {
             Record::Nothing => {}
-            Record::Version(id, text) => add_version(&transaction, &id, &after.works[&id], &text)?,
+            Record::Version(id, text) => {
+                add_version(&transaction, &id, &after.works[&id], &text)?;
+                revised = Some(id);
+            }
             Record::Changes(thread, changes) => add_changes(&transaction, &thread, &changes)?,
+        }
+        for (id, work) in changed(&before.works, &after.works).filter(|(id, _)| Some(*id) != revised.as_ref()) {
+            add_version(&transaction, id, work, &current_text(&transaction, id)?.1)?;
         }
         Ok(Pending { transaction, before, after })
     }
@@ -524,6 +523,19 @@ fn add_changes(transaction: &Transaction, thread: &Url, changes: &[Change]) -> R
 
 /// Adds the next version of the Work: its facts as the action left them and
 /// the text the request carries.
+/// The Work's current revision and text.
+fn current_text(connection: &Connection, id: &WorkId) -> Result<(u32, Text), Error> {
+    let found = connection
+        .query_row(
+            "SELECT revision, title, created, body FROM versions WHERE work = ?1 ORDER BY revision DESC LIMIT 1",
+            [id.to_string()],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get::<_, String>(2)?, row.get(3)?)),
+        )
+        .optional()?;
+    let (revision, title, created, body) = found.ok_or(Refused(format!("no Work {id}")))?;
+    Ok((revision, Text { title, created: created.parse().map_err(|_| Error::Unreadable(created))?, body }))
+}
+
 fn add_version(transaction: &Transaction, id: &WorkId, work: &Work, text: &Text) -> Result<(), Error> {
     let latest: Option<u32> =
         transaction.query_row("SELECT MAX(revision) FROM versions WHERE work = ?1", [id.to_string()], |row| row.get(0))?;

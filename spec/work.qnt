@@ -7,7 +7,7 @@
 //              Like a workspace, its clone follows the database
 //   Work       createWork, apply: the server's database holds the ticket;
 //              agents change it only through `apply`. Open statuses move
-//              freely; Done or Closed finish a Work; reopening is the only
+//              freely; Done finishes a Work; reopening is the only
 //              way back
 //   Workspace  a worktree of the Work's project, with scratch
 //              and cache, in one folder at a path fixed for the Work; while
@@ -48,7 +48,7 @@ module work {
   type Project = NoProject | In(ProjectName)
   type SandboxId = str
   type SessionId = str
-  type Status = Backlog | ToDo | InProgress | InReview | Done | Closed
+  type Status = Inbound | Queued | Processing | Outbound | Done
   type Agent = AgentOf(Id) | Desk
   type Actor = Outside | Inside(SandboxId)
 
@@ -56,10 +56,10 @@ module work {
   pure val PROJECT_NAMES = Set("p", "q")
   pure val SANDBOX_IDS = Set("x1", "x2", "x3")
   pure val SESSION_IDS = Set("s1", "s2", "s3")
-  pure val STATUSES = Set(Backlog, ToDo, InProgress, InReview, Done, Closed)
+  pure val STATUSES = Set(Inbound, Queued, Processing, Outbound, Done)
   pure val AGENTS = IDS.map(w => AgentOf(w)).union(Set(Desk))
 
-  pure def isFinished(s: Status): bool = s == Done or s == Closed
+  pure def isFinished(s: Status): bool = s == Done
   pure def restrict(m: a -> b, ks: Set[a]): a -> b = ks.mapBy(k => m.get(k))
 
   // The server's database.
@@ -186,7 +186,7 @@ module work {
   action createWork(w: Id, p: Project): bool = all {
     not(w.in(db.works.keys())),
     isKnown(p),
-    become({ ...db, works: db.works.put(w, Backlog), projectOf: db.projectOf.put(w, p) }, host),
+    become({ ...db, works: db.works.put(w, Inbound), projectOf: db.projectOf.put(w, p) }, host),
   }
 
   action createWorkRefused(w: Id, p: Project): bool = all {
@@ -282,11 +282,16 @@ module work {
     a.in(db.sessions.keys()) or isUnused(s),
   }
 
+  // Delegating a Work not yet under way puts it in processing.
   action launch(a: Agent, x: SandboxId, s: SessionId): bool = all {
     canLaunch(a, x, s),
     val sessions = if (a.in(db.sessions.keys())) db.sessions else db.sessions.put(a, s)
     val workspaces = match a { | AgentOf(w) => host.workspaces.union(Set(w)) | Desk => host.workspaces }
-    become({ ...db, sessions: sessions }, { ...host, workspaces: workspaces, running: host.running.put(a, x) }),
+    val works = match a {
+      | AgentOf(w) => if (Set(Inbound, Queued).contains(db.works.get(w))) db.works.set(w, Processing) else db.works
+      | Desk => db.works
+    }
+    become({ ...db, sessions: sessions, works: works }, { ...host, workspaces: workspaces, running: host.running.put(a, x) }),
   }
 
   action launchRefused(a: Agent, x: SandboxId, s: SessionId): bool = all {
@@ -359,7 +364,7 @@ module work {
   run releasedWorkResumesAfterReopenTest =
     init.then(addProject("p")).then(createWork("a", In("p"))).then(launch(AgentOf("a"), "x1", "s1"))
       .then(apply(Inside("x1"), "a", Done)).then(closeSandbox("x1"))
-      .then(apply(Outside, "a", InProgress))
+      .then(apply(Outside, "a", Processing))
       .then(launch(AgentOf("a"), "x2", "s9"))
       .expect(active == Set("a") and host.running.get(AgentOf("a")) == "x2")
 
@@ -401,14 +406,14 @@ module work {
     init.then(addProject("p")).then(createWork("a", In("p"))).then(launch(AgentOf("a"), "x1", "s1"))
       .expect(not(canRelease("a")))
       .then(closeSandbox("x1")).then(release("a"))
-      .expect(active == Set() and db.works.get("a") == Backlog)
+      .expect(active == Set() and db.works.get("a") == Processing)
       .then(launch(AgentOf("a"), "x2", "s9"))
       .expect(active == Set("a"))
 
   run finishedWorkGetsNoWorkspaceUntilReopenedTest =
     init.then(addProject("p")).then(createWork("a", In("p"))).then(apply(Outside, "a", Done))
       .expect(not(canCreateWorkspace("a")))
-      .then(apply(Outside, "a", ToDo)).then(openShell("x1", "a"))
+      .then(apply(Outside, "a", Queued)).then(openShell("x1", "a"))
       .expect(active == Set("a"))
 
   run deskResumesItsConversationAndActsFromOutsideTest =

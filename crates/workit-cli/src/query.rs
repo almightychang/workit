@@ -65,8 +65,8 @@ mod tests {
         let flashinfer = Some("flashinfer-ai/flashinfer".parse().unwrap());
         assert_eq!(term, Term::Project(vec![flashinfer, None]));
 
-        let term: Term = "status:to-do,in-progress".parse().unwrap();
-        assert_eq!(term, Term::Status(vec![Status::ToDo, Status::InProgress]));
+        let term: Term = "status:queued,processing".parse().unwrap();
+        assert_eq!(term, Term::Status(vec![Status::Queued, Status::Processing]));
     }
 
     #[test]

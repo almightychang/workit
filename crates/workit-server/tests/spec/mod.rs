@@ -5,33 +5,30 @@ use serde::Deserialize;
 
 pub type Id = String;
 
-#[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
-#[serde(tag = "tag")]
-pub enum SpecStatus {
-    Backlog,
-    ToDo,
-    InProgress,
-    InReview,
-    Done,
-    Closed,
+/// The spec's statuses, each the twin of the Status of the same name.
+macro_rules! twins {
+    ($($status:ident),*) => {
+        #[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
+        #[serde(tag = "tag")]
+        pub enum SpecStatus {
+            $($status),*
+        }
+
+        pub fn status(spec: SpecStatus) -> Status {
+            match spec {
+                $(SpecStatus::$status => Status::$status),*
+            }
+        }
+
+        pub fn spec_status(status: Status) -> SpecStatus {
+            match status {
+                $(Status::$status => SpecStatus::$status),*
+            }
+        }
+    };
 }
 
-const STATUSES: [(SpecStatus, Status); 6] = [
-    (SpecStatus::Backlog, Status::Backlog),
-    (SpecStatus::ToDo, Status::ToDo),
-    (SpecStatus::InProgress, Status::InProgress),
-    (SpecStatus::InReview, Status::InReview),
-    (SpecStatus::Done, Status::Done),
-    (SpecStatus::Closed, Status::Closed),
-];
-
-pub fn status(spec: SpecStatus) -> Status {
-    STATUSES.iter().find(|(s, _)| *s == spec).expect("every spec status has a twin").1
-}
-
-pub fn spec_status(status: Status) -> SpecStatus {
-    STATUSES.iter().find(|(_, s)| *s == status).expect("every status has a twin").0
-}
+twins!(Inbound, Queued, Processing, Outbound, Done);
 
 pub fn work_id(id: &Id) -> WorkId {
     id.repeat(6).as_str().into()

@@ -465,8 +465,7 @@ impl Workit {
     /// uncommitted changes or its agent runs.
     fn finish(&mut self, id: &WorkId) -> Result<(), Error> {
         self.check_committed(id)?;
-        let (_, text) = self.text(id)?;
-        self.request(Action::Finish { id: id.clone(), text, at: Timestamp::now() })
+        self.request(Action::Finish { id: id.clone(), at: Timestamp::now() })
     }
 
     /// A person saw that the Work was done for its merge.

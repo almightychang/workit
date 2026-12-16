@@ -41,7 +41,7 @@ enum Command {
     /// Print matching Works, one per line: id, project, status, title
     List {
         /// Every term must match; a term matches any of its comma-separated values.
-        /// e.g. `status:to-do,in-progress project:flashinfer-ai/flashinfer`, `project:_` for none,
+        /// e.g. `status:queued,processing project:flashinfer-ai/flashinfer`, `project:_` for none,
         /// `blocked:no` for Works none of whose blockers is unfinished
         query: Vec<Term>,
     },
