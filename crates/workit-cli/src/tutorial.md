@@ -56,7 +56,7 @@ want done, and it adds projects, writes Works and their Goals, and launches them
 
 `workit` with no arguments opens it.
 
-- `Space` opens the Desk from anywhere; `Ctrl-Space` comes back from the Desk or an agent.
+- `Space` opens the Desk from anywhere; `Ctrl-Space` or `Ctrl-]` comes back from the Desk or an agent.
 - `1` Inbox, `2` Works (a column per status), `3` Agents.
 - `↑ ↓ ← →` pick a Work; `Tab` shows its brief, and `← →` there turn to its documents.
 - `Enter` on a Work talks to its agent inside it, launches it, or resumes it; on a Work

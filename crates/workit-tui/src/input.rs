@@ -4,7 +4,7 @@
 
 use std::time::Instant;
 
-use ratatui::crossterm::event::{Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
+use ratatui::crossterm::event::{Event, KeyCode, KeyEventKind, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 use ratatui::layout::{Position, Rect};
 use terminput::Encoding;
 use workit_protocol::{Mouse, MouseAction, MouseButton as Button};
@@ -13,14 +13,13 @@ use crate::app::{App, Input, Tab};
 use crate::view::{self, Spot};
 
 /// What a terminal event asks of the app: while a person interacts with a sandbox, everything but
-/// Ctrl-Space and a click on the sidebar goes to the sandbox.
+/// the keys that leave it and a click on the sidebar goes to the sandbox.
 pub fn input(app: &App, event: Event, area: Rect, now: Instant) -> Option<Input> {
     if app.interacting.is_some() {
         return match event {
-            Event::Key(key) if is_leave(key) => Some(Input::Leave),
             Event::Key(key) if key.kind == KeyEventKind::Release => None,
             Event::Paste(text) => Some(Input::Type(text.into_bytes())),
-            Event::Key(_) => encode(event).map(Input::Type),
+            Event::Key(_) => encode(event).map(|bytes| if LEAVE.contains(&bytes.as_slice()) { Input::Leave } else { Input::Type(bytes) }),
             Event::Mouse(mouse) => match (mouse.kind, view::spot_at(app, area, mouse.column, mouse.row)) {
                 (MouseEventKind::Down(MouseButton::Left), Some(Spot::Sandbox(sandbox))) => Some(Input::Switch(sandbox)),
                 (MouseEventKind::Down(MouseButton::Left), Some(Spot::NewShell)) => Some(Input::OpenShell),
@@ -112,10 +111,9 @@ fn on_screen(mouse: MouseEvent, screen: Rect) -> Option<Mouse> {
     Some(Mouse { action, button, col: mouse.column - screen.x, row: mouse.row - screen.y })
 }
 
-/// Ctrl-Space, which leaves the sandbox a person interacts with, the Desk or an agent.
-fn is_leave(key: KeyEvent) -> bool {
-    key.kind == KeyEventKind::Press && key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char(' ')
-}
+/// What a terminal sends for Ctrl-Space and Ctrl-], which leave the sandbox a person interacts
+/// with: Ctrl-], because macOS takes Ctrl-Space to switch input sources.
+const LEAVE: [&[u8]; 2] = [b"\x00", b"\x1d"];
 
 /// The bytes a terminal sends for the key.
 fn encode(event: Event) -> Option<Vec<u8>> {
@@ -127,7 +125,7 @@ fn encode(event: Event) -> Option<Vec<u8>> {
 
 #[cfg(test)]
 mod tests {
-    use ratatui::crossterm::event::{KeyModifiers, MouseEvent};
+    use ratatui::crossterm::event::{KeyEvent, KeyModifiers, MouseEvent};
     use workit_protocol::Agent;
 
     use super::*;
@@ -148,5 +146,17 @@ mod tests {
         };
         assert_eq!(at(input(&app, click(inside.x + 2, inside.y + 3), area, Instant::now())), Some((2, 3)));
         assert_eq!(at(input(&app, click(0, 0), area, Instant::now())), None, "the list around the box is not the Desk's");
+    }
+
+    #[test]
+    fn ctrl_space_and_ctrl_bracket_leave_the_sandbox_and_other_keys_reach_it() {
+        let mut app = app();
+        app.interacting = Some("desk".into());
+        let area = Rect::new(0, 0, 100, 40);
+        let ctrl = |c| Event::Key(KeyEvent::new(KeyCode::Char(c), KeyModifiers::CONTROL));
+
+        assert!(matches!(input(&app, ctrl(' '), area, Instant::now()), Some(Input::Leave)));
+        assert!(matches!(input(&app, ctrl('5'), area, Instant::now()), Some(Input::Leave)), "crossterm reads Ctrl-] as Ctrl-5");
+        assert!(matches!(input(&app, ctrl('a'), area, Instant::now()), Some(Input::Type(bytes)) if bytes == b"\x01"));
     }
 }
