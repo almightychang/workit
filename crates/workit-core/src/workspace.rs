@@ -47,9 +47,13 @@ pub fn launch(state: &mut State, agent: Agent, sandbox: SandboxId, fresh: Sessio
     Ok(())
 }
 
-/// A person stops the agent; its sandbox closes with it.
+/// A person stops the agent; its sandbox closes with it, and a Work's
+/// shells too.
 pub fn stop(state: &mut State, agent: Agent) -> Result<(), Refused> {
     let sandbox = state.running.get(&agent).ok_or(refused!("{agent}'s agent is not running"))?.clone();
+    if let Agent::Work(id) = &agent {
+        state.shells.retain(|_, work| work != id);
+    }
     close(state, sandbox)
 }
 

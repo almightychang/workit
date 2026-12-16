@@ -244,6 +244,14 @@ impl Driver for WorkDriver {
                 let (agent, sandbox, fresh) = (agent(a), sandbox(&x), session(&s));
                 self.refused(Action::Launch { agent, sandbox, fresh })?
             },
+            stop(a) => {
+                let agent = agent(a);
+                self.request(Action::Stop(agent))?
+            },
+            stopRefused(a) => {
+                let agent = agent(a);
+                self.refused(Action::Stop(agent))?
+            },
             closeSandbox(x) => {
                 let sandbox = sandbox(&x);
                 self.request(Action::Close(sandbox))?

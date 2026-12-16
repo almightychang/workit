@@ -36,7 +36,7 @@ impl Act {
             Act::Resume => "resume",
             Act::Delegate => "delegate",
             Act::Pause { .. } => "pause",
-            Act::Release => "release",
+            Act::Release => "release workspace",
         }
     }
 }

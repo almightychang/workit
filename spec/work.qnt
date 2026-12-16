@@ -38,6 +38,7 @@
 //              workspace at once, and an agent may release an unfinished
 //              one that its agent is not running in, closing its shells;
 //              reopening brings it back and resumes where its branch left off
+//   stop       a person stops an agent; a Work's shells close with it
 //   restart    after a reboot every agent that was running runs again, and
 //              the shells are gone
 //
@@ -302,7 +303,20 @@ module work {
 
   // ---- what happens around the server ----
 
-  // The program ends or a person stops it, and its sandbox closes with it.
+  // A person stops the agent: its sandbox closes, and a Work's shells too.
+  action stop(a: Agent): bool = all {
+    a.in(host.running.keys()),
+    val x = host.running.get(a)
+    val shells = match a { | AgentOf(w) => shellsOf(host, w) | Desk => Set() }
+    become(db, settledAll(db, closing(host, shells.union(Set(x))), worksOf(host, x))),
+  }
+
+  action stopRefused(a: Agent): bool = all {
+    not(a.in(host.running.keys())),
+    become(db, host),
+  }
+
+  // The program ends, and its sandbox closes with it.
   action closeSandbox(x: SandboxId): bool = all {
     x.in(sandboxes(host)),
     become(db, settledAll(db, closing(host, Set(x)), worksOf(host, x))),
@@ -332,12 +346,19 @@ module work {
       release(w), releaseRefused(w),
       openShell(x, w), openShellRefused(x, w),
       launch(a, x, s), launchRefused(a, x, s),
+      stop(a), stopRefused(a),
       closeSandbox(x),
       restart,
     }
   }
 
   // ---- scenarios ----
+
+  run stoppingAWorksAgentClosesItsShellsTest =
+    init.then(addProject("p")).then(createWork("a", In("p"))).then(launch(AgentOf("a"), "x1", "s1"))
+      .then(openShell("x2", "a"))
+      .then(stop(AgentOf("a")))
+      .expect(host.shells == Map() and not(AgentOf("a").in(host.running.keys())) and active == Set("a"))
 
   run launchResumesTheWorksConversationTest =
     init.then(addProject("p")).then(createWork("a", In("p"))).then(launch(AgentOf("a"), "x1", "s1"))
