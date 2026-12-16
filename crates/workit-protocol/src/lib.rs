@@ -68,6 +68,8 @@ pub enum Ask {
     Dismiss { work: String },
     /// Opens a person's shell in the Work's workspace: `Reply::Opened`.
     OpenShell { work: String },
+    /// A Work's ticket for a person to read: `Reply::Ticket`.
+    Ticket { work: String },
     /// A sandbox's screen as it is, read without a person seeing it:
     /// `Reply::Screen`.
     Peek { sandbox: String },
@@ -111,6 +113,7 @@ pub enum Reply {
     Overview(Overview),
     Opened { sandbox: String },
     Screen(Frame),
+    Ticket(Ticket),
     Done,
     Refused(String),
 }
@@ -121,6 +124,15 @@ pub struct Overview {
     pub desk: Option<Agent>,
     /// The most recently changed first.
     pub works: Vec<Line>,
+}
+
+/// What a Work's latest version says beside its title.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Ticket {
+    pub revision: u32,
+    pub created: String,
+    /// Markdown.
+    pub body: String,
 }
 
 /// A command line, run as if from `dir`.
@@ -160,6 +172,21 @@ pub struct Line {
     pub shells: Vec<String>,
     /// Why it waits for a person, if it does.
     pub inbox: Option<Waiting>,
+    /// The issues and pull requests it watches.
+    pub threads: Vec<Thread>,
+}
+
+/// An issue or a pull request, as workit last saw it; none of it is seen
+/// until workit first looks.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Thread {
+    pub url: String,
+    /// How the forge refers to it, as `owner/name#12`.
+    pub reference: String,
+    pub pull: bool,
+    pub number: u64,
+    pub state: Option<ThreadState>,
+    pub checks: Option<Checks>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

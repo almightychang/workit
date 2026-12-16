@@ -3,7 +3,6 @@
 //! terminal's events to `workit_tui`, and carries out the `Effect`s it
 //! returns.
 
-use std::env;
 use std::io;
 use std::path::Path;
 use std::time::{Duration, Instant};
@@ -12,7 +11,7 @@ use ratatui::DefaultTerminal;
 use ratatui::crossterm::event::{self, DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste, EnableMouseCapture};
 use ratatui::crossterm::execute;
 use workit_core::Agent;
-use workit_protocol::{Ask, Command, Reply};
+use workit_protocol::{Ask, Reply};
 use workit_tui::{App, Details, Effect, Input, view};
 
 use crate::client::{Server, unexpected};
@@ -91,18 +90,11 @@ fn perform(app: &mut App, server: &mut Server, effect: Effect) -> io::Result<boo
             Reply::Refused(reason) => app.notice = Some(reason),
             other => return Err(unexpected(other)),
         },
-        Effect::Show(work) => {
-            let show = Command { args: vec!["show".into(), work], dir: env::current_dir()?, stdin: None };
-            let ticket = match server.ask(Ask::Run(show))? {
-                Reply::Output(output) if output.code == 0 => String::from_utf8_lossy(&output.stdout).into_owned(),
-                Reply::Output(output) => {
-                    app.notice = Some(String::from_utf8_lossy(&output.stderr).trim().to_owned());
-                    return Ok(false);
-                }
-                other => return Err(unexpected(other)),
-            };
-            app.details = Some(Details { ticket, scroll: 0 });
-        }
+        Effect::Show(work) => match server.ask(Ask::Ticket { work: work.clone() })? {
+            Reply::Ticket(ticket) => app.details = Some(Details { work, ticket, scroll: 0 }),
+            Reply::Refused(reason) => app.notice = Some(reason),
+            other => return Err(unexpected(other)),
+        },
         Effect::Release(work) => match server.ask(Ask::Release { work })? {
             Reply::Done => {}
             Reply::Refused(reason) => app.notice = Some(reason),

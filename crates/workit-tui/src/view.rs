@@ -10,7 +10,7 @@ use ratatui::widgets::{
     Block, BorderType, Cell, Clear, Padding, Paragraph, Row, Scrollbar, ScrollbarOrientation, ScrollbarState, Table, TableState, Tabs, Wrap,
 };
 use workit_core::work::Status;
-use workit_protocol::{Change, Checks, Frame, Line, RequiredAction, ThreadState, Workspace};
+use workit_protocol::{Change, Checks, Frame, Line, RequiredAction, Thread, ThreadState, Workspace};
 
 use crate::app::{App, Attention, COLUMNS, Details, OPEN, Tab, attention, attention_of};
 use crate::tree::{Earlier, lineage};
@@ -100,18 +100,56 @@ fn desk_area(screen: Rect) -> Rect {
     Rect { y: head.bottom() + 1, height: screen.bottom().saturating_sub(head.bottom() + 1), ..head }
 }
 
-/// The selected Work's history and dependencies, then its ticket, over most
-/// of the screen.
+/// The Work's ticket over most of the screen: where it stands and the
+/// threads it watches, its history and dependencies, then its body.
 fn show_details(screen: &mut Screen, app: &App, details: &Details) {
     let area = screen.area().centered(Constraint::Percentage(85), Constraint::Percentage(85));
-    let title = app.selected_line().map(|line| format!(" {} ", line.title)).unwrap_or_default();
+    let Some(line) = app.lines.iter().find(|line| line.id == details.work) else { return };
     let keys = Text::styled(" [↑↓] scroll  [Tab] close ", DIM).right_aligned();
-    let block = Block::bordered().border_type(BorderType::Rounded).border_style(Style::new().fg(Color::Blue)).title(title).title_bottom(keys);
-    let mut lines = app.selected.as_deref().map_or(Vec::new(), |focus| lineages(app, focus));
-    lines.extend(details.ticket.lines().map(Text::raw));
+    let block = Block::bordered().border_type(BorderType::Rounded).border_style(Style::new().fg(Color::Blue)).title(format!(" {} ", line.title)).title_bottom(keys);
+    let inner = block.inner(area).inner(Margin::new(1, 0));
+    let ticket = &details.ticket;
+    let mut head = vec![stands(line, ticket)];
+    head.extend(line.threads.iter().map(thread_line));
+    head.push(Text::styled("─".repeat(inner.width.into()), DIM));
+    head.extend(lineages(app, &line.id));
+    let options = tui_markdown::Options::default().table_width(inner.width);
+    let mut lines: Vec<Text> = head;
+    lines.extend(tui_markdown::from_str_with_options(&ticket.body, &options).lines);
     let text = Paragraph::new(lines).wrap(Wrap { trim: false }).scroll((details.scroll, 0)).block(block.padding(Padding::horizontal(1)));
     screen.render_widget(Clear, area);
     screen.render_widget(text, area);
+}
+
+/// Where the Work stands: its status, project, when it was made, its
+/// revision, and what runs in it.
+fn stands(line: &Line, ticket: &workit_protocol::Ticket) -> Text<'static> {
+    let mut facts = vec![format!("created {}", ticket.created), format!("rev {}", ticket.revision)];
+    facts.extend(line.agent.as_ref().map(|agent| format!("agent {}", agent.sandbox)));
+    facts.extend(line.shells.iter().map(|shell| format!("shell {shell}")));
+    Text::from(vec![
+        progress(line.status),
+        Span::raw(format!(" {}  ", line.status)),
+        Span::styled(format!("{}  ", project(line)), Color::Magenta),
+        Span::styled(facts.join(" · "), DIM),
+    ])
+}
+
+/// A thread the Work watches: how it stands, as the forge refers to it, then
+/// its CI. CI is last read while it was open, so only an open one shows it.
+fn thread_line(thread: &Thread) -> Text<'static> {
+    let (stands, color) = match thread.state {
+        None => ("·", DIM),
+        Some(ThreadState::Open) => ("○", Color::Green),
+        Some(ThreadState::Merged) => ("⇡", Color::Magenta),
+        Some(ThreadState::Closed) => ("⊘", DIM),
+    };
+    let after = match (thread.state, thread.checks) {
+        (None, _) => vec![Span::styled("  not looked at yet", DIM)],
+        (Some(ThreadState::Open), Some(_)) => vec![Span::raw("  CI"), seen(thread)],
+        _ => Vec::new(),
+    };
+    Text::from([vec![Span::styled(format!("{stands} "), color), Span::styled(thread.reference.clone(), Color::Cyan)], after].concat())
 }
 
 /// The selected Work's history and dependencies as trees, the Work marked;
@@ -296,13 +334,13 @@ fn fields(tab: Tab) -> Vec<(Constraint, Text<'static>)> {
 /// `details` go under the title of a row the Inbox opens.
 fn cells(tab: Tab, line: &Line, tick: usize, details: Vec<Text<'static>>) -> Vec<Cell<'static>> {
     let agent = icon(attention(line), tick);
-    let work = || [agent.clone().into(), progress(line.status).into(), Span::styled(project(line).to_owned(), Color::Magenta).into(), Cell::from(line.title.clone())];
+    let work = || [agent.clone().into(), progress(line.status).into(), Span::styled(project(line).to_owned(), Color::Magenta).into(), Cell::from(titled(line))];
     match tab {
-        Tab::Works => vec![agent.clone().into(), Text::from(vec![Span::styled(format!("{} ", project(line)), Color::Magenta), Span::raw(line.title.clone())]).into()],
+        Tab::Works => vec![agent.clone().into(), Text::from([vec![Span::styled(format!("{} ", project(line)), Color::Magenta)], titled(line).spans].concat()).into()],
         Tab::Inbox => {
             let waiting = line.inbox.as_ref();
             let action = waiting.map_or("", |waiting| asks(waiting.action));
-            let title = [vec![Text::raw(line.title.clone())], details].concat();
+            let title = [vec![titled(line)], details].concat();
             vec![
                 agent.into(),
                 Span::raw(action).into(),
@@ -328,6 +366,26 @@ fn cells(tab: Tab, line: &Line, tick: usize, details: Vec<Text<'static>>) -> Vec
             .concat()
         }
     }
+}
+
+/// The Work's title, then the threads it watches as marks.
+fn titled(line: &Line) -> Text<'static> {
+    let marks = line.threads.iter().flat_map(|thread| [Span::raw("  "), Span::styled(format!("#{}", thread.number), Color::Cyan), seen(thread)]);
+    Text::from([vec![Span::raw(line.title.clone())], marks.collect()].concat())
+}
+
+/// How a thread stands, as a mark after its number: merged or closed, else
+/// its CI; nothing for an open issue or before workit first looks.
+fn seen(thread: &Thread) -> Span<'static> {
+    let (mark, color) = match (thread.state, thread.checks) {
+        (Some(ThreadState::Merged), _) => ("⇡", Color::Magenta),
+        (Some(ThreadState::Closed), _) => ("⊘", DIM),
+        (_, Some(Checks::Failed)) => ("✗", Color::Red),
+        (_, Some(Checks::Pending)) => ("⋯", Color::Yellow),
+        (_, Some(Checks::Passed)) => ("✓", Color::Green),
+        _ => return Span::raw(""),
+    };
+    Span::styled(format!(" {mark}"), color)
 }
 
 fn bold(color: Color) -> Style {
@@ -461,9 +519,10 @@ fn progress(status: Status) -> Span<'static> {
 /// Works its finish unblocked, then what Enter does.
 fn details(app: &App, line: &Line) -> Vec<Text<'static>> {
     let Some(waiting) = &line.inbox else { return Vec::new() };
-    let done = if waiting.action == RequiredAction::Ack { " → done" } else { "" };
-    let updates = threads(&waiting.updates).into_iter().map(|(thread, said)| {
-        Text::from(vec![Span::styled(format!("{thread}  "), Color::Cyan), Span::raw(format!("{said}{done}"))])
+    let done = (waiting.action == RequiredAction::Ack).then(|| Span::raw(" → done"));
+    let updates = threads(&waiting.updates).into_iter().map(|(thread, changes)| {
+        let reference = line.threads.iter().find(|watched| watched.url == thread).map_or(thread, |watched| &watched.reference);
+        Text::from([vec![Span::styled(format!("{reference}  "), Color::Cyan)], news(&changes), done.clone().into_iter().collect()].concat())
     });
     let middle: Vec<Text<'static>> = match (waiting.action, &line.agent, &app.preview) {
         (RequiredAction::Ack, _, _) => app
@@ -488,8 +547,8 @@ fn asks(action: RequiredAction) -> &'static str {
     }
 }
 
-/// Each thread's name, as a person reads it, and what changed on it.
-fn threads(updates: &[(String, Change)]) -> Vec<(String, String)> {
+/// Each thread's address and what changed on it, in the order they came.
+fn threads(updates: &[(String, Change)]) -> Vec<(&str, Vec<&Change>)> {
     let mut threads: Vec<(&str, Vec<&Change>)> = Vec::new();
     for (thread, change) in updates {
         match threads.iter_mut().find(|(seen, _)| seen == thread) {
@@ -497,32 +556,28 @@ fn threads(updates: &[(String, Change)]) -> Vec<(String, String)> {
             None => threads.push((thread, vec![change])),
         }
     }
-    threads.into_iter().map(|(thread, changes)| (thread_name(thread), said(&changes))).collect()
+    threads
 }
 
-/// `PR #12` or `issue #40`, from the thread's address.
-fn thread_name(thread: &str) -> String {
-    let pull = thread.contains("/pull/") || thread.contains("/merge_requests/");
-    format!("{} #{}", if pull { "PR" } else { "issue" }, thread.rsplit('/').next().unwrap_or(thread))
-}
-
-fn said(changes: &[&Change]) -> String {
+/// What changed on a thread, marked as the threads' lines mark it.
+fn news(changes: &[&Change]) -> Vec<Span<'static>> {
     let comments: u32 = changes.iter().map(|change| if let Change::Comments { added } = change { *added } else { 0 }).sum();
-    let mut said: Vec<String> = changes
+    let mut news: Vec<Span<'static>> = changes
         .iter()
         .filter_map(|change| match change {
-            Change::State { to: ThreadState::Merged, .. } => Some("merged".into()),
-            Change::State { to: ThreadState::Closed, .. } => Some("closed".into()),
-            Change::State { to: ThreadState::Open, .. } => Some("reopened".into()),
-            Change::Checks { to: Some(Checks::Failed), .. } => Some("CI failed".into()),
+            Change::State { to: ThreadState::Merged, .. } => Some(Span::styled("⇡ merged", Color::Magenta)),
+            Change::State { to: ThreadState::Closed, .. } => Some(Span::styled("⊘ closed", DIM)),
+            Change::State { to: ThreadState::Open, .. } => Some(Span::styled("○ reopened", Color::Green)),
+            Change::Checks { to: Some(Checks::Failed), .. } => Some(Span::styled("CI ✗", Color::Red)),
             _ => None,
         })
         .collect();
-    said.dedup();
+    news.dedup();
     if comments > 0 {
-        said.push(if comments == 1 { "1 comment".into() } else { format!("{comments} comments") });
+        news.push(Span::raw(if comments == 1 { "1 comment".into() } else { format!("{comments} comments") }));
     }
-    said.join(" · ")
+    let apart = news.len().saturating_sub(1);
+    news.into_iter().enumerate().flat_map(|(at, span)| [Some(span), (at < apart).then(|| Span::styled(" · ", DIM))]).flatten().collect()
 }
 
 fn ago(seconds: u64) -> String {
@@ -569,17 +624,50 @@ mod tests {
         let short = app.lines.iter_mut().find(|line| line.id == "short").unwrap();
         let failed = Change::Checks { from: Some(Checks::Pending), to: Some(Checks::Failed) };
         short.inbox.as_mut().unwrap().updates = vec![("https://github.com/o/r/pull/12".into(), failed), ("https://github.com/o/r/pull/12".into(), Change::Comments { added: 2 })];
+        short.threads = vec![pull(12, ThreadState::Open, Some(Checks::Failed)), pull(3, ThreadState::Open, None)];
         app.update(Input::Tab(Tab::Inbox));
         app.selected = Some("short".into());
         app.preview = Some(crate::Preview { sandbox: "x-short".into(), said: vec!["The store test races.".into(), "Shall I fix it?".into()] });
         app
     }
 
+    fn watching(app: &mut App, id: &str, threads: Vec<Thread>) {
+        app.lines.iter_mut().find(|line| line.id == id).unwrap().threads = threads;
+    }
+
+    fn pull(number: u64, state: ThreadState, checks: Option<Checks>) -> Thread {
+        Thread { url: format!("https://github.com/o/r/pull/{number}"), reference: format!("o/r#{number}"), pull: true, number, state: Some(state), checks }
+    }
+
+    #[test]
+    fn a_work_shows_how_its_threads_stand_after_its_title_in_every_view() {
+        let mut app = inbox();
+        watching(&mut app, "short", vec![pull(12, ThreadState::Open, Some(Checks::Failed)), pull(13, ThreadState::Merged, None)]);
+        assert!(find(&drawn(&app), "#12 ✗  #13 ⇡").is_some(), "the Inbox");
+        app.update(Input::Tab(Tab::Works));
+        assert!(find(&drawn(&app), "#12 ✗  #13 ⇡").is_some(), "Works");
+    }
+
+    #[test]
+    fn details_show_where_the_work_stands_its_threads_and_its_body_rendered() {
+        let mut app = inbox();
+        watching(&mut app, "short", vec![pull(12, ThreadState::Open, Some(Checks::Failed)), pull(13, ThreadState::Merged, Some(Checks::Failed))]);
+        let ticket = workit_protocol::Ticket { revision: 3, created: "2026-12-16".into(), body: "## Plan\n\n- **one** step".into() };
+        app.details = Some(Details { work: "short".into(), ticket, scroll: 0 });
+        let buffer = drawn(&app);
+        assert!(find(&buffer, "created 2026-12-16 · rev 3").is_some());
+        assert!(find(&buffer, "○ o/r#12  CI ✗").is_some());
+        assert!(find(&buffer, "⇡ o/r#13").is_some() && find(&buffer, "o/r#13  CI").is_none(), "CI stopped being read at the merge");
+        assert!(find(&buffer, "## Plan").is_some(), "a heading keeps its marks, styled");
+        assert!(find(&buffer, "• one step").is_some() || find(&buffer, "- one step").is_some(), "emphasis loses its stars");
+        assert!(find(&buffer, "**").is_none());
+    }
+
     #[test]
     fn the_selected_inbox_row_opens_to_what_a_person_needs_to_act() {
         let app = inbox();
         let buffer = drawn(&app);
-        let (x, y) = find(&buffer, "PR #12  CI failed · 2 comments").unwrap();
+        let (x, y) = find(&buffer, "o/r#12  CI ✗ · 2 comments").unwrap();
         assert_eq!(find(&buffer, "│ The store test races."), Some((x, y + 1)));
         assert_eq!(find(&buffer, "│ Shall I fix it?"), Some((x, y + 2)));
         assert!(find(&buffer, " ⏎ Enter ").is_some_and(|(enter, row)| enter > x + 20 && row == y + 3), "Enter sits at the opened row's bottom right");
@@ -600,7 +688,7 @@ mod tests {
         waiting.updates = vec![("https://github.com/o/r/pull/3".into(), Change::State { from: ThreadState::Open, to: ThreadState::Merged })];
         app.lines.iter_mut().find(|line| line.id == "todo").unwrap().blocked_by = vec!["short".into()];
         let buffer = drawn(&app);
-        let (x, y) = find(&buffer, "PR #3  merged → done").unwrap();
+        let (x, y) = find(&buffer, "o/r#3  ⇡ merged → done").unwrap();
         assert_eq!(find(&buffer, "unblocked  todo todo"), Some((x, y + 1)));
         assert!(find(&buffer, " ⏎ Enter ").is_some_and(|(_, row)| row == y + 2));
     }

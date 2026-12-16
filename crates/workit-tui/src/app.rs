@@ -4,7 +4,7 @@
 use std::time::{Duration, Instant};
 
 use workit_core::work::Status;
-use workit_protocol::{Agent, Frame, Line, Mouse, Overview, ProgramStatus, Report, RequiredAction};
+use workit_protocol::{Agent, Frame, Line, Mouse, Overview, ProgramStatus, Report, RequiredAction, Ticket};
 
 use ratatui::crossterm::event::KeyCode;
 
@@ -72,7 +72,8 @@ pub enum Effect {
 /// A Work's ticket, and how far down its details are scrolled.
 #[derive(Debug, PartialEq)]
 pub struct Details {
-    pub ticket: String,
+    pub work: String,
+    pub ticket: Ticket,
     pub scroll: u16,
 }
 
@@ -370,7 +371,7 @@ pub(crate) mod tests {
         let waits = agent.filter(|(status, _)| *status != ProgramStatus::Working);
         let inbox = waits.map(|(_, ago)| Waiting { action: RequiredAction::Respond, ago, seen: false, updates: Vec::new() });
         let agent = agent.map(|status| Agent { sandbox: format!("x-{id}"), program: "claude".into(), running: 0, status: Some(Report { status: status.0, ago: status.1, seen: false }) });
-        Line { id: id.into(), project: None, status, title: id.into(), blocked: false, blocked_by: Vec::new(), derives_from: Vec::new(), workspace, conversation, agent, shells: Vec::new(), inbox }
+        Line { id: id.into(), project: None, status, title: id.into(), blocked: false, blocked_by: Vec::new(), derives_from: Vec::new(), workspace, conversation, agent, shells: Vec::new(), inbox, threads: Vec::new() }
 
     }
 
@@ -490,11 +491,11 @@ pub(crate) mod tests {
         assert_eq!(app.update(Input::Details), []);
         app.selected = Some("todo".into());
         assert_eq!(app.update(Input::Details), [Effect::Show("todo".into())]);
-        app.details = Some(Details { ticket: "ticket".into(), scroll: 0 });
+        app.details = Some(Details { work: "todo".into(), ticket: Ticket { revision: 1, created: "2026-12-16".into(), body: "body".into() }, scroll: 0 });
         app.update(Input::Scroll(-3));
         app.update(Input::Scroll(2));
         assert_eq!(app.details.map(|details| details.scroll), Some(2));
-        app.details = Some(Details { ticket: "ticket".into(), scroll: 0 });
+        app.details = Some(Details { work: "todo".into(), ticket: Ticket { revision: 1, created: "2026-12-16".into(), body: "body".into() }, scroll: 0 });
         app.update(Input::Close);
         assert_eq!(app.details, None);
     }

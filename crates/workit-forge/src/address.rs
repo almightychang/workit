@@ -64,6 +64,19 @@ impl FromStr for Thread {
     }
 }
 
+impl Thread {
+    /// How the forge refers to it in text: `owner/name#12` on GitHub,
+    /// `group/name!12` for a GitLab merge request and `group/name#12` for
+    /// its issue.
+    pub fn reference(&self) -> String {
+        let mark = match (self.repository.site, self.kind) {
+            (Site::GitLab, Kind::PullRequest) => '!',
+            _ => '#',
+        };
+        format!("{}{mark}{}", self.repository.project, self.number)
+    }
+}
+
 impl fmt::Display for Thread {
     /// Its page, the one spelling every address of it reads back as.
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
@@ -127,6 +140,8 @@ mod tests {
 
     #[test]
     fn a_page_names_its_thread() {
+        assert_eq!(thread("https://github.com/cli/cli/issues/7").reference(), "cli/cli#7");
+        assert_eq!(thread("https://gitlab.example.com/group/sub/name/-/merge_requests/12").reference(), "group/sub/name!12");
         let pull = thread("https://github.com/cli/cli/pull/9000/files");
         assert_eq!((pull.repository.site, pull.repository.project.as_str()), (Site::GitHub, "cli/cli"));
         assert_eq!((pull.kind, pull.number), (Kind::PullRequest, 9000));

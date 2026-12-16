@@ -94,6 +94,7 @@ mod tests {
             agent: None,
             shells: Vec::new(),
             inbox: None,
+            threads: Vec::new(),
         }
     }
 

@@ -8,5 +8,6 @@ publish = false
 workit-core.workspace = true
 workit-protocol.workspace = true
 ratatui.workspace = true
+tui-markdown.workspace = true
 terminput.workspace = true
 terminput-crossterm.workspace = true

@@ -126,6 +126,7 @@ fn answer_ask(workit: &mut Workit, run: &mut impl Run, caller: Option<SandboxId>
         Ask::Release { work } => workit.release(work.as_str().into()).map(|()| Reply::Done),
         Ask::Dismiss { work } => workit.dismiss(work.as_str().into()).map(|()| Reply::Done),
         Ask::OpenShell { work } => workit.open_shell(work.as_str().into()).map(opened),
+        Ask::Ticket { work } => workit.ticket(&work.as_str().into()).map(Reply::Ticket),
         Ask::Peek { sandbox } => workit.peek(&sandbox.as_str().into()).map(Reply::Screen),
         Ask::Screen { sandbox, cols, rows } => workit.screen(&sandbox.as_str().into(), cols, rows).map(Reply::Screen),
         Ask::Input { sandbox, bytes } => workit.input(&sandbox.as_str().into(), bytes).map(|()| Reply::Done),

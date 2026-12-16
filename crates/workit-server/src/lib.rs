@@ -255,10 +255,17 @@ impl Workit {
                     seen: waiting.seen,
                     updates: waiting.updates.iter().map(|(thread, change)| (thread.to_string(), change.clone())).collect(),
                 }),
+                threads: threads(&state, id),
             });
         }
         let desk = state.running.get(&Agent::Desk).map(|sandbox| self.agent(sandbox, &program)).transpose()?.flatten();
         Ok(Overview { desk, works: lines })
+    }
+
+    /// The Work's latest version for a person to read.
+    pub fn ticket(&self, id: &WorkId) -> Result<workit_protocol::Ticket, Error> {
+        let (revision, text) = self.text(id)?;
+        Ok(workit_protocol::Ticket { revision, created: text.created.to_string(), body: text.body })
     }
 
     /// The agent running in the sandbox, as the screens show it.
@@ -491,6 +498,25 @@ impl Workit {
     pub fn changes(&self, work: &WorkId) -> Result<Vec<Seen>, Error> {
         self.store.changes(work)
     }
+}
+
+/// The issues and pull requests the Work watches, as last seen; an address
+/// the forge would not read is left out.
+fn threads(state: &State, id: &WorkId) -> Vec<workit_protocol::Thread> {
+    let watched = state.links.iter().filter(|(work, _)| work == id).map(|(_, url)| url);
+    let read = watched.filter_map(|url| Some((url, url.to_string().parse::<workit_forge::Thread>().ok()?)));
+    read.map(|(url, thread)| {
+        let seen = state.snapshots.get(url);
+        workit_protocol::Thread {
+            url: url.to_string(),
+            reference: thread.reference(),
+            pull: thread.kind == workit_forge::Kind::PullRequest,
+            number: thread.number,
+            state: seen.map(|seen| seen.state),
+            checks: seen.and_then(|seen| seen.checks),
+        }
+    })
+    .collect()
 }
 
 /// The Works the Work points to with this kind of relation.

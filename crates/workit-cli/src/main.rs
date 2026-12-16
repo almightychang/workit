@@ -238,7 +238,7 @@ fn execute(
         Command::Show { id, at: None } => {
             let state = workit.load()?;
             let (revision, text) = workit.text(&id)?;
-            write!(out, "{}", markdown::render(revision, state.work(&id)?, &text, &state, markdown::Sandboxes::of(&state, &id)))?;
+            write!(out, "{}", markdown::render(revision, state.work(&id)?, &text, &state, Some(markdown::Now::of(&state, &id))))?;
         }
         Command::Show { id, at: Some(at) } => {
             let versions = workit.versions(&id)?;
