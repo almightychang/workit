@@ -170,7 +170,7 @@ fn launching_starts_the_works_conversation_and_resumes_it_later() {
     let session = SessionId::new();
     workit.request(Action::Launch { agent: Agent::Work(id.clone()), sandbox: "x1".into(), fresh: session.clone() }).unwrap();
     let command = format!("agent --session-id {session}");
-    let started = wait_for_screen(&workit, &"x1".into(), &command);
+    let started = wait_for_screen(&workit, &"x1".into(), "told: # workit: start");
     assert!(started.contains(&command), "{started}");
     assert!(started.contains(&format!("Your Work is {id}.")), "the agent is told which Work it is on: {started}");
     assert!(started.contains("told: # workit: start"), "a delegated Work's agent prepares to discuss it: {started}");
