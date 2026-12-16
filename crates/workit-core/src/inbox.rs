@@ -77,8 +77,8 @@ pub fn stopped(state: &mut State, agent: &Agent) {
 }
 
 /// The forge finished the Work for what changed on the thread.
-pub fn finished(state: &mut State, work: WorkId, update: (Url, Change), now: Timestamp) {
-    state.inbox.insert(work, Waiting { action: RequiredAction::Ack, since: now, seen: false, updates: vec![update] });
+pub fn finished(state: &mut State, work: WorkId, updates: Vec<(Url, Change)>, now: Timestamp) {
+    state.inbox.insert(work, Waiting { action: RequiredAction::Ack, since: now, seen: false, updates });
 }
 
 /// A person acknowledged that the forge finished the Work.
@@ -162,7 +162,7 @@ mod tests {
         assert_eq!(waiting(&state), None);
 
         let merged = (Url::from(THREAD), Change::State { from: Thread::Open, to: Thread::Merged });
-        finished(&mut state, "a".into(), merged, at(2));
+        finished(&mut state, "a".into(), vec![merged], at(2));
         stopped(&mut state, &Agent::Work("a".into()));
         assert!(dismiss(&mut state, &"a".into()).is_ok());
         assert!(dismiss(&mut state, &"a".into()).is_err());

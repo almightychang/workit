@@ -62,14 +62,14 @@ pub enum Change {
     Checks { from: Option<Checks>, to: Option<Checks> },
 }
 
-/// What to do about a change, for a Work that watches the thread.
+/// What a Work that watches threads is to do.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Effect {
-    /// Its agent looks into the change, so a person finds it analyzed.
+    /// Its agent looks into a change, so a person finds it analyzed.
     Analyze { work: WorkId, thread: Url, change: Change },
-    /// The Work is through with every thread: it is done, or its agent
-    /// looks into the change if it may not be.
-    Finish { work: WorkId, thread: Url, change: Change },
+    /// The Work is through with every thread: it is done, or, if it may not
+    /// be yet, its agent looks into what just changed on them.
+    Finish { work: WorkId, updates: Vec<(Url, Change)> },
 }
 
 /// The Work watches the thread from now on.
@@ -113,24 +113,30 @@ fn changes(before: &Snapshot, now: &Snapshot) -> Vec<Change> {
     [state, comments, checks].into_iter().flatten().collect()
 }
 
-/// What the Works do about what changed on their threads from `before` to
-/// `after`.
+/// What the Works are to do now their threads went from `before` to
+/// `after`: those through with every thread finish, as often as asked until
+/// they are done; the others' agents look into what changed, the first look
+/// at a thread being no news.
 pub fn effects(before: &Workit, after: &Workit) -> Vec<Effect> {
+    let unfinished: BTreeSet<&WorkId> = after.links.iter().map(|(work, _)| work).filter(|work| !after.is_finished(work)).collect();
     let mut effects = Vec::new();
-    for (work, thread) in after.links.iter().filter(|(work, _)| !after.is_finished(work)) {
-        let (Some(was), Some(now)) = (before.snapshots.get(thread), after.snapshots.get(thread)) else { continue };
-        for change in changes(was, now) {
-            match change {
-                Change::State { .. } if finishes(after, work) => {
-                    effects.retain(|effect| !matches!(effect, Effect::Finish { work: finished, .. } if finished == work));
-                    effects.push(Effect::Finish { work: work.clone(), thread: thread.clone(), change })
-                }
-                Change::Checks { to, .. } if to != Some(Checks::Failed) => {}
-                change => effects.push(Effect::Analyze { work: work.clone(), thread: thread.clone(), change }),
-            }
+    for work in unfinished {
+        let updates = updates(before, after, work);
+        if finishes(after, work) {
+            effects.push(Effect::Finish { work: work.clone(), updates });
+            continue;
         }
+        let worth = updates.into_iter().filter(|(_, change)| !matches!(change, Change::Checks { to, .. } if *to != Some(Checks::Failed)));
+        effects.extend(worth.map(|(thread, change)| Effect::Analyze { work: work.clone(), thread, change }));
     }
     effects
+}
+
+/// What changed on the threads the Work watches, each looked at before.
+fn updates(before: &Workit, after: &Workit, work: &WorkId) -> Vec<(Url, Change)> {
+    let threads = after.links.iter().filter(|(linked, _)| linked == work).map(|(_, thread)| thread);
+    let seen = threads.filter_map(|thread| Some((thread, before.snapshots.get(thread)?, after.snapshots.get(thread)?)));
+    seen.flat_map(|(thread, was, now)| changes(was, now).into_iter().map(|change| (thread.clone(), change))).collect()
 }
 
 /// Whether the Work in review is through with every thread it watches, as
@@ -143,15 +149,17 @@ pub fn finishes(state: &Workit, work: &WorkId) -> bool {
 }
 
 /// Marks the Work done for its threads, and has it wait for a person to
-/// see.
-pub fn finish(state: &mut Workit, id: WorkId, update: (Url, Change), now: Timestamp) -> Result<(), Refused> {
+/// see the pull requests that merged.
+pub fn finish(state: &mut Workit, id: WorkId, now: Timestamp) -> Result<(), Refused> {
     if !finishes(state, &id) {
         return Err(refused!("{id} is not in review with every thread through"));
     }
     let mut done = state.work(&id)?.clone();
     done.status = Status::Done;
     work::apply(state, &Actor::Outside, id.clone(), done)?;
-    inbox::finished(state, id, update, now);
+    let merged = state.links.iter().filter(|(work, thread)| *work == id && state.snapshots[thread].state == State::Merged);
+    let updates = merged.map(|(_, thread)| (thread.clone(), Change::State { from: State::Open, to: State::Merged })).collect();
+    inbox::finished(state, id, updates, now);
     Ok(())
 }
 
@@ -359,16 +367,28 @@ mod tests {
     #[test]
     fn a_work_in_review_through_with_every_thread_finishes_and_waits_for_a_person() {
         let mut state = in_review();
-        let finish = Effect::Finish { work: "a".into(), thread: THREAD.into(), change: MERGED };
-        assert_eq!(seen(&mut state, THREAD, snapshot(State::Merged, 0, None)), [finish]);
+        let finishing = Effect::Finish { work: "a".into(), updates: vec![(THREAD.into(), MERGED)] };
+        assert_eq!(seen(&mut state, THREAD, snapshot(State::Merged, 0, None)), [finishing]);
 
-        finish_and_dismiss(&mut state);
+        finish(&mut state, "a".into(), Timestamp::UNIX_EPOCH).unwrap();
+        assert_eq!(state.works[&WorkId::from("a")].status, Status::Done);
+        let waiting = &state.inbox[&WorkId::from("a")];
+        assert_eq!((waiting.action, waiting.updates.clone()), (inbox::RequiredAction::Ack, vec![(THREAD.into(), MERGED)]));
+        assert_eq!(seen(&mut state, THREAD, snapshot(State::Merged, 1, None)), [], "a done Work is left alone");
     }
 
-    fn finish_and_dismiss(state: &mut Workit) {
-        finish(state, "a".into(), (THREAD.into(), MERGED), Timestamp::UNIX_EPOCH).unwrap();
-        assert_eq!(state.works[&WorkId::from("a")].status, Status::Done);
-        assert_eq!(state.inbox[&WorkId::from("a")].action, inbox::RequiredAction::Ack);
+    #[test]
+    fn a_work_finishes_on_what_its_threads_are_not_only_on_what_changed() {
+        let mut state = with_work("a", Status::InReview);
+        link(&mut state, "a".into(), THREAD.into()).unwrap();
+        let finish = Effect::Finish { work: "a".into(), updates: Vec::new() };
+        assert_eq!(seen(&mut state, THREAD, snapshot(State::Merged, 3, None)), std::slice::from_ref(&finish), "merged before the first look");
+
+        let mut late = in_review();
+        late.works.get_mut(&WorkId::from("a")).unwrap().status = Status::InProgress;
+        seen(&mut late, THREAD, snapshot(State::Merged, 0, None));
+        late.works.get_mut(&WorkId::from("a")).unwrap().status = Status::InReview;
+        assert_eq!(seen(&mut late, THREAD, snapshot(State::Merged, 0, None)), [finish], "put in review after the merge");
     }
 
     #[test]
@@ -378,7 +398,7 @@ mod tests {
         link(&mut state, "a".into(), other.into()).unwrap();
         observe(&mut state, other.into(), snapshot(State::Open, 0, None));
         assert_eq!(seen(&mut state, THREAD, snapshot(State::Merged, 0, None)), [told(THREAD, MERGED)]);
-        assert!(finish(&mut state, "a".into(), (THREAD.into(), MERGED), Timestamp::UNIX_EPOCH).is_err());
+        assert!(finish(&mut state, "a".into(), Timestamp::UNIX_EPOCH).is_err());
 
         let mut waiting = in_review();
         waiting.works.get_mut(&WorkId::from("a")).unwrap().status = Status::InProgress;
@@ -391,7 +411,7 @@ mod tests {
         observe(&mut state, THREAD.into(), snapshot(State::Merged, 0, None));
         state.sessions.insert(crate::Agent::Work("a".into()), "s".into());
         state.running.insert(crate::Agent::Work("a".into()), "x".into());
-        assert!(finish(&mut state, "a".into(), (THREAD.into(), MERGED), Timestamp::UNIX_EPOCH).is_err());
+        assert!(finish(&mut state, "a".into(), Timestamp::UNIX_EPOCH).is_err());
     }
 
     #[test]

@@ -445,9 +445,9 @@ impl Workit {
         let mut analyses: BTreeMap<WorkId, Vec<(Url, Change)>> = BTreeMap::new();
         for effect in forge::effects(&before, &after) {
             match effect {
-                Effect::Finish { work, thread, change } => {
-                    if self.finish(&work, (thread.clone(), change.clone())).is_err() {
-                        analyses.entry(work).or_default().push((thread, change));
+                Effect::Finish { work, updates } => {
+                    if self.finish(&work).is_err() && !updates.is_empty() {
+                        analyses.entry(work).or_default().extend(updates);
                     }
                 }
                 Effect::Analyze { work, thread, change } => analyses.entry(work).or_default().push((thread, change)),
@@ -463,10 +463,10 @@ impl Workit {
 
     /// Marks the Work done for its threads, refused while its workspace holds
     /// uncommitted changes or its agent runs.
-    fn finish(&mut self, id: &WorkId, update: (Url, Change)) -> Result<(), Error> {
+    fn finish(&mut self, id: &WorkId) -> Result<(), Error> {
         self.check_committed(id)?;
         let (_, text) = self.text(id)?;
-        self.request(Action::Finish { id: id.clone(), text, update, at: Timestamp::now() })
+        self.request(Action::Finish { id: id.clone(), text, at: Timestamp::now() })
     }
 
     /// A person saw that the Work was done for its merge.

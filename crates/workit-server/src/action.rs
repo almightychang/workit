@@ -30,7 +30,7 @@ pub enum Action {
     /// What a watched thread was found to be.
     Observe { thread: Url, snapshot: Snapshot },
     /// The Work is through with its threads; it keeps its text.
-    Finish { id: WorkId, text: Text, update: (Url, Change), at: Timestamp },
+    Finish { id: WorkId, text: Text, at: Timestamp },
     Dismiss(WorkId),
     /// The agent in the sandbox works, or waits.
     Report { sandbox: SandboxId, works: bool, at: Timestamp },
@@ -60,8 +60,8 @@ impl Action {
                 work::apply(state, &actor, id.clone(), work)?;
                 return Ok(Record::Version(id, text));
             }
-            Action::Finish { id, text, update, at } => {
-                watch::finish(state, id.clone(), update, at)?;
+            Action::Finish { id, text, at } => {
+                watch::finish(state, id.clone(), at)?;
                 return Ok(Record::Version(id, text));
             }
             Action::Observe { thread, snapshot } => {
