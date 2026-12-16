@@ -1,7 +1,8 @@
-//! The forges workit watches, GitHub and GitLab, through their REST APIs:
-//! what an issue or a pull request is now, and which ones a repository has.
-//! It asks and turns the answers into the core's values; it decides
-//! nothing.
+//! The forges workit watches: GitHub through its GraphQL API, a look's
+//! threads and branches in a few queries, and GitLab through its REST API,
+//! one at a time. It asks what an issue or a pull request is now, and which
+//! ones a branch has, and turns the answers into the core's values; it
+//! decides nothing.
 
 mod address;
 mod github;
@@ -12,6 +13,7 @@ use std::collections::BTreeMap;
 use std::sync::Mutex;
 use std::time::Duration;
 
+use jiff::Timestamp;
 use workit_core::watch::Snapshot;
 
 pub use address::{Kind, Repository, Site, Thread};
@@ -28,18 +30,18 @@ pub enum Error {
     Limited { url: String, retry_after: Option<Duration> },
     #[error("{url}: {status} {message}")]
     Status { url: String, status: u16, message: String },
+    #[error("{url}: {message}")]
+    Query { url: String, message: String },
     #[error(transparent)]
     Http(#[from] ureq::Error),
 }
 
-/// What a thread was when last fetched, and the ETags of what it was read
+/// What a thread was when last fetched, and the ETag of what it was read
 /// from, so the next fetch is told cheaply what did not change.
 #[derive(Debug, Clone)]
 pub struct Memo {
     snapshot: Snapshot,
     etag: Option<Etag>,
-    /// A GitHub pull request's CI, read apart from it.
-    ci: Option<github::Ci>,
 }
 
 impl Memo {
@@ -64,8 +66,56 @@ fn unchanged<T: Clone>(last: Option<&T>, url: &str) -> Result<T, Error> {
 /// wrote, so what the owner or their agent wrote is no news to them; all
 /// of them, while the owner is not known.
 fn by_others<'a>(auth: Option<&Auth>, authors: impl IntoIterator<Item = Option<&'a str>>) -> u32 {
+    authors.into_iter().filter(|author| by_other(auth, *author)).count() as u32
+}
+
+fn by_other(auth: Option<&Auth>, author: Option<&str>) -> bool {
     let owner = auth.and_then(|auth| auth.owner.as_deref());
-    authors.into_iter().filter(|author| owner.is_none() || *author != owner).count() as u32
+    owner.is_none() || author != owner
+}
+
+/// How much of a host's rate limit is left, and when it is whole again.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Left {
+    pub remaining: u64,
+    pub reset: Timestamp,
+}
+
+/// What one look found, each thread and branch under the key it was asked
+/// with: a thread or a branch that could not be read is left out, and why
+/// is among what failed.
+pub struct Found<T, B> {
+    pub threads: Vec<(T, Memo)>,
+    pub branches: Vec<(B, Vec<Thread>)>,
+    pub failed: Vec<Error>,
+    /// Each GitHub host's GraphQL limit, as its last answer left it.
+    pub left: Vec<Left>,
+}
+
+impl<T, B> Found<T, B> {
+    fn new() -> Found<T, B> {
+        Found { threads: Vec::new(), branches: Vec::new(), failed: Vec::new(), left: Vec::new() }
+    }
+
+    /// Notes the failure, and whether the host must be asked no more.
+    fn note(&mut self, error: Error) -> bool {
+        let limited = matches!(error, Error::Limited { .. });
+        self.failed.push(error);
+        limited
+    }
+}
+
+/// What a look asks of one host.
+struct Asked<T, B> {
+    threads: Vec<(T, Thread, Option<Memo>)>,
+    branches: Vec<(B, Repository, String)>,
+}
+
+impl<T, B> Asked<T, B> {
+    /// What is asked of the repository's host.
+    fn of<'a>(hosts: &'a mut BTreeMap<(Site, String), Asked<T, B>>, repository: &Repository) -> &'a mut Asked<T, B> {
+        hosts.entry((repository.site, repository.host.clone())).or_insert_with(|| Asked { threads: Vec::new(), branches: Vec::new() })
+    }
 }
 
 /// Whether there is a token for github.com or for a GitLab host, without
@@ -87,30 +137,33 @@ impl Forge {
         Forge { http: Http::new(), tokens: Mutex::default() }
     }
 
-    /// What the thread is now, asking only for what may have changed since
-    /// `last`.
-    pub fn get(&self, thread: &Thread, last: Option<&Memo>) -> Result<Memo, Error> {
-        let auth = self.auth(&thread.repository);
-        match thread.repository.site {
-            Site::GitHub => github::get(&self.http, thread, auth.as_ref(), last),
-            Site::GitLab => gitlab::get(&self.http, thread, auth.as_ref(), last),
+    /// What the threads are now, asking only for what may have changed
+    /// since their memos, and the pull requests made from the branches, of
+    /// any state. A host that asks to wait is asked no more.
+    pub fn look<T, B>(&self, threads: Vec<(T, Thread, Option<Memo>)>, branches: Vec<(B, Repository, String)>) -> Found<T, B> {
+        let mut hosts: BTreeMap<(Site, String), Asked<T, B>> = BTreeMap::new();
+        for (key, thread, last) in threads {
+            Asked::of(&mut hosts, &thread.repository).threads.push((key, thread, last));
         }
+        for (key, repository, branch) in branches {
+            Asked::of(&mut hosts, &repository).branches.push((key, repository, branch));
+        }
+        let mut found = Found::new();
+        for ((site, host), asked) in hosts {
+            let auth = self.auth(site, &host);
+            match site {
+                Site::GitHub => github::look(&self.http, &host, auth.as_ref(), asked, &mut found),
+                Site::GitLab => gitlab::look(&self.http, auth.as_ref(), asked, &mut found),
+            }
+        }
+        found
     }
 
-    /// The pull requests made from the repository's branch, of any state.
-    pub fn pull_requests(&self, repository: &Repository, branch: &str) -> Result<Vec<Thread>, Error> {
-        let auth = self.auth(repository);
-        match repository.site {
-            Site::GitHub => github::pull_requests(&self.http, repository, branch, auth.as_ref()),
-            Site::GitLab => gitlab::pull_requests(&self.http, repository, branch, auth.as_ref()),
-        }
-    }
-
-    fn auth(&self, repository: &Repository) -> Option<Auth> {
+    fn auth(&self, site: Site, host: &str) -> Option<Auth> {
         let mut tokens = self.tokens.lock().expect("no one panics holding the tokens");
-        let token = tokens.entry(repository.host.clone()).or_insert_with(|| match repository.site {
-            Site::GitHub => github::auth(&self.http, &repository.host),
-            Site::GitLab => gitlab::auth(&self.http, &repository.host),
+        let token = tokens.entry(host.to_owned()).or_insert_with(|| match site {
+            Site::GitHub => github::auth(&self.http, host),
+            Site::GitLab => gitlab::auth(&self.http, host),
         });
         token.clone()
     }

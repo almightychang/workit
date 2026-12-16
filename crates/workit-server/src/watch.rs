@@ -1,5 +1,5 @@
-//! Looking at the forge threads Works watch, every few minutes, on a thread
-//! of its own, so the event loop thread never waits on the web. A look also
+//! Looking at the forge threads Works watch, every minute, on a thread of
+//! its own, so the event loop thread never waits on the web. A look also
 //! finds the pull requests made from each unfinished Work's branch. What it
 //! saw comes back through the inbox, and the core decides what changed.
 
@@ -8,15 +8,21 @@ use std::sync::Arc;
 use std::sync::mpsc::Sender;
 use std::time::{Duration, Instant};
 
+use jiff::Timestamp;
 use workit_core::watch::{self, Snapshot};
 use workit_core::{Refused, State, Url, WorkId, refused};
-use workit_forge::{Forge, Memo, Repository, Thread};
+use workit_forge::{Forge, Left, Memo, Repository, Thread};
 
 use crate::Error;
 use crate::event::{Ended, Event};
 
 /// How long after one look the next one starts.
-const EVERY: Duration = Duration::from_secs(5 * 60);
+const EVERY: Duration = Duration::from_secs(60);
+
+/// How much of a GitHub limit a look leaves to the other tools that share
+/// the token, such as `gh`: below it, the next look waits for the limit to
+/// reset.
+const RESERVE: u64 = 1000;
 
 /// The issue or pull request at `url`, spelled the one way every address
 /// of it reads back as.
@@ -161,41 +167,36 @@ impl Round {
         self.threads.is_empty() && self.branches.is_empty()
     }
 
-    /// Asks the forges, thread by thread. A forge that asks to wait ends the
-    /// look; any other failure skips only what failed.
+    /// Asks the forges; what failed is skipped, and the next look waits
+    /// as long as a forge asks.
     fn run(self, forge: &Forge) -> Looked {
-        let mut looked = Looked { seen: Seen::default(), memos: Vec::new(), wait: EVERY };
-        for (work, repository) in self.branches {
-            match forge.pull_requests(&repository, &format!("workit/{work}")) {
-                Ok(threads) => looked.seen.found.extend(threads.iter().map(|thread| (work.clone(), thread.to_string().as_str().into()))),
-                Err(error) if looked.failed(&error) => return looked,
-                Err(_) => {}
-            }
+        let threads = self.threads.into_iter().map(|(on_forge, last, thread)| ((thread, last.as_ref().map(Memo::snapshot).cloned()), on_forge, last));
+        let branches = self.branches.into_iter().map(|(work, repository)| (work.clone(), repository, format!("workit/{work}")));
+        let found = forge.look(threads.collect(), branches.collect());
+        let mut seen = Seen { failed: found.failed.iter().map(ToString::to_string).collect(), ..Seen::default() };
+        for (work, pulls) in found.branches {
+            seen.found.extend(pulls.iter().map(|pull| (work.clone(), pull.to_string().as_str().into())));
         }
-        for (on_forge, last, thread) in self.threads {
-            match forge.get(&on_forge, last.as_ref()) {
-                Ok(memo) => {
-                    if last.as_ref().map(Memo::snapshot) != Some(memo.snapshot()) {
-                        looked.seen.snapshots.push((thread.clone(), memo.snapshot().clone()));
-                    }
-                    looked.memos.push((thread, memo));
-                }
-                Err(error) if looked.failed(&error) => return looked,
-                Err(_) => {}
+        let mut memos = Vec::new();
+        for ((thread, last), memo) in found.threads {
+            if last.as_ref() != Some(memo.snapshot()) {
+                seen.snapshots.push((thread.clone(), memo.snapshot().clone()));
             }
+            memos.push((thread, memo));
         }
-        looked
+        Looked { seen, memos, wait: wait(&found.failed, &found.left, Timestamp::now()) }
     }
 }
 
-impl Looked {
-    /// Notes the failure, and whether the look must stop for it.
-    fn failed(&mut self, error: &workit_forge::Error) -> bool {
-        self.seen.failed.push(error.to_string());
-        let workit_forge::Error::Limited { retry_after, .. } = error else { return false };
-        self.wait = retry_after.map_or(EVERY, |wait| wait.max(EVERY));
-        true
-    }
+/// A minute, or longer while a forge asks to wait, or while less of a
+/// GitHub limit is left than the reserve, until it resets.
+fn wait(failed: &[workit_forge::Error], left: &[Left], now: Timestamp) -> Duration {
+    let asked = failed.iter().filter_map(|error| match error {
+        workit_forge::Error::Limited { retry_after, .. } => Some(retry_after.unwrap_or(EVERY)),
+        _ => None,
+    });
+    let low = left.iter().filter(|left| left.remaining < RESERVE).map(|left| Duration::try_from(left.reset.duration_since(now)).unwrap_or_default());
+    asked.chain(low).fold(EVERY, Duration::max)
 }
 
 #[cfg(test)]
@@ -203,7 +204,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn looks_run_one_at_a_time_every_few_minutes() {
+    fn looks_run_one_at_a_time_every_minute() {
         let now = Instant::now();
         let mut schedule = Schedule { due: now, looking: false, again: false };
 
@@ -223,6 +224,26 @@ mod tests {
         schedule.soon(now);
         schedule.looked(now, EVERY);
         assert_eq!(schedule.next(now), Next::Look, "the look that ran may have missed it");
+    }
+
+    #[test]
+    fn a_look_waits_for_a_low_limit_to_reset() {
+        let now: Timestamp = "2026-12-17T00:00:00Z".parse().unwrap();
+        let reset = now + jiff::SignedDuration::from_mins(20);
+        let left = |remaining| Left { remaining, reset };
+        assert_eq!(wait(&[], &[], now), EVERY);
+        assert_eq!(wait(&[], &[left(RESERVE)], now), EVERY, "the reserve is still whole");
+        assert_eq!(wait(&[], &[left(RESERVE - 1)], now), Duration::from_secs(20 * 60));
+        assert_eq!(wait(&[], &[Left { remaining: 0, reset: now - jiff::SignedDuration::from_mins(1) }], now), EVERY, "already reset");
+    }
+
+    #[test]
+    fn a_look_waits_as_long_as_a_forge_asks() {
+        let now = Timestamp::now();
+        let limited = |retry_after| workit_forge::Error::Limited { url: String::new(), retry_after };
+        assert_eq!(wait(&[limited(Some(Duration::from_secs(600)))], &[], now), Duration::from_secs(600));
+        assert_eq!(wait(&[limited(Some(Duration::from_secs(1)))], &[], now), EVERY, "never sooner than a minute");
+        assert_eq!(wait(&[limited(None)], &[], now), EVERY);
     }
 
     #[test]
