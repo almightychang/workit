@@ -6,6 +6,7 @@
 
 use std::collections::BTreeMap;
 use std::io::{self, Write};
+use std::iter;
 use std::path::{Path, PathBuf};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -55,17 +56,33 @@ async fn drive(terminal: &mut DefaultTerminal, mut shell: Shell, mut rx: mpsc::U
         let tick = (started.elapsed().as_millis() / DRAW_EVERY.as_millis()) as usize;
         terminal.draw(|screen| view::draw(screen, &app, tick))?;
 
-        let effects = tokio::select! {
-            Some(event) = keys.recv() => workit_tui::input(&app, event?, area, Instant::now()).map_or_else(Vec::new, |input| app.update(input)),
-            Some(response) = rx.recv() => app.receive(response?),
-            _ = draw.tick() => Vec::new(),
+        let first = tokio::select! {
+            Some(event) = keys.recv() => Message::Key(event),
+            Some(response) = rx.recv() => Message::Response(response),
+            _ = draw.tick() => Message::Tick,
         };
-        for effect in effects {
-            if shell.perform(effect)? {
-                return Ok(());
+        let ready = iter::from_fn(|| keys.try_recv().map(Message::Key).or_else(|_| rx.try_recv().map(Message::Response)).ok());
+        for message in iter::once(first).chain(ready) {
+            let effects = match message {
+                Message::Key(event) => workit_tui::input(&app, event?, area, Instant::now()).map_or_else(Vec::new, |input| app.update(input)),
+                Message::Response(response) => app.receive(response?),
+                Message::Tick => Vec::new(),
+            };
+            for effect in effects {
+                if shell.perform(effect)? {
+                    return Ok(());
+                }
             }
         }
     }
+}
+
+/// What woke the loop. Whatever else has come by then is taken in before
+/// the next draw, so a burst of wheel events is drawn once.
+enum Message {
+    Key(io::Result<Event>),
+    Response(io::Result<Response>),
+    Tick,
 }
 
 /// The terminal's events, read on a thread of their own since reading
