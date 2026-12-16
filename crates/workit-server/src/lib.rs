@@ -454,7 +454,7 @@ impl Workit {
             }
         }
         for (work, updates) in analyses {
-            let brief = forge::brief(&updates);
+            let brief = forge::brief(&self.load()?, &work, &updates);
             self.request(Action::Tell { work: work.clone(), updates, at: Timestamp::now() })?;
             self.tell(work.clone(), &brief).unwrap_or_else(|error| eprintln!("workit server: telling {work}'s agent: {error}"));
         }

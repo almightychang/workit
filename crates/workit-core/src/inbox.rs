@@ -37,12 +37,12 @@ serde_plain::derive_display_from_serialize!(RequiredAction);
 serde_plain::derive_fromstr_from_deserialize!(RequiredAction);
 
 /// The agent in the sandbox reported it works, or waits. Waiting brings its
-/// Work in; working takes it out once a person has seen it, so what came
-/// while no one looked stays.
+/// Work in; working takes it out, since what the agent said is no longer its
+/// last word, unless it holds news from the forge no one has seen yet.
 pub fn report(state: &mut State, sandbox: &SandboxId, works: bool, now: Timestamp) {
     let Some(work) = work_of(state, sandbox) else { return };
     match state.inbox.get(&work) {
-        Some(waiting) if works && waiting.seen => {
+        Some(waiting) if works && waiting.action == RequiredAction::Respond && (waiting.seen || waiting.updates.is_empty()) => {
             state.inbox.remove(&work);
         }
         None if !works => {
@@ -128,16 +128,17 @@ mod tests {
     }
 
     #[test]
-    fn a_work_comes_in_when_its_agent_waits_and_goes_once_seen_and_working() {
+    fn a_work_comes_in_when_its_agent_waits_and_goes_while_it_works() {
         let mut state = running();
         report(&mut state, &"x".into(), false, at(1));
         report(&mut state, &"x".into(), true, at(2));
+        assert_eq!(waiting(&state), None, "what the agent said before it went on is no longer its last word");
         report(&mut state, &"x".into(), false, at(3));
-        assert_eq!(waiting(&state).map(|waiting| (waiting.since, waiting.seen)), Some((at(1), false)), "unseen, it stays as it came");
+        assert_eq!(waiting(&state).map(|waiting| (waiting.since, waiting.seen)), Some((at(3), false)));
 
         see(&mut state, &"x".into());
         report(&mut state, &"x".into(), false, at(4));
-        assert_eq!(waiting(&state).map(|waiting| (waiting.since, waiting.seen)), Some((at(1), true)), "a restarted agent waits as before");
+        assert_eq!(waiting(&state).map(|waiting| (waiting.since, waiting.seen)), Some((at(3), true)), "a restarted agent waits as before");
         report(&mut state, &"x".into(), true, at(5));
         assert_eq!(waiting(&state), None);
     }
@@ -163,6 +164,9 @@ mod tests {
 
         let merged = (Url::from(THREAD), Change::State { from: Thread::Open, to: Thread::Merged });
         finished(&mut state, "a".into(), vec![merged], at(2));
+        see(&mut state, &"x".into());
+        report(&mut state, &"x".into(), true, at(3));
+        assert_eq!(waiting(&state).map(|waiting| waiting.action), Some(RequiredAction::Ack), "a finish waits for a person, whatever the agent does");
         stopped(&mut state, &Agent::Work("a".into()));
         assert!(dismiss(&mut state, &"a".into()).is_ok());
         assert!(dismiss(&mut state, &"a".into()).is_err());
