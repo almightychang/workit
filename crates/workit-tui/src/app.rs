@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
 
 use workit_core::work::Status;
-use workit_protocol::{Agent, Frame, Line, Mouse, MouseAction, MouseButton, Overview, ProgramStatus, Report, RequiredAction, Brief};
+use workit_protocol::{Agent, Brief, Document, Frame, Line, Mouse, MouseAction, MouseButton, Overview, ProgramStatus, Report, RequiredAction};
 
 use ratatui::crossterm::event::KeyCode;
 
@@ -69,6 +69,8 @@ pub enum Input {
     Details,
     /// Moves the brief up or down by lines.
     Scroll(i16),
+    /// Turns the details from the brief to its documents and back.
+    Turn(isize),
     Close,
     /// What a person does with the selected item, one it offers.
     Act(Act),
@@ -160,12 +162,30 @@ pub struct Drag {
     pub over: Option<Status>,
 }
 
-/// A Work's brief, and how far down its details are scrolled.
+/// A Work's brief, the page shown, the brief or one of its documents, and
+/// how far down it is scrolled.
 #[derive(Debug, PartialEq)]
 pub struct Details {
     pub work: String,
     pub brief: Brief,
+    pub page: usize,
     pub scroll: u16,
+}
+
+impl Details {
+    pub fn new(work: String, brief: Brief) -> Details {
+        Details { work, brief, page: 0, scroll: 0 }
+    }
+
+    /// The document shown; none while the brief is.
+    pub fn document(&self) -> Option<&Document> {
+        self.page.checked_sub(1).and_then(|at| self.brief.documents.get(at))
+    }
+
+    fn turn(&mut self, by: isize) {
+        self.page = self.page.saturating_add_signed(by).min(self.brief.documents.len());
+        self.scroll = 0;
+    }
 }
 
 #[derive(Default)]
@@ -273,7 +293,7 @@ impl App {
             Response::Screen { .. } | Response::Closed(_) => {}
             Response::Opened { sandbox, work: Some(work) } => self.enter(sandbox, Some(work)),
             Response::Opened { work: None, .. } => {}
-            Response::Brief { work, brief } => self.details = Some(Details { work, brief, scroll: 0 }),
+            Response::Brief { work, brief } => self.details = Some(Details::new(work, brief)),
             Response::Refused(reason) => self.notice = Some(reason),
             Response::MoveRefused { work, reason } => {
                 if let Some((from, _)) = self.moves.remove(&work) {
@@ -352,6 +372,11 @@ impl App {
             Input::Scroll(by) => {
                 if let Some(details) = &mut self.details {
                     details.scroll = details.scroll.saturating_add_signed(by);
+                }
+            }
+            Input::Turn(by) => {
+                if let Some(details) = &mut self.details {
+                    details.turn(by);
                 }
             }
             Input::Close => self.details = None,
@@ -728,13 +753,35 @@ pub(crate) mod tests {
         assert_eq!(app.update(Input::Details), []);
         app.selected = Some("todo".into());
         assert_eq!(app.update(Input::Details), [Effect::Show("todo".into())]);
-        app.details = Some(Details { work: "todo".into(), brief: Brief { revision: 1, created: "2026-12-16".into(), body: "body".into() }, scroll: 0 });
+        app.details = Some(Details::new("todo".into(), brief(&[])));
         app.update(Input::Scroll(-3));
         app.update(Input::Scroll(2));
         assert_eq!(app.details.map(|details| details.scroll), Some(2));
-        app.details = Some(Details { work: "todo".into(), brief: Brief { revision: 1, created: "2026-12-16".into(), body: "body".into() }, scroll: 0 });
+        app.details = Some(Details::new("todo".into(), brief(&[])));
         app.update(Input::Close);
         assert_eq!(app.details, None);
+    }
+
+    /// A brief whose documents are named so, each holding its name.
+    pub(crate) fn brief(documents: &[&str]) -> Brief {
+        let documents = documents.iter().map(|name| Document { name: (*name).into(), text: (*name).into() }).collect();
+        Brief { revision: 1, created: "2026-12-16".into(), body: "body".into(), documents }
+    }
+
+    #[test]
+    fn details_turn_from_the_brief_through_its_documents_and_stop_at_either_end() {
+        let mut app = app();
+        app.details = Some(Details::new("todo".into(), brief(&["report.md", "repro.sh"])));
+        let shown = |app: &App| app.details.as_ref().unwrap().document().map(|document| document.name.clone());
+        app.update(Input::Turn(-1));
+        assert_eq!(shown(&app), None, "the brief comes first");
+        app.update(Input::Scroll(5));
+        app.update(Input::Turn(1));
+        assert_eq!(shown(&app).as_deref(), Some("report.md"));
+        assert_eq!(app.details.as_ref().unwrap().scroll, 0, "a page turned shows its top");
+        app.update(Input::Turn(1));
+        app.update(Input::Turn(1));
+        assert_eq!(shown(&app).as_deref(), Some("repro.sh"));
     }
 
     #[test]

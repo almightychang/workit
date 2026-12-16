@@ -38,7 +38,7 @@ use workit_core::{Relation, RelationKind, Work};
 use jiff::Timestamp;
 use workit_protocol::{Frame, Line, Mouse, Overview, ProgramStatus, Waiting, Workspace};
 use sandbox::{Programs, Sandboxes};
-use store::{Latest, Seen, Store, Text, Version, changed};
+use store::{Document, Latest, Seen, Store, Text, Version, changed};
 use terminal::Terminal;
 use watch::Watcher;
 use workit_core::watch::{self as forge, Change, Effect};
@@ -159,6 +159,11 @@ impl Workit {
         self.store.latest()
     }
 
+    /// The Work's documents, by name.
+    pub fn documents(&self, id: &WorkId) -> Result<Vec<Document>, Error> {
+        self.store.documents(id)
+    }
+
     /// Refuses while the Work's workspace holds uncommitted changes, which
     /// finishing or releasing it would drop.
     pub fn check_committed(&self, id: &WorkId) -> Result<(), Error> {
@@ -277,10 +282,12 @@ impl Workit {
         Ok(Overview { desk, works: lines })
     }
 
-    /// The Work's brief as its latest version left it, for a person to read.
+    /// The Work's brief as its latest version left it, and its documents,
+    /// for a person to read.
     pub fn brief(&self, id: &WorkId) -> Result<workit_protocol::Brief, Error> {
         let (revision, text) = self.text(id)?;
-        Ok(workit_protocol::Brief { revision, created: text.created.to_string(), body: text.body })
+        let documents = self.documents(id)?.into_iter().map(|document| workit_protocol::Document { name: document.name.to_string(), text: document.text });
+        Ok(workit_protocol::Brief { revision, created: text.created.to_string(), body: text.body, documents: documents.collect() })
     }
 
     /// The agent running in the sandbox, as the screens show it.

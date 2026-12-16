@@ -6,7 +6,9 @@
 //! reads none and writes only the version it is given. The Desk's
 //! conversation and sandbox have a row of their own, apart from the Works'
 //! whose keys must name a Work. What changed on a watched thread is kept like
-//! a version: added, never removed.
+//! a version: added, never removed. A Work's documents are kept as they were
+//! last written: a request that writes one carries its text, and one the
+//! state drops is deleted.
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -17,6 +19,7 @@ use jiff::Timestamp;
 use jiff::civil::Date;
 use rusqlite::{Connection, OptionalExtension, Row, Transaction, TransactionBehavior, params};
 use rusqlite_migration::{M, Migrations};
+use workit_core::document::{Name, Reference};
 use workit_core::inbox::Waiting;
 use workit_core::watch::{Change, Snapshot};
 use workit_core::{Agent, Project, Refused, Relation, RelationKind, SandboxId, SessionId, State, Url, Work, WorkId};
@@ -45,6 +48,14 @@ pub struct Seen {
     pub change: Change,
 }
 
+/// A Work's document as it was last written.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Document {
+    pub name: Name,
+    pub at: Timestamp,
+    pub text: String,
+}
+
 /// A Work as one change left it.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Version {
@@ -56,7 +67,8 @@ pub struct Version {
 
 /// Each change to the schema since the first, in order. A step once
 /// released is never edited; a later one changes what it made.
-const MIGRATIONS: &[M<'static>] = &[M::up(include_str!("migrations/1-schema.sql"))];
+const MIGRATIONS: &[M<'static>] =
+    &[M::up(include_str!("migrations/1-schema.sql")), M::up(include_str!("migrations/2-documents.sql"))];
 
 pub struct Store {
     connection: Connection,
@@ -140,6 +152,16 @@ impl Store {
         Ok(versions)
     }
 
+    /// The Work's documents, by name.
+    pub fn documents(&self, id: &WorkId) -> Result<Vec<Document>, Error> {
+        rows_with(
+            &self.connection,
+            "SELECT name, at, body FROM documents WHERE work = ?1 ORDER BY name",
+            [id.to_string()],
+            |row| Ok(Document { name: parsed(row, 0)?, at: parsed(row, 1)?, text: row.get(2)? }),
+        )
+    }
+
     /// Whether the agent in the sandbox has its Work wait for a person who
     /// has not seen it.
     pub fn is_unseen(&self, sandbox: &SandboxId) -> Result<bool, Error> {
@@ -181,6 +203,7 @@ impl Store {
                 revised = Some(id);
             }
             Record::Changes(thread, changes) => add_changes(&transaction, &thread, &changes)?,
+            Record::Document(document, text) => write_document(&transaction, &document, &text)?,
         }
         for (id, work) in changed(&before.works, &after.works).filter(|(id, _)| Some(*id) != revised.as_ref()) {
             add_version(&transaction, id, work, &current_text(&transaction, id)?.1)?;
@@ -253,6 +276,7 @@ fn read(connection: &Connection) -> Result<State, Error> {
             Ok((text(row, 0)?, snapshot))
         })?,
         inbox: inbox(connection)?,
+        documents: rows(connection, "SELECT work, name FROM documents", |row| Ok(Reference { work: parsed(row, 0)?, name: parsed(row, 1)? }))?,
     })
 }
 
@@ -340,6 +364,9 @@ fn write(transaction: &Transaction, before: &State, after: &State) -> Result<(),
     }
     for work in before.inbox.keys().filter(|work| !after.inbox.contains_key(*work)) {
         execute("DELETE FROM inbox WHERE work = ?1", &[&work.to_string()])?;
+    }
+    for document in before.documents.difference(&after.documents) {
+        execute("DELETE FROM documents WHERE work = ?1 AND name = ?2", &[&document.work.to_string(), &document.name.to_string()])?;
     }
     for thread in before.snapshots.keys().filter(|thread| !after.snapshots.contains_key(*thread)) {
         execute("DELETE FROM snapshots WHERE thread = ?1", &[&thread.to_string()])?;
@@ -438,8 +465,16 @@ fn add_changes(transaction: &Transaction, thread: &Url, changes: &[Change]) -> R
     Ok(())
 }
 
-/// Adds the next version of the Work: its facts as the action left them and
-/// the text the request carries.
+/// Puts the document's text in place of what it held.
+fn write_document(transaction: &Transaction, document: &Reference, text: &str) -> Result<(), Error> {
+    transaction.execute(
+        "INSERT INTO documents (work, name, at, body) VALUES (?1, ?2, ?3, ?4)
+         ON CONFLICT (work, name) DO UPDATE SET at = excluded.at, body = excluded.body",
+        params![document.work.to_string(), document.name.to_string(), Timestamp::now().to_string(), text],
+    )?;
+    Ok(())
+}
+
 /// The Work's current revision and text.
 fn current_text(connection: &Connection, id: &WorkId) -> Result<(u32, Text), Error> {
     let found = connection
@@ -453,6 +488,8 @@ fn current_text(connection: &Connection, id: &WorkId) -> Result<(u32, Text), Err
     Ok((revision, Text { title, created: created.parse().map_err(|_| Error::Unreadable(created))?, body }))
 }
 
+/// Adds the next version of the Work: its facts as the action left them and
+/// the text the request carries.
 fn add_version(transaction: &Transaction, id: &WorkId, work: &Work, text: &Text) -> Result<(), Error> {
     let latest: Option<u32> =
         transaction.query_row("SELECT MAX(revision) FROM versions WHERE work = ?1", [id.to_string()], |row| row.get(0))?;

@@ -68,7 +68,7 @@ pub enum Ask {
     Dismiss { work: String },
     /// Opens a person's shell in the Work's workspace: `Reply::Opened`.
     OpenShell { work: String },
-    /// A Work's brief for a person to read: `Reply::Brief`.
+    /// A Work's brief and its documents for a person to read: `Reply::Brief`.
     Brief { work: String },
     /// A sandbox's screen as it is, read without a person seeing it:
     /// `Reply::Screen`.
@@ -146,13 +146,22 @@ pub struct Overview {
     pub works: Vec<Line>,
 }
 
-/// A Work's brief as its latest version left it.
+/// A Work's brief as its latest version left it, and its documents.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Brief {
     pub revision: u32,
     pub created: String,
     /// Markdown.
     pub body: String,
+    /// By name.
+    pub documents: Vec<Document>,
+}
+
+/// A small text file a Work keeps outside its branch.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Document {
+    pub name: String,
+    pub text: String,
 }
 
 /// A command line, run as if from `dir`.

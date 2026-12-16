@@ -126,24 +126,46 @@ fn desk_area(screen: Rect) -> Rect {
 }
 
 /// The Work's brief over most of the screen: where it stands and the
-/// threads it watches, its history and dependencies, then its body.
+/// threads it watches, its history and dependencies, then its body; or one
+/// of its documents, which the details turn to.
 fn show_details(screen: &mut Screen, app: &App, details: &Details) {
     let area = screen.area().centered(Constraint::Percentage(85), Constraint::Percentage(85));
     let Some(line) = app.lines.iter().find(|line| line.id == details.work) else { return };
-    let keys = Text::styled(" [↑↓] scroll  [Tab] close ", DIM).right_aligned();
+    let turn = if details.brief.documents.is_empty() { "" } else { "[←→] documents  " };
+    let keys = Text::styled(format!(" {turn}[↑↓] scroll  [Tab] close "), DIM).right_aligned();
     let block = Block::bordered().border_type(BorderType::Rounded).border_style(Style::new().fg(Color::Blue)).title(named(line)).title_bottom(keys);
     let inner = block.inner(area).inner(Margin::new(1, 0));
-    let brief = &details.brief;
-    let mut head = vec![stands(line, brief)];
-    head.extend(line.threads.iter().map(thread_line));
-    head.push(Text::styled("─".repeat(inner.width.into()), DIM));
-    head.extend(lineages(app, &line.id));
-    let options = tui_markdown::Options::default().table_width(inner.width);
-    let mut lines: Vec<Text> = head;
-    lines.extend(tui_markdown::from_str_with_options(&brief.body, &options).lines);
+    let markdown = |text| tui_markdown::from_str_with_options(text, &tui_markdown::Options::default().table_width(inner.width)).lines;
+    let page = match details.document() {
+        None => [brief_head(app, line, &details.brief, inner.width), markdown(&details.brief.body)].concat(),
+        Some(document) if document.name.ends_with(".md") => markdown(&document.text),
+        Some(document) => document.text.lines().map(Text::raw).collect(),
+    };
+    let tabs: Option<Text> = pages(details);
+    let lines: Vec<Text> = tabs.into_iter().chain(page).collect();
     let text = Paragraph::new(lines).wrap(Wrap { trim: false }).scroll((details.scroll, 0)).block(block.padding(Padding::horizontal(1)));
     screen.render_widget(Clear, area);
     screen.render_widget(text, area);
+}
+
+/// What the brief's page shows above its body: where the Work stands, the
+/// threads it watches, its history and dependencies.
+fn brief_head(app: &App, line: &Line, brief: &workit_protocol::Brief, width: u16) -> Vec<Text<'static>> {
+    let mut head = vec![stands(line, brief)];
+    head.extend(line.threads.iter().map(thread_line));
+    head.push(Text::styled("─".repeat(width.into()), DIM));
+    head.extend(lineages(app, &line.id));
+    head
+}
+
+/// The brief and the Work's documents, the one shown picked out; nothing
+/// while it has no documents.
+fn pages(details: &Details) -> Option<Text<'static>> {
+    let documents = &details.brief.documents;
+    let names = std::iter::once("brief").chain(documents.iter().map(|document| document.name.as_str()));
+    let shown = |page: usize| if page == details.page { Style::new().fg(Color::Blue).add_modifier(Modifier::BOLD) } else { Style::new().fg(DIM) };
+    let spans = names.enumerate().flat_map(|(page, name)| [Span::styled(name.to_owned(), shown(page)), Span::raw("  ")]);
+    (!documents.is_empty()).then(|| Text::from(spans.collect::<Vec<_>>()))
 }
 
 /// Where the Work stands: its status, project, when it was made, its
@@ -735,7 +757,7 @@ mod tests {
     use ratatui::backend::TestBackend;
     use ratatui::buffer::Buffer;
 
-    use crate::app::tests::{app, line};
+    use crate::app::tests::{app, brief, line};
     use super::*;
     use crate::app::Input;
 
@@ -813,8 +835,8 @@ mod tests {
     fn details_show_where_the_work_stands_its_threads_and_its_body_rendered() {
         let mut app = inbox();
         watching(&mut app, "short", vec![pull(12, ThreadState::Open, Some(Checks::Failed)), pull(13, ThreadState::Merged, Some(Checks::Failed))]);
-        let brief = workit_protocol::Brief { revision: 3, created: "2026-12-16".into(), body: "## Plan\n\n- **one** step".into() };
-        app.details = Some(Details { work: "short".into(), brief, scroll: 0 });
+        let brief = workit_protocol::Brief { revision: 3, created: "2026-12-16".into(), body: "## Plan\n\n- **one** step".into(), documents: Vec::new() };
+        app.details = Some(Details::new("short".into(), brief));
         let buffer = drawn(&app);
         assert!(find(&buffer, "created 2026-12-16 · rev 3").is_some());
         assert!(find(&buffer, "○ o/r#12  CI ✗").is_some());
@@ -822,6 +844,19 @@ mod tests {
         assert!(find(&buffer, "## Plan").is_some(), "a heading keeps its marks, styled");
         assert!(find(&buffer, "• one step").is_some() || find(&buffer, "- one step").is_some(), "emphasis loses its stars");
         assert!(find(&buffer, "**").is_none());
+    }
+
+    #[test]
+    fn details_name_the_documents_and_show_the_one_turned_to() {
+        let mut app = inbox();
+        app.details = Some(Details::new("short".into(), brief(&["report.md", "repro.sh"])));
+        let buffer = drawn(&app);
+        assert!(find(&buffer, "brief  report.md  repro.sh").is_some());
+        assert!(find(&buffer, "[←→] documents").is_some());
+        app.update(Input::Turn(2));
+        let buffer = drawn(&app);
+        assert!(find(&buffer, "created 2026-12-16").is_none(), "the brief's head is the brief's own");
+        assert!(find(&buffer, "repro.sh").is_some());
     }
 
     #[test]
@@ -912,8 +947,8 @@ mod tests {
             app.selected = None;
             shows(&app, &format!("{tab:?}"));
         }
-        let brief = workit_protocol::Brief { revision: 1, created: "2026-12-16".into(), body: String::new() };
-        app.details = Some(Details { work: "l0ng42".into(), brief, scroll: 0 });
+        let brief = workit_protocol::Brief { revision: 1, created: "2026-12-16".into(), body: String::new(), documents: Vec::new() };
+        app.details = Some(Details::new("l0ng42".into(), brief));
         shows(&app, "details");
         let buffer = drawn_in(&app, NARROW);
         assert!(find(&buffer, "▶ l0ng42 a title").is_some(), "its node in the History tree");

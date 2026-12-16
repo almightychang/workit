@@ -110,9 +110,7 @@ pub fn apply(state: &mut State, actor: &Actor, id: WorkId, work: Work) -> Result
     if current.status.is_finished() && work.status.is_finished() {
         return Err(refused!("{id} is finished; reopen it first"));
     }
-    if !state.is_idle(&Agent::Work(id.clone())) && !is_inside(state, actor, &id) && *actor != Actor::System {
-        return Err(refused!("{id}'s agent is running; change it from one of its sandboxes"));
-    }
+    check_changer(state, actor, &id)?;
     project::check_known(state, &work.project)?;
     if moves && state.workspaces.contains(&id) {
         return Err(refused!("{id} has a workspace; it stays in its project until released"));
@@ -131,6 +129,16 @@ pub fn move_on(state: &mut State, id: &WorkId, from: &[Status], to: Status) -> R
     }
     let moved = Work { status: to, ..work.clone() };
     apply(state, &Actor::System, id.clone(), moved)
+}
+
+/// While its agent runs, only the Work's own sandboxes or workit itself
+/// may change it.
+pub(crate) fn check_changer(state: &State, actor: &Actor, id: &WorkId) -> Result<(), Refused> {
+    state.work(id)?;
+    if !state.is_idle(&Agent::Work(id.clone())) && !is_inside(state, actor, id) && *actor != Actor::System {
+        return Err(refused!("{id}'s agent is running; change it from one of its sandboxes"));
+    }
+    Ok(())
 }
 
 fn is_inside(state: &State, actor: &Actor, id: &WorkId) -> bool {

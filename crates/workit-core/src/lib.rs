@@ -3,6 +3,7 @@
 //! what changed and makes the disk and the sandboxes follow.
 
 mod agent;
+pub mod document;
 mod id;
 pub mod inbox;
 pub mod project;
@@ -42,6 +43,8 @@ pub struct State {
     pub snapshots: BTreeMap<Url, watch::Snapshot>,
     /// The Works waiting for a person.
     pub inbox: BTreeMap<WorkId, inbox::Waiting>,
+    /// The documents each Work keeps; the server keeps their text.
+    pub documents: BTreeSet<document::Reference>,
 }
 
 impl State {

@@ -31,6 +31,11 @@ Use the `workit` command to read and change Works.
   "<message>"` sends it a message: an agent reads it, a shell runs it. `workit show <id>`
   lists a Work's open `sandboxes`: its `agent` and a person's `shells`. A message that
   starts with `# workit poke from <sandbox>` came that way; poke that sandbox to answer.
-- Only what is committed outlives the workspace. Moving a Work to done is
-  refused while it has uncommitted changes, and drops the workspace once you exit.
-  Research is no exception: commit the material you gather and what you find.
+- The branch goes out with the change; documents stay. What you find and do not ship,
+  such as a report, or the script and the log excerpt that reproduce a finding, keep as
+  the Work's documents: `workit doc write {work}/<name> < <file>`. `workit doc list <id>`
+  and `workit doc read <id>/<name>` read any Work's, and a brief points to one as
+  `<id>/<name>`. A document is UTF-8 text of at most 128 KiB, and a Work keeps at most 32:
+  keep what cannot be made again, not whole outputs.
+- Only what is committed or kept as a document outlives the workspace. Moving a Work to
+  done is refused while it has uncommitted changes, and drops the workspace once you exit.
