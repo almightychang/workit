@@ -41,6 +41,11 @@ fn drive(terminal: &mut DefaultTerminal, server: &mut Server) -> io::Result<()> 
             for effect in app.show(overview(server)?) {
                 perform(&mut app, server, effect)?;
             }
+            if let Some(sandbox) = app.previewed()
+                && let Reply::Screen(screen) = server.ask(Ask::Peek { sandbox: sandbox.clone() })?
+            {
+                app.peeked(sandbox, &screen);
+            }
             overview_at = Instant::now();
         }
         if let Some(sandbox) = app.attached.clone() {
@@ -99,6 +104,11 @@ fn perform(app: &mut App, server: &mut Server, effect: Effect) -> io::Result<boo
             app.details = Some(Details { ticket, scroll: 0 });
         }
         Effect::Release(work) => match server.ask(Ask::Release { work })? {
+            Reply::Done => {}
+            Reply::Refused(reason) => app.notice = Some(reason),
+            other => return Err(unexpected(other)),
+        },
+        Effect::Dismiss(work) => match server.ask(Ask::Dismiss { work })? {
             Reply::Done => {}
             Reply::Refused(reason) => app.notice = Some(reason),
             other => return Err(unexpected(other)),

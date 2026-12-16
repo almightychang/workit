@@ -4,7 +4,7 @@
 use std::time::{Duration, Instant};
 
 use workit_core::work::Status;
-use workit_protocol::{Agent, Frame, Line, Mouse, Overview, ProgramStatus, Report};
+use workit_protocol::{Agent, Frame, Line, Mouse, Overview, ProgramStatus, Report, RequiredAction};
 
 /// Two clicks on one Work this close together open it.
 const DOUBLE_CLICK: Duration = Duration::from_millis(400);
@@ -59,6 +59,8 @@ pub enum Effect {
     Stop(String),
     /// Drops the Work's workspace, keeping its branch.
     Release(String),
+    /// A person acknowledged that the forge finished the Work.
+    Dismiss(String),
     Type { sandbox: String, bytes: Vec<u8> },
     Mouse { sandbox: String, mouse: Mouse },
     Quit,
@@ -92,15 +94,34 @@ pub struct App {
     /// The first of the open Works columns, moved only when the selection
     /// leaves them.
     pub first_open: usize,
+    /// What the agent of the Work selected in the Inbox last said, read
+    /// without counting as seen.
+    pub preview: Option<Preview>,
     last_click: Option<(String, Instant)>,
 }
 
+#[derive(Debug, PartialEq)]
+pub struct Preview {
+    pub sandbox: String,
+    pub said: Vec<String>,
+}
+
+/// How many lines of what an agent last said the Inbox shows.
+const SAID: usize = 3;
+/// How far up from the bottom of an agent's screen its prompt box may start.
+const PROMPT: usize = 12;
+
 impl App {
-    /// Works waiting for a person, unseen first, then longest waiting.
+    /// Works waiting for a person, the latest to come first.
     pub fn inbox(&self) -> Vec<&Line> {
         let mut waiting: Vec<&Line> = self.lines.iter().filter(|line| line.inbox.is_some()).collect();
-        waiting.sort_by_key(|line| line.inbox.as_ref().map(|waiting| (waiting.seen, u64::MAX - waiting.ago)));
+        waiting.sort_by_key(|line| line.inbox.as_ref().map(|waiting| waiting.ago));
         waiting
+    }
+
+    /// The Works that waited for this one and now wait for nothing.
+    pub fn unblocked_by(&self, id: &str) -> Vec<&Line> {
+        self.lines.iter().filter(|line| !line.blocked && line.blocked_by.iter().any(|blocker| blocker == id)).collect()
     }
 
     /// Works holding a workspace, those with a running agent first.
@@ -123,6 +144,24 @@ impl App {
     /// The Works column holding the selected Work.
     pub fn active_column(&self) -> Option<usize> {
         self.column_of_selected(&self.columns())
+    }
+
+    /// The sandbox of the agent that the Work selected in the Inbox waits
+    /// on, whose screen the Inbox previews.
+    pub fn previewed(&self) -> Option<String> {
+        let line = self.selected_line().filter(|_| self.tab == Tab::Inbox)?;
+        line.inbox.as_ref().filter(|waiting| waiting.action == RequiredAction::Respond)?;
+        Some(line.agent.as_ref()?.sandbox.clone())
+    }
+
+    /// Keeps the last lines the agent wrote above its prompt box.
+    pub fn peeked(&mut self, sandbox: String, screen: &Frame) {
+        let lines = screen.lines();
+        let tail = lines.len().saturating_sub(PROMPT);
+        let prompt = lines.iter().skip(tail).position(|line| is_box(line)).map_or(lines.len(), |at| tail + at);
+        let written: Vec<String> = lines[..prompt].iter().filter(|line| !line.trim().is_empty()).cloned().collect();
+        let said = written[written.len().saturating_sub(SAID)..].to_vec();
+        self.preview = Some(Preview { sandbox, said });
     }
 
     pub fn selected_line(&self) -> Option<&Line> {
@@ -204,10 +243,14 @@ impl App {
         self.step_vertical(0);
     }
 
-    /// Attaches to the selected Work's agent, or starts it: resuming its
-    /// conversation if it has one, or delegating the Work.
+    /// Acknowledges a Work the forge finished; otherwise attaches to the
+    /// selected Work's agent, or starts it: resuming its conversation if it
+    /// has one, or delegating the Work.
     fn open(&mut self) -> Vec<Effect> {
         let Some(line) = self.selected_line() else { return Vec::new() };
+        if line.inbox.as_ref().is_some_and(|waiting| waiting.action == RequiredAction::Ack) {
+            return vec![Effect::Dismiss(line.id.clone())];
+        }
         match &line.agent {
             Some(agent) => {
                 self.attached = Some(agent.sandbox.clone());
@@ -271,9 +314,18 @@ pub enum Attention {
     Leave,
 }
 
-/// None for a Work that neither waits nor has an agent.
+/// A box's top edge or a rule, as a prompt box is drawn.
+fn is_box(line: &str) -> bool {
+    let line = line.trim();
+    line.starts_with('╭') || (line.chars().count() > 10 && line.chars().all(|char| char == '─'))
+}
+
+/// None for a Work that neither waits nor has an agent. A working agent is
+/// left to work, though news waits for a person.
 pub fn attention(line: &Line) -> Option<Attention> {
+    let working = report(line).is_some_and(|report| report.status == ProgramStatus::Working);
     match &line.inbox {
+        _ if working => Some(Attention::Leave),
         Some(waiting) if waiting.seen => Some(Attention::Later),
         Some(_) => Some(Attention::Look),
         None => line.agent.as_ref().map(|_| Attention::Leave),
@@ -307,7 +359,7 @@ fn step(list: &[&Line], from: Option<&str>, by: isize) -> Option<String> {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
-    use workit_protocol::{Agent, RequiredAction, Waiting, Workspace};
+    use workit_protocol::{Agent, Waiting, Workspace};
 
     pub(crate) fn line(id: &str, status: Status, agent: Option<(ProgramStatus, u64)>) -> Line {
         let workspace = agent.map(|_| Workspace { sandboxes: 1, cpu: None, memory: None, disk: None });
@@ -331,13 +383,13 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn the_inbox_holds_only_works_waiting_for_a_person_unseen_then_longest_first() {
+    fn the_inbox_holds_only_works_waiting_for_a_person_the_latest_first() {
         let mut app = app();
         let ids = |app: &App| app.inbox().iter().map(|line| line.id.clone()).collect::<Vec<_>>();
-        assert_eq!(ids(&app), ["long", "short"]);
+        assert_eq!(ids(&app), ["short", "long"]);
         let long = app.lines.iter_mut().find(|line| line.id == "long").unwrap();
         long.inbox.as_mut().unwrap().seen = true;
-        assert_eq!(ids(&app), ["short", "long"]);
+        assert_eq!(ids(&app), ["short", "long"], "seeing it keeps its place");
         assert_eq!(app.lines.iter().map(attention).collect::<Vec<_>>(), [
             Some(Attention::Leave),
             Some(Attention::Look),
@@ -345,6 +397,35 @@ pub(crate) mod tests {
             None,
             None
         ]);
+    }
+
+    #[test]
+    fn a_preview_holds_the_last_lines_an_agent_wrote_above_its_prompt() {
+        let text = ["● Fixed the test.", "", "The store test races.", "Shall I fix it?", "", "╭──────────────────╮", "│ >                │", "╰──────────────────╯", "  ? for shortcuts"];
+        let cells = text.iter().flat_map(|row| {
+            let mut row: Vec<workit_protocol::Cell> = row.chars().map(|char| workit_protocol::Cell { text: char.to_string(), ..Default::default() }).collect();
+            row.resize(30, workit_protocol::Cell::default());
+            row
+        });
+        let screen = Frame { cols: 30, rows: text.len() as u16, cells: cells.collect(), cursor: None };
+        let mut app = app();
+        app.peeked("x".into(), &screen);
+        let said = ["● Fixed the test.", "The store test races.", "Shall I fix it?"].map(String::from).to_vec();
+        assert_eq!(app.preview, Some(Preview { sandbox: "x".into(), said }));
+    }
+
+    #[test]
+    fn enter_on_a_work_the_forge_finished_acknowledges_it() {
+        let mut app = app();
+        let todo = app.lines.iter_mut().find(|line| line.id == "todo").unwrap();
+        todo.status = Status::Done;
+        todo.inbox = Some(Waiting { action: RequiredAction::Ack, ago: 0, seen: false, updates: Vec::new() });
+        let later = app.lines.iter_mut().find(|line| line.id == "later").unwrap();
+        later.blocked_by = vec!["todo".into()];
+        assert_eq!(app.unblocked_by("todo").iter().map(|line| line.id.as_str()).collect::<Vec<_>>(), ["later"]);
+
+        app.selected = Some("todo".into());
+        assert_eq!(app.update(Input::Open), [Effect::Dismiss("todo".into())]);
     }
 
     #[test]

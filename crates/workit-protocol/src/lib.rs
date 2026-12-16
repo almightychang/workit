@@ -63,8 +63,14 @@ pub enum Ask {
     /// Ends a Work's workspace, keeping its branch; refused while the
     /// workspace holds uncommitted changes: `Reply::Done`.
     Release { work: String },
+    /// A person acknowledged that the forge finished the Work:
+    /// `Reply::Done`.
+    Dismiss { work: String },
     /// Opens a person's shell in the Work's workspace: `Reply::Opened`.
     OpenShell { work: String },
+    /// A sandbox's screen as it is, read without a person seeing it:
+    /// `Reply::Screen`.
+    Peek { sandbox: String },
     /// A sandbox's screen at this size: `Reply::Screen`.
     Screen { sandbox: String, cols: u16, rows: u16 },
     /// Bytes typed into a sandbox: `Reply::Done`.

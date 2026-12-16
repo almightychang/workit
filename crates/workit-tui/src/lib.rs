@@ -7,5 +7,5 @@ mod input;
 mod tree;
 pub mod view;
 
-pub use app::{App, Details, Effect, Input};
+pub use app::{App, Details, Effect, Input, Preview};
 pub use input::input;
