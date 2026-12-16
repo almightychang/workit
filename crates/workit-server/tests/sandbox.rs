@@ -80,10 +80,15 @@ fn a_program_reports_its_status_and_has_its_question_answered() {
 /// Polls until `done` holds or patience runs out.
 fn eventually(mut done: impl FnMut() -> bool) -> bool {
     let deadline = Instant::now() + PATIENCE;
-    while !done() && Instant::now() < deadline {
+    loop {
+        if done() {
+            return true;
+        }
+        if Instant::now() >= deadline {
+            return false;
+        }
         std::thread::sleep(Duration::from_millis(50));
     }
-    done()
 }
 
 #[test]
