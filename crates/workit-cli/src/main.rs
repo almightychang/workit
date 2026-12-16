@@ -133,6 +133,10 @@ fn rules() -> String {
     )
 }
 
+/// A new Work's body: where it stands, what it is for, how to know it is
+/// done, and what was decided and verified on the way.
+const WORK: &str = include_str!("work.md");
+
 fn main() -> ExitCode {
     let args: Vec<String> = env::args().skip(1).collect();
     let outcome = home().and_then(|home| {
@@ -215,7 +219,7 @@ fn execute(
                 None => None,
             };
             let id = WorkId::new();
-            let text = Text { title, created: ZonedDateTime::now().date(), body: String::new() };
+            let text = Text { title, created: ZonedDateTime::now().date(), body: WORK.into() };
             workit.request(Action::CreateWork { id: id.clone(), work: Work { project, ..Work::default() }, text })?;
             writeln!(out, "{id}")?;
         }

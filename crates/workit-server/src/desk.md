@@ -18,5 +18,8 @@ folder. Use the `workit` command for everything about Works.
   "<message>"` sends it a message: an agent reads it, a shell runs it. `workit show <id>`
   lists a Work's open `sandboxes`: its `agent` and a person's `shells`. A message that
   starts with `# workit poke from <sandbox>` came that way; poke that sandbox to answer.
+- A ticket's body has `## Summary`, `## Goal`, `## Success Criteria` (`- [ ]` items) and
+  `## Notes` (one line per decision, check or question, only ever added to). Write the
+  Goal you know when you create a Work; its agent keeps the rest.
 - While a Work's agent runs, only that agent changes its ticket; ask the person to talk
   to it instead.

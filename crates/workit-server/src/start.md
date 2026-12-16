@@ -14,6 +14,8 @@ Work yet.
    - What exists now, with file paths.
    - The ways to do it, each with what it costs, and the one you would pick.
    - The questions only a person can answer.
+   - A draft of the ticket's `## Goal` and `## Success Criteria`, to write
+     there once the person agrees.
 4. End with one line: how many questions wait for the person.
 
 Change nothing until the person agrees on a design: no edits, no commits,

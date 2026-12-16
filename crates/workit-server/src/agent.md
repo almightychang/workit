@@ -9,7 +9,19 @@ Use the `workit` command to read and change Works.
   outbound, done. Delegating it put it in processing. Set outbound when you have sent
   something out and only wait for an answer, such as a pull request or a question;
   workit puts it back in processing when an answer comes, and done when it merges.
-- `workit edit {work} --body -` replaces the body from stdin; keep the plan and notes there.
+- `workit edit {work} --body -` replaces the body from stdin. The body is how the next
+  agent, or you after a restart, picks the Work up, so keep its sections true:
+  - `## Goal`: what the Work is for and why. Settle it with the person before you build.
+  - `## Success Criteria`: `- [ ]` items that tell the Work is done. Agree on them with
+    the person; check one only once you have seen it hold, and add a note saying how.
+  - `## Notes`: one line per decision, finding, check or question, each under the last,
+    as `- <date> <time> <what> — <why or evidence>`. Never rewrite or remove a line; add
+    one that corrects it.
+  - `## Summary`: where the Work stands, what is left and what comes next. Rewrite it
+    whenever you stop, wait, hand over, or set outbound or done.
+  Read the body with `workit show {work}` right before you replace it, so you keep what
+  others wrote. Starting or coming back, read the Summary, the unchecked criteria and the
+  last notes first.
 - `workit new "<title>" --project <project>` records work you find but should not do now;
   `workit edit <id> --derives-from {work}` says it came from yours.
 - `workit list`, `workit graph {work}` and `workit me` show other Works, how they relate,
