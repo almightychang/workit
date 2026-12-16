@@ -6,7 +6,7 @@ CREATE TABLE projects (
 
 CREATE TABLE works (
     id      TEXT PRIMARY KEY,
-    project TEXT REFERENCES projects,  -- projectsAreKnown
+    project TEXT NOT NULL REFERENCES projects,  -- projectsAreKnown
     status  TEXT NOT NULL
 ) STRICT;
 
@@ -15,7 +15,7 @@ CREATE TABLE versions (
     revision INTEGER NOT NULL CHECK (revision > 0),
     at       TEXT NOT NULL,
     status   TEXT NOT NULL,
-    project  TEXT REFERENCES projects,
+    project  TEXT NOT NULL REFERENCES projects,
     title    TEXT NOT NULL,
     created  TEXT NOT NULL,
     body     TEXT NOT NULL,

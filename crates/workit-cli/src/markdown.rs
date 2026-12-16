@@ -18,8 +18,7 @@ const TITLE: &str = "# ";
 struct Frontmatter {
     revision: u32,
     status: Status,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    project: Option<ProjectName>,
+    project: ProjectName,
     created: Date,
     #[serde(skip_serializing_if = "BTreeSet::is_empty")]
     relations: BTreeSet<Relation>,
@@ -93,7 +92,7 @@ pub fn render(revision: u32, work: &Work, text: &Text, state: &State, now: Optio
     let frontmatter = Frontmatter {
         revision,
         status: work.status,
-        project: work.project.as_ref().map(|id| state.projects[id].name.clone()),
+        project: state.projects[&work.project].name.clone(),
         created: text.created,
         relations: work.relations.clone(),
         sandboxes,

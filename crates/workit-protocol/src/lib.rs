@@ -175,7 +175,7 @@ pub struct Output {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Line {
     pub id: String,
-    pub project: Option<String>,
+    pub project: String,
     pub status: Status,
     pub title: String,
     /// A Work it is blocked by is not finished.

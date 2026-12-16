@@ -6,7 +6,7 @@ mod spec;
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use workit_core::{Actor, Relation, RelationKind, Work, work};
+use workit_core::{Actor, Project, Relation, RelationKind, Work, work};
 use quint_connect::*;
 use serde::Deserialize;
 use spec::{Id, SpecStatus, spec_id, spec_status, status, work_id};
@@ -39,12 +39,22 @@ fn work(spec: SpecStatus, blockers: BTreeSet<Id>, origins: BTreeSet<Id>) -> Work
         .map(|b| Relation::BlockedBy(work_id(b)))
         .chain(origins.iter().map(|o| Relation::DerivesFrom(work_id(o))))
         .collect();
-    Work { status: status(spec), project: None, relations }
+    Work { status: status(spec), project: PROJECT.into(), relations }
 }
 
-#[derive(Default)]
+/// The relations spec knows no projects; every Work is in this one.
+const PROJECT: &str = "p";
+
 struct WorksDriver {
     state: workit_core::State,
+}
+
+impl Default for WorksDriver {
+    fn default() -> WorksDriver {
+        let mut state = workit_core::State::default();
+        state.projects.insert(PROJECT.into(), Project { name: PROJECT.parse().unwrap(), url: PROJECT.into() });
+        WorksDriver { state }
+    }
 }
 
 impl WorksDriver {

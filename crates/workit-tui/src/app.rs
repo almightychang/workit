@@ -482,7 +482,7 @@ pub(crate) mod tests {
         let waits = agent.filter(|(status, _)| *status != ProgramStatus::Working);
         let inbox = waits.map(|(_, ago)| Waiting { action: RequiredAction::Respond, ago, seen: false, updates: Vec::new() });
         let agent = agent.map(|status| Agent { sandbox: format!("x-{id}"), program: "claude".into(), running: 0, status: Some(Report { status: status.0, ago: status.1, seen: false }) });
-        Line { id: id.into(), project: None, status, title: id.into(), blocked: false, blocked_by: Vec::new(), derives_from: Vec::new(), workspace, conversation, agent, shells: Vec::new(), inbox, threads: Vec::new() }
+        Line { id: id.into(), project: "p".into(), status, title: id.into(), blocked: false, blocked_by: Vec::new(), derives_from: Vec::new(), workspace, conversation, agent, shells: Vec::new(), inbox, threads: Vec::new() }
 
     }
 

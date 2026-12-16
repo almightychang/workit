@@ -71,10 +71,6 @@ impl State {
         self.projects.iter().find(|(_, project)| &project.name == name).map(|(id, _)| id.clone())
     }
 
-    pub fn project_of(&self, id: &WorkId) -> Result<ProjectId, Refused> {
-        self.work(id)?.project.clone().ok_or(refused!("{id} has no project to make a workspace from"))
-    }
-
     pub fn is_idle(&self, agent: &Agent) -> bool {
         !self.running.contains_key(agent)
     }

@@ -57,11 +57,8 @@ pub fn add(state: &mut State, id: ProjectId, project: Project) -> Result<(), Ref
     Ok(())
 }
 
-pub(crate) fn check_known(state: &State, project: Option<&ProjectId>) -> Result<(), Refused> {
-    match project {
-        Some(id) if !state.projects.contains_key(id) => Err(refused!("no project {id}")),
-        _ => Ok(()),
-    }
+pub(crate) fn check_known(state: &State, project: &ProjectId) -> Result<(), Refused> {
+    if state.projects.contains_key(project) { Ok(()) } else { Err(refused!("no project {project}")) }
 }
 
 #[cfg(test)]

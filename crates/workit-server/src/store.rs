@@ -103,11 +103,10 @@ impl Store {
             "SELECT revision, at, status, project, title, created, body FROM versions WHERE work = ?1 ORDER BY revision",
             [id.to_string()],
             |row| {
-                let project: Option<String> = row.get(3)?;
                 Ok(Version {
                     revision: row.get(0)?,
                     at: parsed(row, 1)?,
-                    work: Work { status: parsed(row, 2)?, project: project.map(|id| id.as_str().into()), ..Work::default() },
+                    work: Work { status: parsed(row, 2)?, ..Work::new(text(row, 3)?) },
                     text: Text { title: row.get(4)?, created: parsed(row, 5)?, body: row.get(6)? },
                 })
             },
@@ -199,8 +198,7 @@ pub fn changed<'a, K: Ord, V: PartialEq>(
 
 fn read(connection: &Connection) -> Result<State, Error> {
     let mut works: BTreeMap<WorkId, Work> = rows(connection, "SELECT id, project, status FROM works", |row| {
-        let project: Option<String> = row.get(1)?;
-        let work = Work { status: parsed(row, 2)?, project: project.map(|id| id.as_str().into()), ..Work::default() };
+        let work = Work { status: parsed(row, 2)?, ..Work::new(text(row, 1)?) };
         Ok((parsed(row, 0)?, work))
     })?;
     let relations: Vec<(WorkId, Relation)> =
@@ -342,7 +340,7 @@ fn write(transaction: &Transaction, before: &State, after: &State) -> Result<(),
         transaction.execute(
             "INSERT INTO works (id, project, status) VALUES (?1, ?2, ?3)
              ON CONFLICT (id) DO UPDATE SET project = excluded.project, status = excluded.status",
-            params![id.to_string(), work.project.as_ref().map(ToString::to_string), work.status.to_string()],
+            params![id.to_string(), work.project.to_string(), work.status.to_string()],
         )?;
     }
     for (id, work) in &works {
@@ -450,7 +448,7 @@ fn add_version(transaction: &Transaction, id: &WorkId, work: &Work, text: &Text)
             revision,
             Timestamp::now().to_string(),
             work.status.to_string(),
-            work.project.as_ref().map(ToString::to_string),
+            work.project.to_string(),
             text.title,
             text.created.to_string(),
             text.body,

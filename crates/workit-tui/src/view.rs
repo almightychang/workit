@@ -143,7 +143,7 @@ fn stands(line: &Line, ticket: &workit_protocol::Ticket) -> Text<'static> {
     Text::from(vec![
         progress(line.status),
         Span::raw(format!(" {}  ", line.status)),
-        Span::styled(format!("{}  ", project(line)), Color::Magenta),
+        Span::styled(format!("{}  ", line.project), Color::Magenta),
         Span::styled(facts.join(" · "), DIM),
     ])
 }
@@ -393,9 +393,9 @@ fn fields(tab: Tab) -> Vec<(Constraint, Text<'static>)> {
 /// `details` go under the title of a row the Inbox opens.
 fn cells(tab: Tab, line: &Line, tick: usize, details: Vec<Text<'static>>) -> Vec<Cell<'static>> {
     let agent = icon(attention(line), tick);
-    let work = || [agent.clone().into(), progress(line.status).into(), Span::styled(project(line).to_owned(), Color::Magenta).into(), Cell::from(titled(line))];
+    let work = || [agent.clone().into(), progress(line.status).into(), Span::styled(line.project.clone(), Color::Magenta).into(), Cell::from(titled(line))];
     match tab {
-        Tab::Works => vec![agent.clone().into(), Text::from([vec![Span::styled(format!("{} ", project(line)), Color::Magenta)], titled(line).spans].concat()).into()],
+        Tab::Works => vec![agent.clone().into(), Text::from([vec![Span::styled(format!("{} ", line.project), Color::Magenta)], titled(line).spans].concat()).into()],
         Tab::Inbox => {
             let waiting = line.inbox.as_ref();
             let action = waiting.map_or("", |waiting| asks(waiting.action));
@@ -405,7 +405,7 @@ fn cells(tab: Tab, line: &Line, tick: usize, details: Vec<Text<'static>>) -> Vec
             vec![
                 if working { agent.into() } else { Span::raw("").into() },
                 Span::raw(action).into(),
-                Span::styled(project(line).to_owned(), Color::Magenta).into(),
+                Span::styled(line.project.clone(), Color::Magenta).into(),
                 Cell::from(ratatui::text::Text::from([vec![title], details].concat())),
                 Text::styled(waiting.map_or(String::new(), |waiting| ago(waiting.ago)), DIM).right_aligned().into(),
             ]
@@ -585,10 +585,6 @@ fn paint(screen: &mut Screen, frame: &Frame, area: Rect, selection: Option<((u16
     if let Some((x, y)) = frame.cursor.filter(|(x, y)| *x < area.width && *y < area.height) {
         screen.set_cursor_position(Position { x: area.x + x, y: area.y + y });
     }
-}
-
-fn project(line: &Line) -> &str {
-    line.project.as_deref().unwrap_or("-")
 }
 
 /// How far the Work has come, as a clock face filling up and ripening from grey to green.

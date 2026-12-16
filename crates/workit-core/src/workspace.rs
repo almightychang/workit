@@ -93,13 +93,12 @@ pub(crate) fn settle(state: &mut State, id: &WorkId) {
     }
 }
 
-/// Makes the Work's workspace unless it has one: a finished Work, or one
-/// without a project, gets none.
+/// Makes the Work's workspace unless it has one: a finished Work gets none.
 fn create(state: &mut State, id: &WorkId) -> Result<(), Refused> {
     if state.workspaces.contains(id) {
         return Ok(());
     }
-    state.project_of(id)?;
+    state.work(id)?;
     if state.is_finished(id) {
         return Err(refused!("{id} is finished; reopen it first"));
     }

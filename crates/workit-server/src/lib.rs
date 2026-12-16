@@ -179,15 +179,15 @@ impl Workit {
             self.disk.clone_project(id, &project.url)?;
         }
         for work in after.workspaces.difference(&before.workspaces) {
-            self.workspaces.make(&self.disk.clone_of(&after.project_of(work)?), work)?;
+            self.workspaces.make(&self.disk.clone_of(&after.work(work)?.project), work)?;
         }
         let (was_open, open) = (before.sandboxes(), after.sandboxes());
         let mut started = Vec::new();
         for (sandbox, program) in changed(&was_open, &open) {
             let (mounts, repository) = match program.work() {
                 Some(work) => {
-                    let project = after.project_of(work)?;
-                    (self.disk.mounts(&project, self.workspaces.folder(work))?, self.disk.clone_of(&project))
+                    let project = &after.work(work)?.project;
+                    (self.disk.mounts(project, self.workspaces.folder(work))?, self.disk.clone_of(project))
                 }
                 None => {
                     let mounts = self.disk.desk_mounts()?;
@@ -241,7 +241,7 @@ impl Workit {
             let agent = state.running.get(&Agent::Work(id.clone())).map(|sandbox| self.agent(sandbox, &program)).transpose()?.flatten();
             lines.push(Line {
                 id: id.to_string(),
-                project: work.project.as_ref().map(|project| state.projects[project].name.to_string()),
+                project: state.projects[&work.project].name.to_string(),
                 status: work.status,
                 title: latest.get(id).map(|latest| latest.title.clone()).unwrap_or_default(),
                 blocked: state.is_blocked(work),

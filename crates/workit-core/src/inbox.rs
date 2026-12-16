@@ -105,7 +105,7 @@ mod tests {
 
     fn running() -> State {
         let mut state = State::default();
-        state.works.insert("a".into(), Work::default());
+        state.works.insert("a".into(), Work::new("p".into()));
         state.sessions.insert(Agent::Work("a".into()), "s".into());
         state.running.insert(Agent::Work("a".into()), "x".into());
         state

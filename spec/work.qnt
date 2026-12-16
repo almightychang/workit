@@ -2,9 +2,8 @@
 // sandboxes opened in that workspace, and the agent sessions that run in
 // them. One server owns all of it and handles one request at a time.
 //
-//   Project    add: a repository workit clones once; a Work belongs to at
-//              most one, and only a Work in a project gets a workspace.
-//              Like a workspace, its clone follows the database
+//   Project    add: a repository workit clones once; every Work belongs to
+//              one. Like a workspace, its clone follows the database
 //   Work       createWork, apply: the server's database holds the ticket;
 //              agents change it only through `apply`. Open statuses move
 //              freely; Done finishes a Work; reopening is the only
@@ -46,7 +45,6 @@
 module work {
   type Id = str
   type ProjectName = str
-  type Project = NoProject | In(ProjectName)
   type SandboxId = str
   type SessionId = str
   type Status = Inbound | Queued | Processing | Outbound | Done
@@ -67,7 +65,7 @@ module work {
   type Db = {
     projects: Set[ProjectName],
     works: Id -> Status,
-    projectOf: Id -> Project,
+    projectOf: Id -> ProjectName,
     sessions: Agent -> SessionId,     // each agent's conversation, once started
   }
 
@@ -100,17 +98,13 @@ module work {
 
   val active = host.workspaces
 
-  def isKnown(p: Project): bool = match p {
-    | NoProject => true
-    | In(name) => name.in(db.projects)
-  }
+  def isKnown(p: ProjectName): bool = p.in(db.projects)
 
   // Only the Work's own sandboxes may change a ticket while its agent runs.
   def canApply(actor: Actor, w: Id): bool = isIdle(host, AgentOf(w)) or isInside(host, actor, w)
 
   def canCreateWorkspace(w: Id): bool = and {
     w.in(db.works.keys()),
-    db.projectOf.get(w) != NoProject,
     not(isFinished(db.works.get(w))),
     not(w.in(active)),
   }
@@ -160,8 +154,7 @@ module work {
   // A finished Work keeps its workspace only while a program runs in it.
   val finishedIsReleased = active.forall(w => isFinished(db.works.get(w)) implies isHeld(host, w))
 
-  // Every workspace is a worktree of a project workit has cloned.
-  val activeHasProject = active.forall(w => db.projectOf.get(w) != NoProject and isKnown(db.projectOf.get(w)))
+  // Every Work, and so every workspace, is in a project workit has cloned.
   val projectsAreKnown = db.works.keys().forall(w => isKnown(db.projectOf.get(w)))
 
   // Releasing never pulls a workspace from under a program running in it.
@@ -184,13 +177,13 @@ module work {
 
   // ---- Work ----
 
-  action createWork(w: Id, p: Project): bool = all {
+  action createWork(w: Id, p: ProjectName): bool = all {
     not(w.in(db.works.keys())),
     isKnown(p),
     become({ ...db, works: db.works.put(w, Inbound), projectOf: db.projectOf.put(w, p) }, host),
   }
 
-  action createWorkRefused(w: Id, p: Project): bool = all {
+  action createWorkRefused(w: Id, p: ProjectName): bool = all {
     not(w.in(db.works.keys())),
     not(isKnown(p)),
     become(db, host),
@@ -217,20 +210,20 @@ module work {
 
   // A Work moves to another project only while it has no workspace, and a
   // finished one not until it reopens.
-  def canMove(actor: Actor, w: Id, p: Project): bool = and {
+  def canMove(actor: Actor, w: Id, p: ProjectName): bool = and {
     canApply(actor, w),
     not(isFinished(db.works.get(w))),
     isKnown(p),
     p == db.projectOf.get(w) or not(w.in(active)),
   }
 
-  action moveTo(actor: Actor, w: Id, p: Project): bool = all {
+  action moveTo(actor: Actor, w: Id, p: ProjectName): bool = all {
     w.in(db.works.keys()),
     canMove(actor, w, p),
     become({ ...db, projectOf: db.projectOf.set(w, p) }, host),
   }
 
-  action moveRefused(actor: Actor, w: Id, p: Project): bool = all {
+  action moveRefused(actor: Actor, w: Id, p: ProjectName): bool = all {
     w.in(db.works.keys()),
     not(canMove(actor, w, p)),
     become(db, host),
@@ -333,16 +326,15 @@ module work {
     nondet w = IDS.oneOf()
     nondet a = AGENTS.oneOf()
     nondet name = PROJECT_NAMES.oneOf()
-    nondet project = Set(NoProject, In(name)).oneOf()
     nondet x = SANDBOX_IDS.oneOf()
     nondet s = SESSION_IDS.oneOf()
     nondet status = STATUSES.oneOf()
     nondet actor = Set(Outside, Inside(x)).oneOf()
     any {
       addProject(name),
-      createWork(w, project), createWorkRefused(w, project),
+      createWork(w, name), createWorkRefused(w, name),
       apply(actor, w, status), applyRefused(actor, w, status),
-      moveTo(actor, w, project), moveRefused(actor, w, project),
+      moveTo(actor, w, name), moveRefused(actor, w, name),
       release(w), releaseRefused(w),
       openShell(x, w), openShellRefused(x, w),
       launch(a, x, s), launchRefused(a, x, s),
@@ -355,13 +347,13 @@ module work {
   // ---- scenarios ----
 
   run stoppingAWorksAgentClosesItsShellsTest =
-    init.then(addProject("p")).then(createWork("a", In("p"))).then(launch(AgentOf("a"), "x1", "s1"))
+    init.then(addProject("p")).then(createWork("a", "p")).then(launch(AgentOf("a"), "x1", "s1"))
       .then(openShell("x2", "a"))
       .then(stop(AgentOf("a")))
       .expect(host.shells == Map() and not(AgentOf("a").in(host.running.keys())) and active == Set("a"))
 
   run launchResumesTheWorksConversationTest =
-    init.then(addProject("p")).then(createWork("a", In("p"))).then(launch(AgentOf("a"), "x1", "s1"))
+    init.then(addProject("p")).then(createWork("a", "p")).then(launch(AgentOf("a"), "x1", "s1"))
       .expect(active == Set("a") and host.running.get(AgentOf("a")) == "x1" and db.sessions.get(AgentOf("a")) == "s1")
       .then(closeSandbox("x1"))
       .expect(sandboxes(host) == Set())
@@ -369,35 +361,35 @@ module work {
       .expect(host.running.get(AgentOf("a")) == "x2" and db.sessions.get(AgentOf("a")) == "s1")
 
   run runningAgentLocksTheTicketTest =
-    init.then(addProject("p")).then(createWork("a", In("p"))).then(launch(AgentOf("a"), "x1", "s1"))
+    init.then(addProject("p")).then(createWork("a", "p")).then(launch(AgentOf("a"), "x1", "s1"))
       .then(openShell("x2", "a"))
       .expect(not(canApply(Outside, "a")) and canApply(Inside("x1"), "a") and canApply(Inside("x2"), "a"))
       .then(closeSandbox("x1"))
       .expect(canApply(Outside, "a"))
 
   run doneByTheAgentReleasesWhenItExitsTest =
-    init.then(addProject("p")).then(createWork("a", In("p"))).then(launch(AgentOf("a"), "x1", "s1"))
+    init.then(addProject("p")).then(createWork("a", "p")).then(launch(AgentOf("a"), "x1", "s1"))
       .then(apply(Inside("x1"), "a", Done))
       .expect(active == Set("a"))
       .then(closeSandbox("x1"))
       .expect(sandboxes(host) == Set() and active == Set() and db.sessions.get(AgentOf("a")) == "s1")
 
   run releasedWorkResumesAfterReopenTest =
-    init.then(addProject("p")).then(createWork("a", In("p"))).then(launch(AgentOf("a"), "x1", "s1"))
+    init.then(addProject("p")).then(createWork("a", "p")).then(launch(AgentOf("a"), "x1", "s1"))
       .then(apply(Inside("x1"), "a", Done)).then(closeSandbox("x1"))
       .then(apply(Outside, "a", Processing))
       .then(launch(AgentOf("a"), "x2", "s9"))
       .expect(active == Set("a") and host.running.get(AgentOf("a")) == "x2")
 
   run aShellHoldsAFinishedWorkUntilItClosesTest =
-    init.then(addProject("p")).then(createWork("a", In("p"))).then(openShell("x1", "a"))
+    init.then(addProject("p")).then(createWork("a", "p")).then(openShell("x1", "a"))
       .then(apply(Outside, "a", Done))
       .expect(active == Set("a") and sandboxes(host) == Set("x1"))
       .then(closeSandbox("x1"))
       .expect(active == Set())
 
   run releaseClosesEveryShellButWaitsForTheAgentTest =
-    init.then(addProject("p")).then(createWork("a", In("p"))).then(createWork("b", In("p")))
+    init.then(addProject("p")).then(createWork("a", "p")).then(createWork("b", "p"))
       .then(openShell("x1", "a")).then(openShell("x2", "a")).then(openShell("x3", "b"))
       .then(launch(AgentOf("a"), "x4", "s1"))
       .expect(not(canRelease("a")))
@@ -405,26 +397,25 @@ module work {
       .expect(active == Set("b") and sandboxes(host) == Set("x3"))
 
   run rebootResumesWhatWasRunningTest =
-    init.then(addProject("p")).then(createWork("a", In("p"))).then(createWork("b", In("p")))
+    init.then(addProject("p")).then(createWork("a", "p")).then(createWork("b", "p"))
       .then(launch(AgentOf("a"), "x1", "s1")).then(launch(AgentOf("b"), "x2", "s2"))
       .then(closeSandbox("x2")).then(openShell("x3", "b")).then(restart)
       .expect(host.running.keys() == Set(AgentOf("a")) and sandboxes(host) == Set("x1"))
 
   run rebootKeepsAFinishedWorkForItsSessionTest =
-    init.then(addProject("p")).then(createWork("a", In("p"))).then(launch(AgentOf("a"), "x1", "s1"))
+    init.then(addProject("p")).then(createWork("a", "p")).then(launch(AgentOf("a"), "x1", "s1"))
       .then(apply(Inside("x1"), "a", Done)).then(restart)
       .expect(active == Set("a") and host.running.get(AgentOf("a")) == "x1")
       .then(closeSandbox("x1"))
       .expect(active == Set())
 
-  run workspaceNeedsAProjectTest =
-    init.then(addProject("p")).then(createWork("a", NoProject))
-      .expect(not(canCreateWorkspace("a")))
-      .then(moveTo(Outside, "a", In("p"))).then(openShell("x1", "a"))
-      .expect(not(canMove(Outside, "a", NoProject)) and not(canMove(Outside, "a", In("q"))))
+  run aWorkInAnUnknownProjectIsRefusedTest =
+    init.then(addProject("p")).then(createWorkRefused("a", "q"))
+      .then(createWork("a", "p")).then(openShell("x1", "a"))
+      .expect(not(canMove(Outside, "a", "q")))
 
   run releasedUnfinishedWorkResumesTest =
-    init.then(addProject("p")).then(createWork("a", In("p"))).then(launch(AgentOf("a"), "x1", "s1"))
+    init.then(addProject("p")).then(createWork("a", "p")).then(launch(AgentOf("a"), "x1", "s1"))
       .expect(not(canRelease("a")))
       .then(closeSandbox("x1")).then(release("a"))
       .expect(active == Set() and db.works.get("a") == Processing)
@@ -432,13 +423,13 @@ module work {
       .expect(active == Set("a"))
 
   run finishedWorkGetsNoWorkspaceUntilReopenedTest =
-    init.then(addProject("p")).then(createWork("a", In("p"))).then(apply(Outside, "a", Done))
+    init.then(addProject("p")).then(createWork("a", "p")).then(apply(Outside, "a", Done))
       .expect(not(canCreateWorkspace("a")))
       .then(apply(Outside, "a", Queued)).then(openShell("x1", "a"))
       .expect(active == Set("a"))
 
   run deskResumesItsConversationAndActsFromOutsideTest =
-    init.then(addProject("p")).then(createWork("a", In("p"))).then(launch(Desk, "x1", "s1"))
+    init.then(addProject("p")).then(createWork("a", "p")).then(launch(Desk, "x1", "s1"))
       .expect(not(canLaunch(AgentOf("a"), "x1", "s2")) and not(canLaunch(AgentOf("a"), "x2", "s1")))
       .then(launch(AgentOf("a"), "x2", "s2"))
       .expect(not(canApply(Inside("x1"), "a")) and active == Set("a"))

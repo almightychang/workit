@@ -83,7 +83,7 @@ mod tests {
     fn work(id: &str, derives_from: &[&str]) -> Line {
         Line {
             id: id.into(),
-            project: None,
+            project: "p".into(),
             status: workit_core::work::Status::Queued,
             title: id.into(),
             blocked: false,

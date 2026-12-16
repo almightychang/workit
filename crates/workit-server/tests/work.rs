@@ -34,7 +34,7 @@ struct SpecState {
 struct Db {
     projects: BTreeSet<Id>,
     works: BTreeMap<Id, SpecStatus>,
-    project_of: BTreeMap<Id, SpecProject>,
+    project_of: BTreeMap<Id, Id>,
     sessions: BTreeMap<SpecAgent, Id>,
 }
 
@@ -73,13 +73,6 @@ enum SpecActor {
     Inside(Id),
 }
 
-#[derive(Debug, PartialEq, Deserialize)]
-#[serde(tag = "tag", content = "value")]
-enum SpecProject {
-    NoProject,
-    In(Id),
-}
-
 /// A spec project's name is its identity, so it maps to an id; the id
 /// repeats the name, which is one letter of the id alphabet.
 fn project(name: &Id) -> ProjectId {
@@ -90,19 +83,8 @@ fn spec_project_name(project: &ProjectId) -> Id {
     project.to_string()[..1].to_owned()
 }
 
-fn place(spec: SpecProject) -> Option<ProjectId> {
-    match spec {
-        SpecProject::NoProject => None,
-        SpecProject::In(name) => Some(project(&name)),
-    }
-}
-
-fn spec_place(project: &Option<ProjectId>) -> SpecProject {
-    project.as_ref().map_or(SpecProject::NoProject, |project| SpecProject::In(spec_project_name(project)))
-}
-
-fn new_work(spec: SpecProject) -> Work {
-    Work { project: place(spec), ..Work::default() }
+fn new_work(name: Id) -> Work {
+    Work::new(project(&name))
 }
 
 fn sandbox(x: &Id) -> SandboxId {
@@ -159,9 +141,9 @@ impl WorkDriver {
         Ok(work)
     }
 
-    fn work_in(&self, w: &Id, spec: SpecProject) -> Result<Work> {
+    fn work_in(&self, w: &Id, name: Id) -> Result<Work> {
         let mut work = self.state()?.work(&work_id(w))?.clone();
-        work.project = place(spec);
+        work.project = project(&name);
         Ok(work)
     }
 }
@@ -172,7 +154,7 @@ impl quint_connect::State<WorkDriver> for SpecState {
         Ok(SpecState {
             db: Db {
                 projects: state.projects.keys().map(spec_project_name).collect(),
-                project_of: state.works.iter().map(|(id, w)| (spec_id(id), spec_place(&w.project))).collect(),
+                project_of: state.works.iter().map(|(id, w)| (spec_id(id), spec_project_name(&w.project))).collect(),
                 works: state.works.iter().map(|(id, w)| (spec_id(id), spec_status(w.status))).collect(),
                 sessions: state.sessions.iter().map(|(a, s)| (spec_agent(a), s.to_string())).collect(),
             },
@@ -196,20 +178,20 @@ impl Driver for WorkDriver {
                 let repo = Project { name: name.parse()?, url: format!("url-{name}").as_str().into() };
                 self.request(Action::AddProject { id, project: repo })?
             },
-            createWork(w, project) => {
-                let (id, work) = (work_id(&w), new_work(project));
+            createWork(w, name) => {
+                let (id, work) = (work_id(&w), new_work(name));
                 self.request(Action::CreateWork { id, work, text: text() })?
             },
-            createWorkRefused(w, project) => {
-                let (id, work) = (work_id(&w), new_work(project));
+            createWorkRefused(w, name) => {
+                let (id, work) = (work_id(&w), new_work(name));
                 self.refused(Action::CreateWork { id, work, text: text() })?
             },
-            moveTo(actor, w, project) => {
-                let (actor, id, work) = (self::actor(actor), work_id(&w), self.work_in(&w, project)?);
+            moveTo(actor, w, name) => {
+                let (actor, id, work) = (self::actor(actor), work_id(&w), self.work_in(&w, name)?);
                 self.request(Action::Apply { actor, id, work, text: text() })?
             },
-            moveRefused(actor, w, project) => {
-                let (actor, id, work) = (self::actor(actor), work_id(&w), self.work_in(&w, project)?);
+            moveRefused(actor, w, name) => {
+                let (actor, id, work) = (self::actor(actor), work_id(&w), self.work_in(&w, name)?);
                 self.refused(Action::Apply { actor, id, work, text: text() })?
             },
             apply(actor, w, status) => {

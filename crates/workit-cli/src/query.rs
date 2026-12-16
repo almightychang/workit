@@ -2,12 +2,10 @@ use std::str::FromStr;
 
 use workit_core::{InvalidProjectName, ProjectName, State, Status, Work};
 
-const NO_PROJECT: &str = "_";
-
 #[derive(Debug, Clone, PartialEq)]
 pub enum Term {
     Status(Vec<Status>),
-    Project(Vec<Option<ProjectName>>),
+    Project(Vec<ProjectName>),
     Blocked(Vec<bool>),
 }
 
@@ -15,7 +13,7 @@ impl Term {
     pub fn matches(&self, work: &Work, state: &State) -> bool {
         match self {
             Term::Status(statuses) => statuses.contains(&work.status),
-            Term::Project(names) => names.contains(&work.project.as_ref().map(|id| state.projects[id].name.clone())),
+            Term::Project(names) => names.contains(&state.projects[&work.project].name),
             Term::Blocked(blocked) => blocked.contains(&state.is_blocked(work)),
         }
     }
@@ -48,11 +46,8 @@ fn parse_blocked(value: &str) -> Result<bool, String> {
     }
 }
 
-fn parse_project(value: &str) -> Result<Option<ProjectName>, String> {
-    match value {
-        NO_PROJECT => Ok(None),
-        name => name.parse().map(Some).map_err(|error: InvalidProjectName| error.to_string()),
-    }
+fn parse_project(value: &str) -> Result<ProjectName, String> {
+    value.parse().map_err(|error: InvalidProjectName| error.to_string())
 }
 
 #[cfg(test)]
@@ -60,10 +55,9 @@ mod tests {
     use super::*;
 
     #[test]
-    fn values_after_the_key_are_alternatives_and_underscore_means_no_project() {
-        let term: Term = "project:flashinfer-ai/flashinfer,_".parse().unwrap();
-        let flashinfer = Some("flashinfer-ai/flashinfer".parse().unwrap());
-        assert_eq!(term, Term::Project(vec![flashinfer, None]));
+    fn values_after_the_key_are_alternatives() {
+        let term: Term = "project:flashinfer-ai/flashinfer,workit".parse().unwrap();
+        assert_eq!(term, Term::Project(vec!["flashinfer-ai/flashinfer".parse().unwrap(), "workit".parse().unwrap()]));
 
         let term: Term = "status:queued,processing".parse().unwrap();
         assert_eq!(term, Term::Status(vec![Status::Queued, Status::Processing]));

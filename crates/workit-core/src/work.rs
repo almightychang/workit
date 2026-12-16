@@ -8,11 +8,18 @@ use serde::{Deserialize, Serialize};
 
 use crate::{Agent, Program, ProjectId, Refused, SandboxId, State, WorkId, project, refused, workspace};
 
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Work {
     pub status: Status,
-    pub project: Option<ProjectId>,
+    pub project: ProjectId,
     pub relations: BTreeSet<Relation>,
+}
+
+impl Work {
+    /// A new Work in the project: inbound, related to nothing.
+    pub fn new(project: ProjectId) -> Work {
+        Work { status: Status::default(), project, relations: BTreeSet::new() }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Default, Serialize, Deserialize)]
@@ -89,7 +96,7 @@ pub fn create(state: &mut State, id: WorkId, work: Work) -> Result<(), Refused> 
     if state.works.contains_key(&id) {
         return Err(refused!("Work {id} already exists"));
     }
-    project::check_known(state, work.project.as_ref())?;
+    project::check_known(state, &work.project)?;
     put(state, id, work)
 }
 
@@ -106,7 +113,7 @@ pub fn apply(state: &mut State, actor: &Actor, id: WorkId, work: Work) -> Result
     if !state.is_idle(&Agent::Work(id.clone())) && !is_inside(state, actor, &id) && *actor != Actor::System {
         return Err(refused!("{id}'s agent is running; change it from one of its sandboxes"));
     }
-    project::check_known(state, work.project.as_ref())?;
+    project::check_known(state, &work.project)?;
     if moves && state.workspaces.contains(&id) {
         return Err(refused!("{id} has a workspace; it stays in its project until released"));
     }

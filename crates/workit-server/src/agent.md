@@ -32,3 +32,4 @@ Use the `workit` command to read and change Works.
   starts with `# workit poke from <sandbox>` came that way; poke that sandbox to answer.
 - Only what is committed outlives the workspace. Moving a Work to done is
   refused while it has uncommitted changes, and drops the workspace once you exit.
+  Research is no exception: commit the material you gather and what you find.

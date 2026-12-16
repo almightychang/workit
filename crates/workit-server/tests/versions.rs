@@ -4,12 +4,12 @@
 #[allow(dead_code)]
 mod fixture;
 
-use fixture::{start, text};
+use fixture::{project, start, text};
 use workit_core::{Actor, Status, Work, WorkId};
 use workit_server::{Action, Workit};
 
 fn apply(workit: &mut Workit, id: &WorkId, status: Status, body: &str) {
-    let changed = Work { status, ..Work::default() };
+    let changed = Work { status, ..workit.load().unwrap().works[id].clone() };
     workit.request(Action::Apply { actor: Actor::Outside, id: id.clone(), work: changed, text: text(body) }).unwrap();
 }
 
@@ -18,7 +18,8 @@ fn every_change_is_kept_and_the_latest_is_current() {
     let dir = tempfile::tempdir().unwrap();
     let mut workit = start(&dir);
     let id = WorkId::new();
-    workit.request(Action::CreateWork { id: id.clone(), work: Work::default(), text: text("first") }).unwrap();
+    let work = Work::new(project(&dir, &mut workit));
+    workit.request(Action::CreateWork { id: id.clone(), work, text: text("first") }).unwrap();
     apply(&mut workit, &id, Status::Processing, "second");
     apply(&mut workit, &id, Status::Queued, "third");
 
@@ -34,8 +35,9 @@ fn the_screens_list_the_most_recently_changed_work_first() {
     let dir = tempfile::tempdir().unwrap();
     let mut workit = start(&dir);
     let [older, newer] = [WorkId::new(), WorkId::new()];
+    let project = project(&dir, &mut workit);
     for id in [&older, &newer] {
-        workit.request(Action::CreateWork { id: id.clone(), work: Work::default(), text: text("new") }).unwrap();
+        workit.request(Action::CreateWork { id: id.clone(), work: Work::new(project.clone()), text: text("new") }).unwrap();
     }
     apply(&mut workit, &older, Status::Queued, "changed last");
 

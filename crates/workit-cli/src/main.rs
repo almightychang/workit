@@ -36,12 +36,12 @@ enum Command {
     New {
         title: String,
         #[arg(long)]
-        project: Option<ProjectName>,
+        project: ProjectName,
     },
     /// Print matching Works, one per line: id, project, status, title
     List {
         /// Every term must match; a term matches any of its comma-separated values.
-        /// e.g. `status:queued,processing project:flashinfer-ai/flashinfer`, `project:_` for none,
+        /// e.g. `status:queued,processing project:flashinfer-ai/flashinfer`,
         /// `blocked:no` for Works none of whose blockers is unfinished
         query: Vec<Term>,
     },
@@ -65,9 +65,8 @@ enum Command {
         id: WorkId,
         #[arg(long)]
         status: Option<Status>,
-        /// The project's name; "" for none
         #[arg(long)]
-        project: Option<String>,
+        project: Option<ProjectName>,
         #[arg(long)]
         title: Option<String>,
         /// The Works this one waits for, comma-separated; "" for none
@@ -214,24 +213,20 @@ fn execute(
         }
         Command::New { title, project } => {
             check_one_line(&title)?;
-            let project = match project {
-                Some(name) => Some(workit.load()?.project_named(&name).ok_or(format!("no project named {name}"))?),
-                None => None,
-            };
+            let project = workit.load()?.project_named(&project).ok_or(format!("no project named {project}"))?;
             let id = WorkId::new();
             let text = Text { title, created: ZonedDateTime::now().date(), body: WORK.into() };
-            workit.request(Action::CreateWork { id: id.clone(), work: Work { project, ..Work::default() }, text })?;
+            workit.request(Action::CreateWork { id: id.clone(), work: Work::new(project), text })?;
             writeln!(out, "{id}")?;
         }
         Command::List { query } => {
             let (state, latest) = (workit.load()?, workit.latest()?);
-            let project_of = |work: &Work| work.project.as_ref().map(|id| &state.projects[id].name);
+            let project_of = |work: &Work| &state.projects[&work.project].name;
             let mut matching: Vec<(&WorkId, &Work)> =
                 state.works.iter().filter(|(_, work)| query.iter().all(|term| term.matches(work, &state))).collect();
             matching.sort_by_key(|(id, work)| (project_of(work), work.status, latest[*id].created));
             for (id, work) in matching {
-                let project = project_of(work).map_or("-".to_owned(), ToString::to_string);
-                writeln!(out, "{id}\t{project}\t{}\t{}", work.status, latest[id].title)?;
+                writeln!(out, "{id}\t{}\t{}\t{}", project_of(work), work.status, latest[id].title)?;
             }
         }
         Command::Graph { id } => {
@@ -267,10 +262,7 @@ fn execute(
                 work.status = status;
             }
             if let Some(name) = project {
-                work.project = match name.as_str() {
-                    "" => None,
-                    _ => Some(state.project_named(&name.parse()?).ok_or(format!("no project named {name}"))?),
-                };
+                work.project = state.project_named(&name).ok_or(format!("no project named {name}"))?;
             }
             if let Some(title) = title {
                 check_one_line(&title)?;

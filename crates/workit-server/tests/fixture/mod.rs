@@ -33,6 +33,14 @@ pub fn remote(dir: &TempDir) -> String {
     remote.to_str().unwrap().to_owned()
 }
 
+/// Adds a project of a repository in `dir`.
+pub fn project(dir: &TempDir, workit: &mut Workit) -> ProjectId {
+    let id = ProjectId::new();
+    let repo = Project { name: "repo".parse().unwrap(), url: remote(dir).as_str().into() };
+    workit.request(Action::AddProject { id: id.clone(), project: repo }).unwrap();
+    id
+}
+
 /// Starts the server in `dir`, or starts it again.
 pub fn text(body: &str) -> Text {
     Text { title: "title".into(), created: date(2026, 12, 1), body: body.into() }
@@ -68,13 +76,9 @@ pub fn active_work(dir: &TempDir) -> (Workit, WorkId) {
 }
 
 pub fn active_work_with(dir: &TempDir, claude: Option<Claude>) -> (Workit, WorkId) {
-    let url = remote(dir);
     let mut workit = start_with(dir, claude);
-    let project = ProjectId::new();
-    let repo = Project { name: "repo".parse().unwrap(), url: url.as_str().into() };
-    workit.request(Action::AddProject { id: project.clone(), project: repo }).unwrap();
     let id = WorkId::new();
-    let work = Work { project: Some(project), ..Work::default() };
+    let work = Work::new(project(dir, &mut workit));
     workit.request(Action::CreateWork { id: id.clone(), work, text: text("") }).unwrap();
     workit.request(Action::OpenShell { sandbox: "x0".into(), work: id.clone() }).unwrap();
     workit.request(Action::Close("x0".into())).unwrap();

@@ -8,19 +8,21 @@ mod fixture;
 
 use std::time::{Duration, Instant};
 
-use fixture::{active_work, start, text};
+use fixture::{active_work, project, start, text};
 use jiff::Timestamp;
 use workit_core::watch::{Change, Checks, Snapshot, State};
 use workit_core::inbox::RequiredAction;
+use tempfile::TempDir;
 use workit_core::{Actor, Agent, Status, Url, Work, WorkId};
 use workit_server::watch::Seen;
 use workit_server::{Action, Workit};
 
 const THREAD: &str = "https://github.com/owner/name/pull/7";
 
-fn with_work(workit: &mut Workit) -> WorkId {
+fn with_work(dir: &TempDir, workit: &mut Workit) -> WorkId {
     let id = WorkId::new();
-    workit.request(Action::CreateWork { id: id.clone(), work: Work::default(), text: text("") }).unwrap();
+    let work = Work::new(project(dir, workit));
+    workit.request(Action::CreateWork { id: id.clone(), work, text: text("") }).unwrap();
     id
 }
 
@@ -33,7 +35,7 @@ fn seen(workit: &mut Workit, state: State, comments: u32) {
 fn a_thread_is_watched_by_its_one_spelling() {
     let dir = tempfile::tempdir().unwrap();
     let mut workit = start(&dir);
-    let id = with_work(&mut workit);
+    let id = with_work(&dir, &mut workit);
 
     assert_eq!(workit.watch(id.clone(), &format!("{THREAD}/files#diff")).unwrap(), Url::from(THREAD));
     assert!(workit.load().unwrap().links.contains(&(id.clone(), THREAD.into())));
@@ -45,7 +47,7 @@ fn a_thread_is_watched_by_its_one_spelling() {
 fn what_changed_is_kept_across_restarts() {
     let dir = tempfile::tempdir().unwrap();
     let mut workit = start(&dir);
-    let id = with_work(&mut workit);
+    let id = with_work(&dir, &mut workit);
     workit.watch(id.clone(), THREAD).unwrap();
     seen(&mut workit, State::Open, 0);
     assert!(workit.changes(&id).unwrap().is_empty(), "the first look only sets what later ones are told apart from");
@@ -61,7 +63,7 @@ fn what_changed_is_kept_across_restarts() {
 fn a_thread_no_work_watches_is_forgotten() {
     let dir = tempfile::tempdir().unwrap();
     let mut workit = start(&dir);
-    let id = with_work(&mut workit);
+    let id = with_work(&dir, &mut workit);
     workit.watch(id.clone(), THREAD).unwrap();
     seen(&mut workit, State::Open, 0);
 
@@ -103,7 +105,7 @@ fn told(workit: &Workit, work: &WorkId) -> String {
 fn an_outbound_work_finishes_when_its_pull_request_merges_until_dismissed() {
     let dir = tempfile::tempdir().unwrap();
     let mut workit = start(&dir);
-    let id = with_work(&mut workit);
+    let id = with_work(&dir, &mut workit);
     sent_out(&mut workit, &id);
     looked(&mut workit, State::Open, None);
     looked(&mut workit, State::Merged, None);
