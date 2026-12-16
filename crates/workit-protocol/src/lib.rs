@@ -68,8 +68,8 @@ pub enum Ask {
     Dismiss { work: String },
     /// Opens a person's shell in the Work's workspace: `Reply::Opened`.
     OpenShell { work: String },
-    /// A Work's ticket for a person to read: `Reply::Ticket`.
-    Ticket { work: String },
+    /// A Work's brief for a person to read: `Reply::Brief`.
+    Brief { work: String },
     /// A sandbox's screen as it is, read without a person seeing it:
     /// `Reply::Screen`.
     Peek { sandbox: String },
@@ -93,7 +93,7 @@ impl Ask {
             Ask::Release { .. } => "release",
             Ask::Dismiss { .. } => "dismiss",
             Ask::OpenShell { .. } => "open shell",
-            Ask::Ticket { .. } => "ticket",
+            Ask::Brief { .. } => "brief",
             Ask::Peek { .. } => "peek",
             Ask::Screen { .. } => "screen",
             Ask::Input { .. } => "input",
@@ -133,7 +133,7 @@ pub enum Reply {
     Overview(Overview),
     Opened { sandbox: String },
     Screen(Frame),
-    Ticket(Ticket),
+    Brief(Brief),
     Done,
     Refused(String),
 }
@@ -146,9 +146,9 @@ pub struct Overview {
     pub works: Vec<Line>,
 }
 
-/// What a Work's latest version says beside its title.
+/// A Work's brief as its latest version left it.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct Ticket {
+pub struct Brief {
     pub revision: u32,
     pub created: String,
     /// Markdown.

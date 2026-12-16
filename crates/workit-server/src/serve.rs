@@ -139,7 +139,7 @@ fn event_loop(home: PathBuf, programs: Programs, mut run: impl Run, started: Sen
 }
 
 /// What an event is, for the trace: a command by its name alone, since its
-/// arguments may hold a ticket's text.
+/// arguments may hold a Work's brief.
 fn what(event: &Event) -> String {
     match event {
         Event::Asked { ask: Ask::Run(command), .. } => format!("run {}", command.args.first().map_or("", String::as_str)),
@@ -162,7 +162,7 @@ fn answer_ask(workit: &mut Workit, run: &mut impl Run, caller: Option<SandboxId>
         Ask::Release { work } => workit.release(work.as_str().into()).map(|()| Reply::Done),
         Ask::Dismiss { work } => workit.dismiss(work.as_str().into()).map(|()| Reply::Done),
         Ask::OpenShell { work } => workit.open_shell(work.as_str().into()).map(opened),
-        Ask::Ticket { work } => workit.ticket(&work.as_str().into()).map(Reply::Ticket),
+        Ask::Brief { work } => workit.brief(&work.as_str().into()).map(Reply::Brief),
         Ask::Peek { sandbox } => workit.peek(&sandbox.as_str().into()).map(Reply::Screen),
         Ask::Screen { sandbox, cols, rows } => workit.screen(&sandbox.as_str().into(), cols, rows).map(Reply::Screen),
         Ask::Input { sandbox, bytes } => workit.input(&sandbox.as_str().into(), bytes).map(|()| Reply::Done),

@@ -119,7 +119,7 @@ fn desk_area(screen: Rect) -> Rect {
     Rect { y: head.bottom() + 1, height: foot.y.saturating_sub(head.bottom() + 1), ..head }
 }
 
-/// The Work's ticket over most of the screen: where it stands and the
+/// The Work's brief over most of the screen: where it stands and the
 /// threads it watches, its history and dependencies, then its body.
 fn show_details(screen: &mut Screen, app: &App, details: &Details) {
     let area = screen.area().centered(Constraint::Percentage(85), Constraint::Percentage(85));
@@ -127,14 +127,14 @@ fn show_details(screen: &mut Screen, app: &App, details: &Details) {
     let keys = Text::styled(" [↑↓] scroll  [Tab] close ", DIM).right_aligned();
     let block = Block::bordered().border_type(BorderType::Rounded).border_style(Style::new().fg(Color::Blue)).title(format!(" {} ", line.title)).title_bottom(keys);
     let inner = block.inner(area).inner(Margin::new(1, 0));
-    let ticket = &details.ticket;
-    let mut head = vec![stands(line, ticket)];
+    let brief = &details.brief;
+    let mut head = vec![stands(line, brief)];
     head.extend(line.threads.iter().map(thread_line));
     head.push(Text::styled("─".repeat(inner.width.into()), DIM));
     head.extend(lineages(app, &line.id));
     let options = tui_markdown::Options::default().table_width(inner.width);
     let mut lines: Vec<Text> = head;
-    lines.extend(tui_markdown::from_str_with_options(&ticket.body, &options).lines);
+    lines.extend(tui_markdown::from_str_with_options(&brief.body, &options).lines);
     let text = Paragraph::new(lines).wrap(Wrap { trim: false }).scroll((details.scroll, 0)).block(block.padding(Padding::horizontal(1)));
     screen.render_widget(Clear, area);
     screen.render_widget(text, area);
@@ -142,8 +142,8 @@ fn show_details(screen: &mut Screen, app: &App, details: &Details) {
 
 /// Where the Work stands: its status, project, when it was made, its
 /// revision, and what runs in it.
-fn stands(line: &Line, ticket: &workit_protocol::Ticket) -> Text<'static> {
-    let mut facts = vec![format!("created {}", ticket.created), format!("rev {}", ticket.revision)];
+fn stands(line: &Line, brief: &workit_protocol::Brief) -> Text<'static> {
+    let mut facts = vec![format!("created {}", brief.created), format!("rev {}", brief.revision)];
     facts.extend(line.agent.as_ref().map(|agent| format!("agent {}", agent.sandbox)));
     facts.extend(line.shells.iter().map(|shell| format!("shell {shell}")));
     Text::from(vec![
@@ -782,8 +782,8 @@ mod tests {
     fn details_show_where_the_work_stands_its_threads_and_its_body_rendered() {
         let mut app = inbox();
         watching(&mut app, "short", vec![pull(12, ThreadState::Open, Some(Checks::Failed)), pull(13, ThreadState::Merged, Some(Checks::Failed))]);
-        let ticket = workit_protocol::Ticket { revision: 3, created: "2026-12-16".into(), body: "## Plan\n\n- **one** step".into() };
-        app.details = Some(Details { work: "short".into(), ticket, scroll: 0 });
+        let brief = workit_protocol::Brief { revision: 3, created: "2026-12-16".into(), body: "## Plan\n\n- **one** step".into() };
+        app.details = Some(Details { work: "short".into(), brief, scroll: 0 });
         let buffer = drawn(&app);
         assert!(find(&buffer, "created 2026-12-16 · rev 3").is_some());
         assert!(find(&buffer, "○ o/r#12  CI ✗").is_some());

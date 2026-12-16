@@ -48,7 +48,7 @@ enum Command {
     /// Print every relation touching a Work, one per line: relation, id, status, title.
     /// Each line reads as "this Work <relation> <id>"
     Graph { id: WorkId },
-    /// Print a Work's ticket as text
+    /// Print a Work: its fields, then its brief
     Show {
         id: WorkId,
         /// Print the Work as revision N left it
@@ -75,9 +75,9 @@ enum Command {
         /// The Works this one came from, comma-separated; "" for none
         #[arg(long, value_name = "IDS")]
         derives_from: Option<String>,
-        /// The body; - reads it from stdin
+        /// The brief; - reads it from stdin
         #[arg(long)]
-        body: Option<String>,
+        brief: Option<String>,
     },
     /// Delegate a Work: run its agent in a sandbox of its own, resuming its conversation.
     /// The agent keeps running; interact with it from the TUI
@@ -269,7 +269,7 @@ fn execute(
                 writeln!(out, "{}\t{at}\t{}\t{}", version.revision, version.work.status, version.text.title)?;
             }
         }
-        Command::Edit { id, status, project, title, blocked_by, derives_from, body } => {
+        Command::Edit { id, status, project, title, blocked_by, derives_from, brief } => {
             let state = workit.load()?;
             let mut work = state.work(&id)?.clone();
             let (_, mut text) = workit.text(&id)?;
@@ -289,10 +289,10 @@ fn execute(
             if let Some(ids) = derives_from {
                 set_relations(&mut work, RelationKind::DerivesFrom, &ids, Relation::DerivesFrom);
             }
-            if let Some(body) = body {
-                text.body = match body.as_str() {
-                    "-" => String::from_utf8(run.stdin.clone().ok_or("pipe the body into --body -")?)?,
-                    _ => body,
+            if let Some(brief) = brief {
+                text.body = match brief.as_str() {
+                    "-" => String::from_utf8(run.stdin.clone().ok_or("pipe the brief into --brief -")?)?,
+                    _ => brief,
                 };
             }
             if work.status.is_finished() && !state.is_finished(&id) {

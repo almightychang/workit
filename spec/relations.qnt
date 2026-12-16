@@ -1,5 +1,5 @@
-// A ticket's status moves freely among open statuses and may finish; a
-// finished ticket only reopens.
+// A Work's status moves freely among open statuses and may finish; a
+// finished Work only reopens.
 //
 // Works relate to each other: one is blocked by another, or derives from
 // another. Relations are information for people and agents; workit enforces
@@ -11,33 +11,33 @@
 module relations {
   type Id = str
   type Status = Inbound | Queued | Processing | Outbound | Done
-  type Ticket = { status: Status, blockedBy: Set[Id], derivesFrom: Set[Id] }
+  type Work = { status: Status, blockedBy: Set[Id], derivesFrom: Set[Id] }
   type Kind = BlockedBy | DerivesFrom
 
   pure val IDS = Set("a", "b", "c", "d")
   pure val STATUSES = Set(Inbound, Queued, Processing, Outbound, Done)
   pure val KINDS = Set(BlockedBy, DerivesFrom)
-  pure val NEW_TICKET = { status: Inbound, blockedBy: Set(), derivesFrom: Set() }
+  pure val NEW_WORK = { status: Inbound, blockedBy: Set(), derivesFrom: Set() }
 
   pure def isFinished(s: Status): bool = s == Done
 
-  pure def targets(t: Ticket, k: Kind): Set[Id] = match k {
+  pure def targets(t: Work, k: Kind): Set[Id] = match k {
     | BlockedBy => t.blockedBy
     | DerivesFrom => t.derivesFrom
   }
 
-  pure def reach(works: Id -> Ticket, k: Kind, from: Set[Id]): Set[Id] =
+  pure def reach(works: Id -> Work, k: Kind, from: Set[Id]): Set[Id] =
     pure def successors(js: Set[Id]): Set[Id] =
       js.filter(j => j.in(works.keys())).fold(Set(), (acc, j) => acc.union(targets(works.get(j), k)))
     IDS.fold(successors(from), (reached, _) => reached.union(successors(reached)))
 
-  pure def isWellFormed(works: Id -> Ticket): bool = works.keys().forall(i => KINDS.forall(k =>
+  pure def isWellFormed(works: Id -> Work): bool = works.keys().forall(i => KINDS.forall(k =>
     targets(works.get(i), k).subseteq(works.keys()) and not(i.in(reach(works, k, Set(i))))))
 
-  pure def isBlocked(works: Id -> Ticket, i: Id): bool =
+  pure def isBlocked(works: Id -> Work, i: Id): bool =
     works.get(i).blockedBy.exists(b => not(isFinished(works.get(b).status)))
 
-  var works: Id -> Ticket
+  var works: Id -> Work
 
   // ---- properties ----
 
@@ -53,23 +53,23 @@ module relations {
 
   action create(i: Id): bool = all {
     not(i.in(works.keys())),
-    works' = works.put(i, NEW_TICKET),
+    works' = works.put(i, NEW_WORK),
   }
 
-  // The whole ticket is submitted; one that would break the rules is
+  // The whole Work is submitted; one that would break the rules is
   // refused and nothing changes.
-  def accepts(i: Id, t: Ticket): bool = and {
+  def accepts(i: Id, t: Work): bool = and {
     not(isFinished(works.get(i).status)) or not(isFinished(t.status)),
     isWellFormed(works.set(i, t)),
   }
 
-  action apply(i: Id, t: Ticket): bool = all {
+  action apply(i: Id, t: Work): bool = all {
     i.in(works.keys()),
     accepts(i, t),
     works' = works.set(i, t),
   }
 
-  action applyRefused(i: Id, t: Ticket): bool = all {
+  action applyRefused(i: Id, t: Work): bool = all {
     i.in(works.keys()),
     not(accepts(i, t)),
     works' = works,
@@ -86,7 +86,7 @@ module relations {
 
   // ---- scenarios ----
 
-  pure def blockedBy(s: Status, bs: Set[Id]): Ticket = { ...NEW_TICKET, status: s, blockedBy: bs }
+  pure def blockedBy(s: Status, bs: Set[Id]): Work = { ...NEW_WORK, status: s, blockedBy: bs }
 
   run blockedUntilTheBlockerFinishesTest =
     init.then(create("a")).then(create("b"))

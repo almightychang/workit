@@ -170,8 +170,8 @@ impl Shell {
             Effect::Launch(work) => self.ask(Ask::Launch { agent: work.clone() }, |reply| opened(reply, Some(work))),
             Effect::LaunchDesk => self.ask(Ask::Launch { agent: Agent::Desk.to_string() }, |reply| opened(reply, None)),
             Effect::OpenShell(work) => self.ask(Ask::OpenShell { work: work.clone() }, |reply| opened(reply, Some(work))),
-            Effect::Show(work) => self.ask(Ask::Ticket { work: work.clone() }, |reply| match reply {
-                Reply::Ticket(ticket) => Ok(Some(Response::Ticket { work, ticket })),
+            Effect::Show(work) => self.ask(Ask::Brief { work: work.clone() }, |reply| match reply {
+                Reply::Brief(brief) => Ok(Some(Response::Brief { work, brief })),
                 reply => done(reply),
             }),
             Effect::Stop(work) => self.ask(Ask::Stop { agent: work }, done),

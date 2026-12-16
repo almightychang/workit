@@ -167,7 +167,7 @@ pub fn told(state: &mut Workit, work: WorkId, updates: Vec<(Url, Change)>, now: 
 /// What the Work's agent is told of the changes on the threads it watches,
 /// as `state` stood before: what happened, that an outbound Work is back in
 /// processing, and that it reports before it changes anything.
-pub fn brief(state: &Workit, work: &WorkId, told: &[(Url, Change)]) -> String {
+pub fn message(state: &Workit, work: &WorkId, told: &[(Url, Change)]) -> String {
     let lines: Vec<String> = told.iter().map(|(thread, change)| format!("- {thread}: {}", news(change))).collect();
     let outbound = state.works.get(work).is_some_and(|work| work.status == Status::Outbound);
     let back = if outbound { "workit put your Work back in processing.\n" } else { "" };
@@ -423,11 +423,11 @@ mod tests {
     #[test]
     fn the_agent_is_briefed_one_line_a_change_and_where_its_work_went() {
         let news = [(THREAD.into(), Change::Checks { from: None, to: Some(Checks::Failed) }), (ISSUE.into(), Change::Comments { added: 1 })];
-        let sent = brief(&outbound(), &"a".into(), &news);
+        let sent = message(&outbound(), &"a".into(), &news);
         assert!(sent.starts_with("# workit: forge\n"));
         assert!(sent.contains(&format!("- {THREAD}: CI failed\n- {ISSUE}: 1 new comment")));
         assert!(sent.contains("workit put your Work back in processing."));
-        let queued = brief(&with_work("a", Status::Queued), &"a".into(), &news);
+        let queued = message(&with_work("a", Status::Queued), &"a".into(), &news);
         assert!(!queued.contains("back in processing"), "only an outbound Work goes back");
     }
 }

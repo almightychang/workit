@@ -1,5 +1,5 @@
-//! A ticket as `show` prints it: YAML frontmatter, a `# title` line, then
-//! the body. Its project is named by its current name, and the current
+//! A Work as `show` prints it: YAML frontmatter, a `# title` line, then
+//! its brief. Its project is named by its current name, and the current
 //! revision also names the sandboxes open in the Work and the threads it
 //! watches.
 
@@ -85,7 +85,7 @@ impl Now {
     }
 }
 
-/// The ticket at the revision, and what is open in it and what it watches
+/// The Work at the revision, and what is open in it and what it watches
 /// if that is given.
 pub fn render(revision: u32, work: &Work, text: &Text, state: &State, now: Option<Now>) -> String {
     let Now { sandboxes, threads } = now.unwrap_or(Now { sandboxes: None, threads: Vec::new() });

@@ -275,10 +275,10 @@ impl Workit {
         Ok(Overview { desk, works: lines })
     }
 
-    /// The Work's latest version for a person to read.
-    pub fn ticket(&self, id: &WorkId) -> Result<workit_protocol::Ticket, Error> {
+    /// The Work's brief as its latest version left it, for a person to read.
+    pub fn brief(&self, id: &WorkId) -> Result<workit_protocol::Brief, Error> {
         let (revision, text) = self.text(id)?;
-        Ok(workit_protocol::Ticket { revision, created: text.created.to_string(), body: text.body })
+        Ok(workit_protocol::Brief { revision, created: text.created.to_string(), body: text.body })
     }
 
     /// The agent running in the sandbox, as the screens show it.
@@ -485,9 +485,9 @@ impl Workit {
             }
         }
         for (work, updates) in analyses {
-            let brief = forge::brief(&self.load()?, &work, &updates);
+            let message = forge::message(&self.load()?, &work, &updates);
             self.request(Action::Tell { work: work.clone(), updates, at: Timestamp::now() })?;
-            self.tell(work.clone(), &brief).unwrap_or_else(|error| crate::log!("telling {work}'s agent: {error}"));
+            self.tell(work.clone(), &message).unwrap_or_else(|error| crate::log!("telling {work}'s agent: {error}"));
         }
         Ok(())
     }

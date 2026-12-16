@@ -1,10 +1,10 @@
-// A Work is the unit workit manages: a ticket, a workspace on disk,
+// A Work is the unit workit manages: its brief, a workspace on disk,
 // sandboxes opened in that workspace, and the agent sessions that run in
 // them. One server owns all of it and handles one request at a time.
 //
 //   Project    add: a repository workit clones once; every Work belongs to
 //              one. Like a workspace, its clone follows the database
-//   Work       createWork, apply: the server's database holds the ticket;
+//   Work       createWork, apply: the server's database holds the Work;
 //              agents change it only through `apply`. Open statuses move
 //              freely; Done finishes a Work; reopening is the only
 //              way back
@@ -23,7 +23,7 @@
 //              first launch starts it, later ones resume it. It runs in a
 //              sandbox of its own, one at a time. A Work's agent runs in its
 //              workspace, and while it runs, only requests from inside the
-//              Work's sandboxes may change the ticket. The Desk belongs to
+//              Work's sandboxes may change the Work. The Desk belongs to
 //              no Work: a person's agent for creating, moving and
 //              delegating Works, whose requests count as from outside.
 //              An agent keeps its own transcript outside the workspace;
@@ -100,7 +100,7 @@ module work {
 
   def isKnown(p: ProjectName): bool = p.in(db.projects)
 
-  // Only the Work's own sandboxes may change a ticket while its agent runs.
+  // Only the Work's own sandboxes may change it while its agent runs.
   def canApply(actor: Actor, w: Id): bool = isIdle(host, AgentOf(w)) or isInside(host, actor, w)
 
   def canCreateWorkspace(w: Id): bool = and {
@@ -360,7 +360,7 @@ module work {
       .then(launch(AgentOf("a"), "x2", "s2"))
       .expect(host.running.get(AgentOf("a")) == "x2" and db.sessions.get(AgentOf("a")) == "s1")
 
-  run runningAgentLocksTheTicketTest =
+  run runningAgentLocksTheWorkTest =
     init.then(addProject("p")).then(createWork("a", "p")).then(launch(AgentOf("a"), "x1", "s1"))
       .then(openShell("x2", "a"))
       .expect(not(canApply(Outside, "a")) and canApply(Inside("x1"), "a") and canApply(Inside("x2"), "a"))

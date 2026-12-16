@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
 
 use workit_core::work::Status;
-use workit_protocol::{Agent, Frame, Line, Mouse, MouseAction, MouseButton, Overview, ProgramStatus, Report, RequiredAction, Ticket};
+use workit_protocol::{Agent, Frame, Line, Mouse, MouseAction, MouseButton, Overview, ProgramStatus, Report, RequiredAction, Brief};
 
 use ratatui::crossterm::event::KeyCode;
 
@@ -33,9 +33,9 @@ pub enum Input {
     Left,
     Right,
     Tab(Tab),
-    /// Shows the selected Work's ticket.
+    /// Shows the selected Work's brief.
     Details,
-    /// Moves the ticket up or down by lines.
+    /// Moves the brief up or down by lines.
     Scroll(i16),
     Close,
     /// What a person does with the selected item, one it offers.
@@ -78,7 +78,7 @@ pub enum Response {
     Closed(String),
     /// A sandbox a request opened, in its Work; the Desk's has none.
     Opened { sandbox: String, work: Option<String> },
-    Ticket { work: String, ticket: Ticket },
+    Brief { work: String, brief: Brief },
     Refused(String),
     /// A Work moved by dragging stays where it was, for this reason.
     MoveRefused { work: String, reason: String },
@@ -99,7 +99,7 @@ pub enum Subscription {
 pub enum Effect {
     Launch(String),
     LaunchDesk,
-    /// Fetches the Work's ticket for the details.
+    /// Fetches the Work's brief for the details.
     Show(String),
     Stop(String),
     /// Drops the Work's workspace, keeping its branch.
@@ -125,11 +125,11 @@ pub struct Drag {
     pub over: Option<Status>,
 }
 
-/// A Work's ticket, and how far down its details are scrolled.
+/// A Work's brief, and how far down its details are scrolled.
 #[derive(Debug, PartialEq)]
 pub struct Details {
     pub work: String,
-    pub ticket: Ticket,
+    pub brief: Brief,
     pub scroll: u16,
 }
 
@@ -235,7 +235,7 @@ impl App {
             Response::Screen { .. } | Response::Closed(_) => {}
             Response::Opened { sandbox, work: Some(work) } => self.enter(sandbox, Some(work)),
             Response::Opened { work: None, .. } => {}
-            Response::Ticket { work, ticket } => self.details = Some(Details { work, ticket, scroll: 0 }),
+            Response::Brief { work, brief } => self.details = Some(Details { work, brief, scroll: 0 }),
             Response::Refused(reason) => self.notice = Some(reason),
             Response::MoveRefused { work, reason } => {
                 if let Some((from, _)) = self.moves.remove(&work) {
@@ -670,16 +670,16 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn details_ask_for_the_selected_ticket_and_scroll_no_higher_than_its_top() {
+    fn details_ask_for_the_selected_brief_and_scroll_no_higher_than_its_top() {
         let mut app = app();
         assert_eq!(app.update(Input::Details), []);
         app.selected = Some("todo".into());
         assert_eq!(app.update(Input::Details), [Effect::Show("todo".into())]);
-        app.details = Some(Details { work: "todo".into(), ticket: Ticket { revision: 1, created: "2026-12-16".into(), body: "body".into() }, scroll: 0 });
+        app.details = Some(Details { work: "todo".into(), brief: Brief { revision: 1, created: "2026-12-16".into(), body: "body".into() }, scroll: 0 });
         app.update(Input::Scroll(-3));
         app.update(Input::Scroll(2));
         assert_eq!(app.details.map(|details| details.scroll), Some(2));
-        app.details = Some(Details { work: "todo".into(), ticket: Ticket { revision: 1, created: "2026-12-16".into(), body: "body".into() }, scroll: 0 });
+        app.details = Some(Details { work: "todo".into(), brief: Brief { revision: 1, created: "2026-12-16".into(), body: "body".into() }, scroll: 0 });
         app.update(Input::Close);
         assert_eq!(app.details, None);
     }

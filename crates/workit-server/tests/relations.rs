@@ -13,20 +13,20 @@ use spec::{Id, SpecStatus, spec_id, spec_status, status, work_id};
 
 #[derive(Debug, PartialEq, Deserialize)]
 struct SpecState {
-    works: BTreeMap<Id, SpecTicket>,
+    works: BTreeMap<Id, SpecWork>,
 }
 
 #[derive(Debug, PartialEq, Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct SpecTicket {
+struct SpecWork {
     status: SpecStatus,
     blocked_by: BTreeSet<Id>,
     derives_from: BTreeSet<Id>,
 }
 
-fn spec_ticket(work: &Work) -> SpecTicket {
+fn spec_work(work: &Work) -> SpecWork {
     let targets = |kind| work.relations.iter().filter(|r| r.kind() == kind).map(|r| spec_id(r.target())).collect();
-    SpecTicket {
+    SpecWork {
         status: spec_status(work.status),
         blocked_by: targets(RelationKind::BlockedBy),
         derives_from: targets(RelationKind::DerivesFrom),
@@ -73,7 +73,7 @@ impl WorksDriver {
 
 impl State<WorksDriver> for SpecState {
     fn from_driver(driver: &WorksDriver) -> Result<SpecState> {
-        let works = driver.state.works.iter().map(|(id, w)| (spec_id(id), spec_ticket(w)));
+        let works = driver.state.works.iter().map(|(id, w)| (spec_id(id), spec_work(w)));
         Ok(SpecState { works: works.collect() })
     }
 }
