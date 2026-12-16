@@ -40,9 +40,11 @@ id!(SessionId);
 id!(Url);
 
 impl WorkId {
+    pub const LEN: usize = 6;
+
     #[allow(clippy::new_without_default)]
     pub fn new() -> WorkId {
-        WorkId(random(6))
+        WorkId(random(WorkId::LEN))
     }
 }
 
