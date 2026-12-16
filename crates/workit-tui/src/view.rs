@@ -253,11 +253,14 @@ fn areas(screen: Rect) -> [Rect; 3] {
 }
 
 /// Where the screen of the sandbox a person interacts with is drawn: inside the Desk's box, or
-/// right of the sidebar and above the bottom line for a Work's.
+/// inside its own box right of the sidebar for a Work's.
 pub fn sandbox_area(app: &App, screen: Rect) -> Rect {
-    if app.desk_focused() {
-        return desk_area(screen).inner(Margin { horizontal: 1, vertical: 1 });
-    }
+    let area = if app.desk_focused() { desk_area(screen) } else { sandbox_box(app, screen) };
+    area.inner(Margin { horizontal: 1, vertical: 1 })
+}
+
+/// The box around a Work's sandbox: right of the sidebar, above the bottom line.
+fn sandbox_box(app: &App, screen: Rect) -> Rect {
     let side = if app.interacting_in.is_some() { SIDEBAR.min(screen.width) } else { 0 };
     Rect { x: screen.x + side, width: screen.width - side, height: screen.height.saturating_sub(1), ..screen }
 }
@@ -545,13 +548,17 @@ fn footer(app: &App) -> Text<'static> {
 }
 
 fn draw_interacting(screen: &mut Screen, app: &App, tick: usize) {
-    let body = sandbox_area(app, screen.area());
-    let foot = Rect { y: body.bottom(), height: 1, ..screen.area() };
+    let frame_box = sandbox_box(app, screen.area());
+    let foot = Rect { y: frame_box.bottom(), height: 1, ..screen.area() };
     if let Some(frame) = &app.screen {
-        paint(screen, frame, body, app.selection);
+        paint(screen, frame, sandbox_area(app, screen.area()), app.selection);
     }
     let sandbox = app.interacting.clone().unwrap_or_default();
     let line = app.interacting_in.as_ref().and_then(|work| app.lines.iter().find(|line| &line.id == work));
+    let is_agent = line.and_then(|line| line.agent.as_ref()).is_some_and(|agent| agent.sandbox == sandbox);
+    let name = if is_agent { " agent " } else { " shell " };
+    let block = Block::bordered().border_type(BorderType::Rounded).title(Span::styled(name, Style::new().add_modifier(Modifier::BOLD)));
+    screen.render_widget(block, frame_box);
     if let Some(line) = line {
         draw_sidebar(screen, app, line, tick);
     }
@@ -771,7 +778,8 @@ mod tests {
         assert_eq!(spot_at(&app, SCREEN, x, agent), Some(Spot::Sandbox("x-long".into())));
         assert_eq!(spot_at(&app, SCREEN, x, new), Some(Spot::NewShell));
         assert_eq!(spot_at(&app, SCREEN, x, new - 1), None);
-        assert_eq!(sandbox_area(&app, SCREEN).x, SIDEBAR);
+        assert_eq!(sandbox_area(&app, SCREEN).x, SIDEBAR + 1, "the shell sits inside its own box");
+        assert!(find(&buffer, "╭ shell ").is_some());
     }
 
     #[test]
