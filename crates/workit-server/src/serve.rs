@@ -102,6 +102,11 @@ fn event_loop(home: PathBuf, programs: Programs, mut run: impl Run, started: Sen
                 let caller = peer.and_then(|pid| workit.sandbox_of(pid));
                 reply.send(answer_ask(&mut workit, &mut run, caller, ask)).unwrap_or(())
             }
+            Event::Reported { sandbox, status } => {
+                if let Err(error) = workit.reported(sandbox, status) {
+                    eprintln!("workit server: {error}");
+                }
+            }
             Event::Ended(ended) => {
                 if let Err(error) = workit.handle(ended) {
                     eprintln!("workit server: {error}");

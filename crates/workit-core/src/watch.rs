@@ -13,9 +13,10 @@ use std::fmt;
 use std::str::FromStr;
 
 use jiff::Timestamp;
+use serde::{Deserialize, Serialize};
 
 use crate::work::{self, Actor, Status};
-use crate::{Refused, State as Workit, Url, WorkId, refused};
+use crate::{Refused, inbox, State as Workit, Url, WorkId, refused};
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Snapshot {
@@ -29,7 +30,7 @@ pub struct Snapshot {
     pub checks: Option<Checks>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum State {
     Open,
     Closed,
@@ -41,7 +42,7 @@ impl State {
     pub const ALL: [State; 3] = [State::Open, State::Closed, State::Merged];
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Checks {
     Pending,
     Passed,
@@ -54,7 +55,7 @@ impl Checks {
 }
 
 /// What changed on a thread between two looks.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum Change {
     State { from: State, to: State },
     Comments { added: u32 },
@@ -141,24 +142,16 @@ pub fn finishes(state: &Workit, work: &WorkId) -> bool {
     through && state.works.get(work).is_some_and(|work| work.status == Status::InReview)
 }
 
-/// Marks the Work done for its merged pull requests, and keeps it to show a
-/// person until they dismiss it.
-pub fn finish(state: &mut Workit, id: WorkId) -> Result<(), Refused> {
+/// Marks the Work done for its threads, and has it wait for a person to
+/// see.
+pub fn finish(state: &mut Workit, id: WorkId, update: (Url, Change), now: Timestamp) -> Result<(), Refused> {
     if !finishes(state, &id) {
         return Err(refused!("{id} is not in review with every thread through"));
     }
     let mut done = state.work(&id)?.clone();
     done.status = Status::Done;
     work::apply(state, &Actor::Outside, id.clone(), done)?;
-    state.merged.insert(id);
-    Ok(())
-}
-
-/// A person saw that the Work was done for its merge.
-pub fn dismiss(state: &mut Workit, id: WorkId) -> Result<(), Refused> {
-    if !state.merged.remove(&id) {
-        return Err(refused!("{id} has nothing to dismiss"));
-    }
+    inbox::finished(state, id, update, now);
     Ok(())
 }
 
@@ -364,7 +357,7 @@ mod tests {
     }
 
     #[test]
-    fn a_work_in_review_through_with_every_thread_finishes_until_dismissed() {
+    fn a_work_in_review_through_with_every_thread_finishes_and_waits_for_a_person() {
         let mut state = in_review();
         let finish = Effect::Finish { work: "a".into(), thread: THREAD.into(), change: MERGED };
         assert_eq!(seen(&mut state, THREAD, snapshot(State::Merged, 0, None)), [finish]);
@@ -373,12 +366,9 @@ mod tests {
     }
 
     fn finish_and_dismiss(state: &mut Workit) {
-        finish(state, "a".into()).unwrap();
+        finish(state, "a".into(), (THREAD.into(), MERGED), Timestamp::UNIX_EPOCH).unwrap();
         assert_eq!(state.works[&WorkId::from("a")].status, Status::Done);
-        assert!(state.merged.contains(&WorkId::from("a")));
-        dismiss(state, "a".into()).unwrap();
-        assert!(state.merged.is_empty());
-        assert!(dismiss(state, "a".into()).is_err());
+        assert_eq!(state.inbox[&WorkId::from("a")].action, inbox::RequiredAction::Ack);
     }
 
     #[test]
@@ -388,7 +378,7 @@ mod tests {
         link(&mut state, "a".into(), other.into()).unwrap();
         observe(&mut state, other.into(), snapshot(State::Open, 0, None));
         assert_eq!(seen(&mut state, THREAD, snapshot(State::Merged, 0, None)), [told(THREAD, MERGED)]);
-        assert!(finish(&mut state, "a".into()).is_err());
+        assert!(finish(&mut state, "a".into(), (THREAD.into(), MERGED), Timestamp::UNIX_EPOCH).is_err());
 
         let mut waiting = in_review();
         waiting.works.get_mut(&WorkId::from("a")).unwrap().status = Status::InProgress;
@@ -401,7 +391,7 @@ mod tests {
         observe(&mut state, THREAD.into(), snapshot(State::Merged, 0, None));
         state.sessions.insert(crate::Agent::Work("a".into()), "s".into());
         state.running.insert(crate::Agent::Work("a".into()), "x".into());
-        assert!(finish(&mut state, "a".into()).is_err());
+        assert!(finish(&mut state, "a".into(), (THREAD.into(), MERGED), Timestamp::UNIX_EPOCH).is_err());
     }
 
     #[test]

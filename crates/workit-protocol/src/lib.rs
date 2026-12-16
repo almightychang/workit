@@ -3,6 +3,8 @@
 //! A connection carries requests one after another, each answered before
 //! the next: the CLI sends one, the TUI keeps asking.
 
+pub use workit_core::inbox::RequiredAction;
+pub use workit_core::watch::{Change, Checks, State as ThreadState};
 use workit_core::work::Status;
 use std::fs::File;
 use std::hash::{DefaultHasher, Hasher};
@@ -150,6 +152,20 @@ pub struct Line {
     pub agent: Option<Agent>,
     /// The sandboxes of a person's shells open in its workspace.
     pub shells: Vec<String>,
+    /// Why it waits for a person, if it does.
+    pub inbox: Option<Waiting>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Waiting {
+    pub action: RequiredAction,
+    /// Seconds since it came to wait.
+    pub ago: u64,
+    /// Whether a person has seen it since.
+    pub seen: bool,
+    /// What changed on its threads while it waits: each thread's address,
+    /// and the change.
+    pub updates: Vec<(String, Change)>,
 }
 
 /// What a Work's workspace holds, as last measured; a measure is none until

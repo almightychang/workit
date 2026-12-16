@@ -24,7 +24,8 @@ use disk::Disk;
 use workit_core::{Agent, Refused, SandboxId, SessionId, State, Url, WorkId, refused};
 use usage::Meter;
 use workit_core::{Relation, RelationKind, Work};
-use workit_protocol::{Frame, Line, Mouse, Overview, Workspace};
+use jiff::Timestamp;
+use workit_protocol::{Frame, Line, Mouse, Overview, ProgramStatus, Waiting, Workspace};
 use sandbox::{Programs, Sandboxes};
 use store::{Latest, Seen, Store, Text, Version, changed};
 use terminal::Terminal;
@@ -248,6 +249,12 @@ impl Workit {
                 conversation: state.sessions.contains_key(&Agent::Work(id.clone())),
                 agent,
                 shells: state.shells_of(id).map(ToString::to_string).collect(),
+                inbox: state.inbox.get(id).map(|waiting| Waiting {
+                    action: waiting.action,
+                    ago: Timestamp::now().duration_since(waiting.since).as_secs().max(0).unsigned_abs(),
+                    seen: waiting.seen,
+                    updates: waiting.updates.iter().map(|(thread, change)| (thread.to_string(), change.clone())).collect(),
+                }),
             });
         }
         let desk = state.running.get(&Agent::Desk).map(|sandbox| self.agent(sandbox, &program)).transpose()?.flatten();
@@ -324,11 +331,22 @@ impl Workit {
         Ok(sandbox)
     }
 
-    /// The sandbox's screen, its terminal resized to the viewer's first.
-    pub fn screen(&self, sandbox: &SandboxId, cols: u16, rows: u16) -> Result<Frame, Error> {
+    /// The sandbox's screen, its terminal resized to the viewer's first. A
+    /// person sees its agent.
+    pub fn screen(&mut self, sandbox: &SandboxId, cols: u16, rows: u16) -> Result<Frame, Error> {
         let terminal = self.terminal(sandbox).ok_or(refused!("sandbox {sandbox} is not open"))?;
         terminal.resize(cols, rows);
-        terminal.frame()
+        let frame = terminal.frame()?;
+        if self.store.is_unseen(sandbox)? {
+            self.request(Action::See(sandbox.clone()))?;
+        }
+        Ok(frame)
+    }
+
+    /// The sandbox's program reported a new status: its Work waits for a
+    /// person unless it works.
+    pub fn reported(&mut self, sandbox: SandboxId, status: ProgramStatus) -> Result<(), Error> {
+        self.request(Action::Report { sandbox, works: status == ProgramStatus::Working, at: Timestamp::now() })
     }
 
     /// The sandbox a process runs in; none for a process outside them all,
@@ -428,15 +446,16 @@ impl Workit {
         for effect in forge::effects(&before, &after) {
             match effect {
                 Effect::Finish { work, thread, change } => {
-                    if self.finish(&work).is_err() {
+                    if self.finish(&work, (thread.clone(), change.clone())).is_err() {
                         analyses.entry(work).or_default().push((thread, change));
                     }
                 }
                 Effect::Analyze { work, thread, change } => analyses.entry(work).or_default().push((thread, change)),
             }
         }
-        for (work, told) in analyses {
-            let brief = forge::brief(&told);
+        for (work, updates) in analyses {
+            let brief = forge::brief(&updates);
+            self.request(Action::Tell { work: work.clone(), updates, at: Timestamp::now() })?;
             self.tell(work.clone(), &brief).unwrap_or_else(|error| eprintln!("workit server: telling {work}'s agent: {error}"));
         }
         Ok(())
@@ -444,10 +463,10 @@ impl Workit {
 
     /// Marks the Work done for its threads, refused while its workspace holds
     /// uncommitted changes or its agent runs.
-    fn finish(&mut self, id: &WorkId) -> Result<(), Error> {
+    fn finish(&mut self, id: &WorkId, update: (Url, Change)) -> Result<(), Error> {
         self.check_committed(id)?;
         let (_, text) = self.text(id)?;
-        self.request(Action::Finish { id: id.clone(), text })
+        self.request(Action::Finish { id: id.clone(), text, update, at: Timestamp::now() })
     }
 
     /// A person saw that the Work was done for its merge.

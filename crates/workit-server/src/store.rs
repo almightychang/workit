@@ -16,6 +16,7 @@ use crate::{Action, Error};
 use jiff::Timestamp;
 use jiff::civil::Date;
 use rusqlite::{Connection, OptionalExtension, Row, Transaction, TransactionBehavior, params};
+use workit_core::inbox::{self, Waiting};
 use workit_core::watch::{self, Change, Snapshot};
 use workit_core::{Agent, Project, Refused, Relation, RelationKind, SandboxId, SessionId, State, Status, Url, Work, WorkId};
 
@@ -119,6 +120,17 @@ impl Store {
         Ok(versions)
     }
 
+    /// Whether the agent in the sandbox has its Work wait for a person who
+    /// has not seen it.
+    pub fn is_unseen(&self, sandbox: &SandboxId) -> Result<bool, Error> {
+        let unseen = self.connection.query_row(
+            "SELECT EXISTS (SELECT 1 FROM inbox JOIN running ON running.work = inbox.work WHERE running.sandbox = ?1 AND NOT inbox.seen)",
+            [sandbox.to_string()],
+            |row| row.get(0),
+        )?;
+        Ok(unseen)
+    }
+
     /// What changed on the threads the Work watches, oldest first.
     pub fn changes(&self, id: &WorkId) -> Result<Vec<Seen>, Error> {
         rows_with(
@@ -176,6 +188,7 @@ fn schema() -> String {
     let kinds = RelationKind::ALL.map(|kind| format!("'{kind}'")).join(", ");
     let states = watch::State::ALL.map(|state| format!("'{state}'")).join(", ");
     let checks = watch::Checks::ALL.map(|checks| format!("'{checks}'")).join(", ");
+    let actions = inbox::RequiredAction::ALL.map(|action| format!("'{action}'")).join(", ");
     format!(
         "
         CREATE TABLE IF NOT EXISTS projects (
@@ -250,12 +263,21 @@ fn schema() -> String {
             PRIMARY KEY (work, thread)
         ) STRICT;
 
-        CREATE TABLE IF NOT EXISTS merged (
-            work TEXT PRIMARY KEY REFERENCES works
+        CREATE TABLE IF NOT EXISTS inbox (
+            work   TEXT PRIMARY KEY REFERENCES works,
+            action TEXT NOT NULL CHECK (action IN ({actions})),
+            since  TEXT NOT NULL,
+            seen   INTEGER NOT NULL CHECK (seen IN (0, 1))
+        ) STRICT;
+
+        CREATE TABLE IF NOT EXISTS inbox_updates (
+            work   TEXT NOT NULL REFERENCES inbox,
+            thread TEXT NOT NULL,
+            change TEXT NOT NULL
         ) STRICT;
 
         CREATE TABLE IF NOT EXISTS snapshots (
-            thread     TEXT PRIMARY KEY,
+            thread   TEXT PRIMARY KEY,
             title    TEXT NOT NULL,
             state    TEXT NOT NULL CHECK (state IN ({states})),
             updated  TEXT NOT NULL,
@@ -264,7 +286,7 @@ fn schema() -> String {
         ) STRICT;
 
         CREATE TABLE IF NOT EXISTS changes (
-            thread   TEXT NOT NULL,
+            thread TEXT NOT NULL,
             at     TEXT NOT NULL,
             change TEXT NOT NULL
         ) STRICT;
@@ -314,8 +336,21 @@ fn read(connection: &Connection) -> Result<State, Error> {
             let snapshot = Snapshot { title: row.get(1)?, state: parsed(row, 2)?, updated: parsed(row, 3)?, comments: row.get(4)?, checks };
             Ok((text(row, 0)?, snapshot))
         })?,
-        merged: rows(connection, "SELECT work FROM merged", |row| parsed(row, 0))?,
+        inbox: inbox(connection)?,
     })
+}
+
+fn inbox(connection: &Connection) -> Result<BTreeMap<WorkId, Waiting>, Error> {
+    let mut inbox: BTreeMap<WorkId, Waiting> = rows(connection, "SELECT work, action, since, seen FROM inbox", |row| {
+        Ok((parsed(row, 0)?, Waiting { action: parsed(row, 1)?, since: parsed(row, 2)?, seen: row.get(3)?, updates: Vec::new() }))
+    })?;
+    let updates: Vec<(WorkId, Url, Change)> = rows(connection, "SELECT work, thread, change FROM inbox_updates ORDER BY rowid", |row| {
+        Ok((parsed(row, 0)?, text(row, 1)?, parsed(row, 2)?))
+    })?;
+    for (work, thread, change) in updates {
+        inbox.get_mut(&work).ok_or_else(|| Error::Unreadable(work.to_string()))?.updates.push((thread, change));
+    }
+    Ok(inbox)
 }
 
 fn rows<C: FromIterator<T>, T>(
@@ -384,8 +419,11 @@ fn write(transaction: &Transaction, before: &State, after: &State) -> Result<(),
     for (work, thread) in before.links.difference(&after.links) {
         execute("DELETE FROM links WHERE work = ?1 AND thread = ?2", &[&work.to_string(), &thread.to_string()])?;
     }
-    for work in before.merged.difference(&after.merged) {
-        execute("DELETE FROM merged WHERE work = ?1", &[&work.to_string()])?;
+    for work in before.inbox.keys().filter(|work| after.inbox.get(*work) != before.inbox.get(*work)) {
+        transaction.execute("DELETE FROM inbox_updates WHERE work = ?1", [work.to_string()])?;
+    }
+    for work in before.inbox.keys().filter(|work| !after.inbox.contains_key(*work)) {
+        execute("DELETE FROM inbox WHERE work = ?1", &[&work.to_string()])?;
     }
     for thread in before.snapshots.keys().filter(|thread| !after.snapshots.contains_key(*thread)) {
         execute("DELETE FROM snapshots WHERE thread = ?1", &[&thread.to_string()])?;
@@ -430,8 +468,15 @@ fn write(transaction: &Transaction, before: &State, after: &State) -> Result<(),
     for (work, thread) in after.links.difference(&before.links) {
         execute("INSERT INTO links (work, thread) VALUES (?1, ?2)", &[&work.to_string(), &thread.to_string()])?;
     }
-    for work in after.merged.difference(&before.merged) {
-        execute("INSERT INTO merged (work) VALUES (?1)", &[&work.to_string()])?;
+    for (work, waiting) in changed(&before.inbox, &after.inbox) {
+        transaction.execute(
+            "INSERT INTO inbox (work, action, since, seen) VALUES (?1, ?2, ?3, ?4)
+             ON CONFLICT (work) DO UPDATE SET action = excluded.action, since = excluded.since, seen = excluded.seen",
+            params![work.to_string(), waiting.action.to_string(), waiting.since.to_string(), waiting.seen],
+        )?;
+        for (thread, change) in &waiting.updates {
+            execute("INSERT INTO inbox_updates (work, thread, change) VALUES (?1, ?2, ?3)", &[&work.to_string(), &thread.to_string(), &change.to_string()])?;
+        }
     }
     for (thread, snapshot) in changed(&before.snapshots, &after.snapshots) {
         transaction.execute(

@@ -3,9 +3,9 @@
 //! thread.
 
 use tokio::sync::oneshot;
-use workit_protocol::{Ask, Reply};
+use workit_protocol::{Ask, ProgramStatus, Reply};
 
-use workit_core::WorkId;
+use workit_core::{SandboxId, WorkId};
 
 use crate::sandbox::Exit;
 use crate::watch::Looked;
@@ -14,6 +14,8 @@ pub enum Event {
     /// A client's request: the process that sent it, and where the answer
     /// goes.
     Asked { peer: Option<u32>, ask: Ask, reply: oneshot::Sender<Reply> },
+    /// A sandbox's program reported a new status.
+    Reported { sandbox: SandboxId, status: ProgramStatus },
     Ended(Ended),
 }
 

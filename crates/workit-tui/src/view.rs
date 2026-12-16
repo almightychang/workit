@@ -10,7 +10,7 @@ use ratatui::widgets::{
     Block, BorderType, Cell, Clear, Padding, Paragraph, Row, Scrollbar, ScrollbarOrientation, ScrollbarState, Table, TableState, Tabs, Wrap,
 };
 use workit_core::work::Status;
-use workit_protocol::{Frame, Line, ProgramStatus, Workspace};
+use workit_protocol::{Change, Checks, Frame, Line, ProgramStatus, RequiredAction, ThreadState, Workspace};
 
 use crate::app::{App, Attention, COLUMNS, Details, OPEN, Tab, attention, attention_of, report};
 use crate::tree::{Earlier, lineage};
@@ -278,10 +278,16 @@ fn cells(tab: Tab, line: &Line, tick: usize) -> Vec<Cell<'static>> {
     match tab {
         Tab::Works => vec![agent.clone().into(), Text::from(vec![Span::styled(format!("{} ", project(line)), Color::Magenta), Span::raw(line.title.clone())]).into()],
         Tab::Inbox => {
-            let (state, color) = match report(line) {
-                Some(report) if report.status == ProgramStatus::Working => ("working".to_owned(), WORKING),
-                Some(report) => (format!("{} {}", word(report.status), ago(report.ago)), WAITING),
-                None => ("starting".to_owned(), DIM),
+            let working = report(line).is_some_and(|report| report.status == ProgramStatus::Working);
+            let (state, color) = match (&line.inbox, report(line)) {
+                (Some(waiting), _) if waiting.action == RequiredAction::Ack => (format!("{}finished {}", marks(&waiting.updates), ago(waiting.ago)), WAITING),
+                (Some(waiting), _) if working => (format!("{}working", marks(&waiting.updates)), WORKING),
+                (Some(waiting), report) => {
+                    let word = report.map_or("waits", |report| word(report.status));
+                    (format!("{}{word} {}", marks(&waiting.updates), ago(waiting.ago)), WAITING)
+                }
+                (None, _) if working => ("working".to_owned(), WORKING),
+                (None, _) => ("starting".to_owned(), DIM),
             };
             [work().to_vec(), vec![Text::styled(state, color).right_aligned().into()]].concat()
         }
@@ -445,6 +451,21 @@ fn word(status: ProgramStatus) -> &'static str {
     }
 }
 
+/// A mark a kind of update on a Work's threads, each followed by a space:
+/// merged, closed, reopened, CI failed, then how many new comments.
+fn marks(updates: &[(String, Change)]) -> String {
+    let has = |wanted: fn(&Change) -> bool| updates.iter().any(|(_, change)| wanted(change));
+    let states = [
+        ("⇡ ", has(|change| matches!(change, Change::State { to: ThreadState::Merged, .. }))),
+        ("✕ ", has(|change| matches!(change, Change::State { to: ThreadState::Closed, .. }))),
+        ("↺ ", has(|change| matches!(change, Change::State { to: ThreadState::Open, .. }))),
+        ("✗ ", has(|change| matches!(change, Change::Checks { to: Some(Checks::Failed), .. }))),
+    ];
+    let comments: u32 = updates.iter().map(|(_, change)| if let Change::Comments { added } = change { *added } else { 0 }).sum();
+    let marked: String = states.into_iter().filter(|(_, has)| *has).map(|(mark, _)| mark).collect();
+    if comments > 0 { format!("{marked}{comments}✉ ") } else { marked }
+}
+
 fn ago(seconds: u64) -> String {
     match seconds {
         0..60 => format!("{seconds}s"),
@@ -485,7 +506,7 @@ mod tests {
     fn each_row_shows_what_its_agent_asks_and_how_far_its_work_has_come() {
         let mut app = app();
         let long = app.lines.iter_mut().find(|line| line.id == "long").unwrap();
-        long.agent.as_mut().unwrap().status.as_mut().unwrap().seen = true;
+        long.inbox.as_mut().unwrap().seen = true;
         app.update(Input::Tab(Tab::Agents));
         app.selected = Some("todo".into());
         let buffer = drawn(&app);

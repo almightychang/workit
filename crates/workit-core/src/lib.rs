@@ -4,6 +4,7 @@
 
 mod agent;
 mod id;
+pub mod inbox;
 pub mod project;
 pub mod watch;
 pub mod work;
@@ -39,9 +40,8 @@ pub struct State {
     pub links: BTreeSet<(WorkId, Url)>,
     /// What workit last saw of each watched thread.
     pub snapshots: BTreeMap<Url, watch::Snapshot>,
-    /// Works done because their pull requests merged, until a person
-    /// dismisses it.
-    pub merged: BTreeSet<WorkId>,
+    /// The Works waiting for a person.
+    pub inbox: BTreeMap<WorkId, inbox::Waiting>,
 }
 
 impl State {

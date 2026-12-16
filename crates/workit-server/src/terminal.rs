@@ -20,7 +20,7 @@ use libghostty_vt::terminal::{Mode, Options, Terminal as Screen};
 use portable_pty::{ChildKiller, CommandBuilder, MasterPty, PtySize, native_pty_system};
 
 use crate::Error;
-use crate::status::{Heard, Reader, Report};
+use crate::status::{Heard, Reader, Report, Status};
 
 const COLS: u16 = 80;
 const ROWS: u16 = 24;
@@ -54,8 +54,13 @@ enum Message {
 }
 
 impl Terminal {
-    /// Runs `command`, and calls `exited` once the program ends.
-    pub fn spawn(command: CommandBuilder, exited: impl FnOnce() + Send + 'static) -> Result<Terminal, Error> {
+    /// Runs `command`, calls `reported` each time the program reports a
+    /// status other than its last, and `exited` once it ends.
+    pub fn spawn(
+        command: CommandBuilder,
+        reported: impl Fn(Status) + Send + 'static,
+        exited: impl FnOnce() + Send + 'static,
+    ) -> Result<Terminal, Error> {
         let pair = native_pty_system().openpty(size(COLS, ROWS)).map_err(pty)?;
         let mut child = pair.slave.spawn_command(command).map_err(pty)?;
         drop(pair.slave);
@@ -79,7 +84,7 @@ impl Terminal {
             exited();
         });
         let (ready, started) = mpsc::channel();
-        thread::spawn(move || own(pair.master, writer, messages, ready));
+        thread::spawn(move || own(pair.master, writer, messages, ready, reported));
         let terminal = Terminal { inbox, killer, pid, started: Instant::now() };
         started.recv().map_err(|_| stopped())??;
         Ok(terminal)
@@ -142,6 +147,7 @@ fn own(
     writer: Box<dyn Write + Send>,
     messages: Receiver<Message>,
     ready: Sender<Result<(), Error>>,
+    reported: impl Fn(Status),
 ) {
     let writer = Rc::new(RefCell::new(writer));
     let started = Screen::new(Options { cols: COLS, rows: ROWS, max_scrollback: SCROLLBACK })
@@ -173,7 +179,13 @@ fn own(
                         Heard::Query(answer) => {
                             let _ = writer.borrow_mut().write_all(&answer);
                         }
-                        Heard::Report(reported) => status = Report::heard(status, reported, Instant::now()),
+                        Heard::Report(heard) => {
+                            let last = status.map(|report| report.status);
+                            status = Report::heard(status, heard, Instant::now());
+                            if let Some(report) = status.filter(|report| Some(report.status) != last) {
+                                reported(report.status);
+                            }
+                        }
                     }
                 }
                 screen.vt_write(&bytes);

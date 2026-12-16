@@ -96,10 +96,10 @@ pub struct App {
 }
 
 impl App {
-    /// Works whose agent waits for a person, unseen first, then longest waiting.
+    /// Works waiting for a person, unseen first, then longest waiting.
     pub fn inbox(&self) -> Vec<&Line> {
-        let mut waiting: Vec<&Line> = self.lines.iter().filter(|line| matches!(attention(line), Some(Attention::Look | Attention::Later))).collect();
-        waiting.sort_by_key(|line| report(line).map(|report| (report.seen, u64::MAX - report.ago)));
+        let mut waiting: Vec<&Line> = self.lines.iter().filter(|line| line.inbox.is_some()).collect();
+        waiting.sort_by_key(|line| line.inbox.as_ref().map(|waiting| (waiting.seen, u64::MAX - waiting.ago)));
         waiting
     }
 
@@ -271,9 +271,13 @@ pub enum Attention {
     Leave,
 }
 
-/// None for a Work without an agent.
+/// None for a Work that neither waits nor has an agent.
 pub fn attention(line: &Line) -> Option<Attention> {
-    attention_of(line.agent.as_ref())
+    match &line.inbox {
+        Some(waiting) if waiting.seen => Some(Attention::Later),
+        Some(_) => Some(Attention::Look),
+        None => line.agent.as_ref().map(|_| Attention::Leave),
+    }
 }
 
 /// What an agent asks of a person; none without one.
@@ -303,13 +307,16 @@ fn step(list: &[&Line], from: Option<&str>, by: isize) -> Option<String> {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
-    use workit_protocol::{Agent, Workspace};
+    use workit_protocol::{Agent, RequiredAction, Waiting, Workspace};
 
     pub(crate) fn line(id: &str, status: Status, agent: Option<(ProgramStatus, u64)>) -> Line {
         let workspace = agent.map(|_| Workspace { sandboxes: 1, cpu: None, memory: None, disk: None });
         let conversation = agent.is_some();
+        let waits = agent.filter(|(status, _)| *status != ProgramStatus::Working);
+        let inbox = waits.map(|(_, ago)| Waiting { action: RequiredAction::Respond, ago, seen: false, updates: Vec::new() });
         let agent = agent.map(|status| Agent { sandbox: format!("x-{id}"), program: "claude".into(), running: 0, status: Some(Report { status: status.0, ago: status.1, seen: false }) });
-        Line { id: id.into(), project: None, status, title: id.into(), blocked: false, blocked_by: Vec::new(), derives_from: Vec::new(), workspace, conversation, agent, shells: Vec::new() }
+        Line { id: id.into(), project: None, status, title: id.into(), blocked: false, blocked_by: Vec::new(), derives_from: Vec::new(), workspace, conversation, agent, shells: Vec::new(), inbox }
+
     }
 
     pub(crate) fn app() -> App {
@@ -324,12 +331,12 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn the_inbox_holds_only_agents_waiting_for_a_person_unseen_then_longest_first() {
+    fn the_inbox_holds_only_works_waiting_for_a_person_unseen_then_longest_first() {
         let mut app = app();
         let ids = |app: &App| app.inbox().iter().map(|line| line.id.clone()).collect::<Vec<_>>();
         assert_eq!(ids(&app), ["long", "short"]);
         let long = app.lines.iter_mut().find(|line| line.id == "long").unwrap();
-        long.agent.as_mut().unwrap().status.as_mut().unwrap().seen = true;
+        long.inbox.as_mut().unwrap().seen = true;
         assert_eq!(ids(&app), ["short", "long"]);
         assert_eq!(app.lines.iter().map(attention).collect::<Vec<_>>(), [
             Some(Attention::Leave),

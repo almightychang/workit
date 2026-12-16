@@ -92,8 +92,13 @@ pub fn close_exited(workit: &mut Workit, patience: Duration) -> Option<SandboxId
 pub fn until_ended<T>(workit: &mut Workit, patience: Duration, wanted: impl Fn(&Ended) -> Option<T>) -> Option<T> {
     let deadline = Instant::now() + patience;
     loop {
-        let Event::Ended(ended) = workit.next(Some(deadline.saturating_duration_since(Instant::now())))? else {
-            unreachable!("no client asks in a test")
+        let ended = match workit.next(Some(deadline.saturating_duration_since(Instant::now())))? {
+            Event::Ended(ended) => ended,
+            Event::Reported { sandbox, status } => {
+                workit.reported(sandbox, status).unwrap();
+                continue;
+            }
+            Event::Asked { .. } => unreachable!("no client asks in a test"),
         };
         let found = wanted(&ended);
         workit.handle(ended).unwrap();

@@ -93,6 +93,7 @@ mod tests {
             conversation: false,
             agent: None,
             shells: Vec::new(),
+            inbox: None,
         }
     }
 

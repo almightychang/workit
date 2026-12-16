@@ -11,6 +11,7 @@ use std::time::{Duration, Instant};
 use fixture::{active_work, start, text};
 use jiff::Timestamp;
 use workit_core::watch::{Change, Checks, Snapshot, State};
+use workit_core::inbox::RequiredAction;
 use workit_core::{Actor, Agent, Status, Url, Work, WorkId};
 use workit_server::watch::Seen;
 use workit_server::{Action, Workit};
@@ -109,9 +110,9 @@ fn a_work_in_review_finishes_when_its_pull_request_merges_until_dismissed() {
 
     let state = workit.load().unwrap();
     assert_eq!(state.works[&id].status, Status::Done);
-    assert!(state.merged.contains(&id));
+    assert_eq!(state.inbox[&id].action, RequiredAction::Ack);
     workit.dismiss(id.clone()).unwrap();
-    assert!(workit.load().unwrap().merged.is_empty());
+    assert!(workit.load().unwrap().inbox.is_empty());
 }
 
 #[test]
@@ -126,6 +127,8 @@ fn failed_ci_starts_the_agent_on_the_news() {
     looked(&mut workit, State::Open, Some(Checks::Failed));
     let screen = told(&workit, &id);
     assert!(screen.contains(&format!("{THREAD}: CI failed")), "{screen}");
+    let failed = Change::Checks { from: Some(Checks::Passed), to: Some(Checks::Failed) };
+    assert_eq!(workit.load().unwrap().inbox[&id].updates, [(Url::from(THREAD), failed)], "a person is to see what the agent was told");
 }
 
 #[test]
