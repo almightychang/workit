@@ -236,8 +236,9 @@ fn the_desk_works_in_its_own_folder_and_resumes_after_a_restart() {
     let mut workit = start(&dir);
     let sandbox = workit.launch(Agent::Desk).unwrap();
     let session = workit.load().unwrap().sessions.get(&Agent::Desk).cloned().expect("the Desk's conversation is recorded");
-    let started = wait_for_screen(&workit, &sandbox, "You are the Desk");
+    let started = wait_for_screen(&workit, &sandbox, "told: # workit: welcome");
     assert!(started.contains(&format!("agent --session-id {session}")), "{started}");
+    assert!(started.contains("told: # workit: welcome"), "with no project yet, the Desk greets the person: {started}");
     workit.input(&sandbox, b"touch desk-file ../outside\n".to_vec()).unwrap();
     let desk = dir.path().join("home/desk");
     assert!(eventually(|| desk.join("desk-file").exists()), "the Desk writes in its folder");
@@ -249,6 +250,15 @@ fn the_desk_works_in_its_own_folder_and_resumes_after_a_restart() {
     let sandbox = workit.load().unwrap().running.get(&Agent::Desk).cloned().expect("the Desk runs again");
     let resumed = format!("agent --resume {session}");
     assert!(wait_for_screen(&workit, &sandbox, &resumed).contains(&resumed));
+}
+
+#[test]
+fn the_desk_greets_no_one_once_there_is_a_project() {
+    let dir = workdir();
+    let (mut workit, _) = active_work(&dir);
+    let sandbox = workit.launch(Agent::Desk).unwrap();
+    let started = wait_for_screen(&workit, &sandbox, "You are the Desk");
+    assert!(!started.contains("told:"), "{started}");
 }
 
 #[test]

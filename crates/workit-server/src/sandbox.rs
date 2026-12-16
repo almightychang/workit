@@ -20,6 +20,9 @@ const GUIDE: &str = include_str!("agent.md");
 /// What a Work's agent reads first when its Work is delegated: prepare to
 /// discuss and design it.
 const START: &str = include_str!("start.md");
+/// What the Desk reads first on a new conversation while there is no
+/// project: greet a person new to workit and ask what to work on.
+const WELCOME: &str = include_str!("welcome.md");
 /// What the Desk is told on every launch, and by `workit me`.
 pub const DESK_GUIDE: &str = include_str!("desk.md");
 
@@ -35,8 +38,9 @@ impl Programs {
     /// The command line for a program a request started in `folder`: the
     /// shell, or the agent on its conversation, resumed if it was started
     /// before and its transcript was saved. An agent given `first` reads it
-    /// before anything else; a Work's agent on a new conversation, given
-    /// nothing, prepares to discuss its Work.
+    /// before anything else; on a new conversation, given nothing, a Work's
+    /// agent prepares to discuss its Work, and the Desk with no project yet
+    /// greets the person.
     pub fn command(&self, before: &State, after: &State, program: &Program, folder: &str, first: Option<&str>) -> Vec<String> {
         let Program::Agent(agent) = program else { return self.shell.clone() };
         let session = &after.sessions[agent];
@@ -48,6 +52,7 @@ impl Programs {
         };
         let start = match agent {
             Agent::Work(id) if how == "--session-id" => Some(START.replace("{work}", &id.to_string())),
+            Agent::Desk if how == "--session-id" && after.projects.is_empty() => Some(WELCOME.into()),
             _ => None,
         };
         let first = first.map(str::to_owned).or(start);

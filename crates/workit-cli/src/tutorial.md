@@ -1,1 +1,78 @@
-TBD
+# workit
+
+workit runs coding agents, one per change, and brings to you only what needs you.
+
+## A Work
+
+A Work is one change and everything it takes:
+
+- its **brief**: `## Summary`, `## Goal`, `## Success Criteria` (`- [ ]` items) and
+  `## Notes` (one line per decision, check or question, only ever added to). The brief
+  is how an agent picks the Work up, and how you see where it stands.
+- its **agent**: Claude Code with a conversation of its own, resumed whenever it starts
+  again, and the cpu and memory it takes.
+- its **workspace**: the files of a git worktree on branch `workit/<id>`, where its agent
+  and your shells run, each in a sandbox.
+- the **threads** it watches: pull requests and issues on GitHub or GitLab.
+- the Works it relates to: those it is **blocked by**, which are done first, and those
+  it **derives from**, where it came from.
+
+Every Work belongs to a project: a repository workit clones once.
+
+## How Works are done
+
+A Work moves through five statuses: inbound, queued, processing, outbound, done.
+
+- **launch**: a Work in inbound or queued goes to processing. Its workspace is made and
+  its agent starts. On its first start the agent reads the Work and the code it touches,
+  then reports a design and its questions, and waits for you. Agree on the Goal and the
+  Success Criteria with it before it builds.
+- **PR**: once its change is ready, the agent opens a pull request from `workit/<id>`
+  and sets the Work outbound. workit watches that pull request without being asked.
+
+What workit does on its own, looking at the forge every five minutes:
+
+- an **update** on a watched pull request or issue, such as a comment, a failed CI, or
+  a close or reopen, is told to the Work's agent, which looks into it and reports to
+  you; an outbound Work goes back to processing. It changes nothing until you agree.
+- a **merge**, with none of the Work's threads still open, makes the Work done.
+
+A done Work drops its workspace once nothing runs in it. Only what is committed
+outlives the workspace; the branch and the brief stay.
+
+## The Inbox
+
+What needs you waits in the Inbox, and only that: an agent that waits for your word, and
+a Work the forge finished, for you to acknowledge.
+
+## The Desk
+
+The Desk is the agent that belongs to no Work, and runs your agents: tell it what you
+want done, and it adds projects, writes Works and their Goals, and launches them.
+
+## The TUI
+
+`workit` with no arguments opens it.
+
+- `Space` opens the Desk from anywhere; `Ctrl-Space` comes back from the Desk or an agent.
+- `1` Inbox, `2` Works (a column per status), `3` Agents.
+- `↑ ↓ ← →` pick a Work; `Tab` shows its brief.
+- `Enter` on a Work talks to its agent inside it, launches it, or resumes it; on a Work
+  the forge finished, it acknowledges it.
+- `d` pauses a Work's agent; `x` drops a Work's workspace, keeping its branch.
+- Drag a Work to another column to move it there.
+- `q` quits; the agents keep running.
+
+## Commands
+
+- `workit project add <name> <url>`: add a repository, from a URL or a local path.
+- `workit new "<title>" --project <project>`: create a Work in inbound.
+- `workit edit <id> --status <status> --brief - --blocked-by <ids> --derives-from <ids>`
+- `workit launch <id>`: delegate a Work to its agent.
+- `workit list`, `workit show <id>`, `workit graph <id>`, `workit history <id>`
+- `workit watch <id> <url>`: watch a pull request or an issue for a Work.
+- `workit doctor`: check what workit needs: bwrap, claude, and a GitHub or GitLab token.
+- `workit server stop`: end the server; its agents run again when it next starts.
+
+Agents run in sandboxes that write only to their workspace and its git history, so they
+run in Claude Code's auto mode.
