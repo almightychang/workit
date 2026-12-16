@@ -16,6 +16,9 @@ use crate::usage;
 
 /// What a Work's agent is told about workit on every launch, for its Work `{work}`.
 const GUIDE: &str = include_str!("agent.md");
+/// What a Work's agent reads first when its Work is delegated: prepare to
+/// discuss and design it.
+const START: &str = include_str!("start.md");
 /// What the Desk is told on every launch, and by `workit me`.
 pub const DESK_GUIDE: &str = include_str!("desk.md");
 
@@ -31,7 +34,9 @@ impl Programs {
     /// The command line for a program a request started in `folder`: the
     /// shell, or the agent on its conversation, resumed if it was started
     /// before and its transcript was saved, and reachable by Remote Control
-    /// under its name. An agent given `first` reads it before anything else.
+    /// under its name. An agent given `first` reads it before anything else;
+    /// a Work's agent on a new conversation, given nothing, prepares to
+    /// discuss its Work.
     pub fn command(&self, before: &State, after: &State, program: &Program, folder: &str, first: Option<&str>) -> Vec<String> {
         let Program::Agent(agent) = program else { return self.shell.clone() };
         let session = &after.sessions[agent];
@@ -41,8 +46,13 @@ impl Programs {
             Agent::Work(id) => GUIDE.replace("{work}", &id.to_string()),
             Agent::Desk => DESK_GUIDE.into(),
         };
+        let start = match agent {
+            Agent::Work(id) if how == "--session-id" => Some(START.replace("{work}", &id.to_string())),
+            _ => None,
+        };
+        let first = first.map(str::to_owned).or(start);
         let session = [how.into(), session.to_string(), "--remote-control".into(), agent.to_string(), "--append-system-prompt".into(), guide];
-        [self.agent.as_slice(), &session, &first.map(str::to_owned).into_iter().collect::<Vec<_>>()].concat()
+        [self.agent.as_slice(), &session, &first.into_iter().collect::<Vec<_>>()].concat()
     }
 }
 
