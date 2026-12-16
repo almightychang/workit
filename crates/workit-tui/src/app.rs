@@ -49,6 +49,12 @@ pub enum Input {
     Type(Vec<u8>),
     /// The mouse on the screen of the sandbox a person interacts with.
     Mouse(Mouse),
+    /// Moves to another sandbox of the Work a person interacts in.
+    Switch(String),
+    /// Opens a person's shell in the Work a person interacts in.
+    OpenShell,
+    /// The sandbox a person interacted with closed.
+    Closed,
     Leave,
 }
 
@@ -64,6 +70,8 @@ pub enum Effect {
     Release(String),
     /// A person acknowledged that the forge finished the Work.
     Dismiss(String),
+    /// Opens a person's shell in the Work's workspace, and moves there.
+    OpenShell(String),
     Type { sandbox: String, bytes: Vec<u8> },
     Mouse { sandbox: String, mouse: Mouse },
     Quit,
@@ -89,6 +97,9 @@ pub struct App {
     /// The sandbox a person interacts with, a Work's agent or the Desk, and
     /// its last frame.
     pub interacting: Option<String>,
+    /// The Work whose sandboxes are beside the one a person interacts with;
+    /// none for the Desk.
+    pub interacting_in: Option<String>,
     pub screen: Option<Frame>,
     pub notice: Option<String>,
     /// The Work whose working agent waits for a yes before it is paused.
@@ -189,7 +200,7 @@ impl App {
             Input::Close => self.details = None,
             Input::Act(act) => return self.act(act),
             Input::Desk => match &self.desk {
-                Some(desk) => self.interacting = Some(desk.sandbox.clone()),
+                Some(desk) => self.enter(desk.sandbox.clone(), None),
                 None => self.notice = Some("the Desk is starting".into()),
             },
             Input::Answer(yes) => {
@@ -211,7 +222,17 @@ impl App {
             Input::Mouse(mouse) => {
                 return self.interacting.clone().map(|sandbox| Effect::Mouse { sandbox, mouse }).into_iter().collect();
             }
-            Input::Leave => (self.interacting, self.screen) = (None, None),
+            Input::Switch(sandbox) => self.enter(sandbox, self.interacting_in.clone()),
+            Input::OpenShell => return self.interacting_in.clone().map(Effect::OpenShell).into_iter().collect(),
+            Input::Closed => {
+                let closed = self.interacting.take();
+                match self.sandboxes_in().into_iter().find(|sandbox| Some(sandbox) != closed.as_ref()) {
+                    Some(next) => self.enter(next, self.interacting_in.clone()),
+                    None => (self.interacting_in, self.screen) = (None, None),
+                }
+                self.notice = Some("the sandbox closed".into());
+            }
+            Input::Leave => (self.interacting, self.interacting_in, self.screen) = (None, None, None),
         }
         Vec::new()
     }
@@ -224,6 +245,18 @@ impl App {
         let start = self.desk.is_none() && !self.desk_asked;
         self.desk_asked = self.desk.is_none();
         if start { vec![Effect::LaunchDesk] } else { Vec::new() }
+    }
+
+    /// Interacts with the sandbox, a Work's or the Desk's.
+    pub fn enter(&mut self, sandbox: String, work: Option<String>) {
+        (self.interacting, self.interacting_in, self.screen) = (Some(sandbox), work, None);
+    }
+
+    /// The sandboxes open in the Work a person interacts in: its agent's,
+    /// then their shells.
+    pub fn sandboxes_in(&self) -> Vec<String> {
+        let Some(line) = self.interacting_in.as_ref().and_then(|work| self.lines.iter().find(|line| &line.id == work)) else { return Vec::new() };
+        line.agent.iter().map(|agent| agent.sandbox.clone()).chain(line.shells.iter().cloned()).collect()
     }
 
     pub fn desk_focused(&self) -> bool {
@@ -255,7 +288,11 @@ impl App {
         let id = line.id.clone();
         match act {
             Act::Dismiss => return vec![Effect::Dismiss(id)],
-            Act::Interact => self.interacting = line.agent.as_ref().map(|agent| agent.sandbox.clone()),
+            Act::Interact => {
+                if let Some(agent) = line.agent.as_ref().map(|agent| agent.sandbox.clone()) {
+                    self.enter(agent, Some(id));
+                }
+            }
             Act::Resume | Act::Delegate => return vec![Effect::Launch(id)],
             Act::Pause { working: true } => self.pausing = Some(id),
             Act::Pause { working: false } => return vec![Effect::Stop(id)],
@@ -515,6 +552,29 @@ pub(crate) mod tests {
         assert_eq!(press(&mut app, KeyCode::Char('d')), []);
         assert_eq!(app.update(Input::Answer(true)), [Effect::Stop("work".into())]);
         assert_eq!(app.pausing, None);
+    }
+
+    #[test]
+    fn interacting_with_a_work_keeps_its_shells_beside_and_falls_back_to_one_left_when_a_sandbox_closes() {
+        let mut app = app();
+        app.update(Input::Tab(Tab::Agents));
+        app.selected = Some("long".into());
+        app.lines.iter_mut().find(|line| line.id == "long").unwrap().shells = vec!["s1".into()];
+        press(&mut app, KeyCode::Enter);
+        assert_eq!((app.interacting.as_deref(), app.interacting_in.as_deref()), (Some("x-long"), Some("long")), "the agent first");
+        assert_eq!(app.sandboxes_in(), ["x-long", "s1"]);
+
+        assert_eq!(app.update(Input::OpenShell), [Effect::OpenShell("long".into())]);
+        app.update(Input::Switch("s1".into()));
+        assert_eq!(app.interacting.as_deref(), Some("s1"));
+        app.update(Input::Closed);
+        assert_eq!(app.interacting.as_deref(), Some("x-long"), "an exited shell hands back to the agent");
+        app.lines.iter_mut().find(|line| line.id == "long").unwrap().shells.clear();
+        app.update(Input::Closed);
+        assert_eq!((app.interacting.as_deref(), app.interacting_in.as_deref()), (None, None), "nothing left, back to the list");
+
+        app.update(Input::Desk);
+        assert_eq!(app.interacting_in, None, "the Desk has no workspace for shells");
     }
 
     #[test]

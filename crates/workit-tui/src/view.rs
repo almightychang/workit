@@ -23,6 +23,16 @@ const DIM: Color = Color::DarkGray;
 const KEY: Style = Style::new().fg(Color::Black).bg(Color::Gray);
 /// The width of a folded Works column, which shows its icon and count.
 const FOLDED: u16 = 5;
+/// The width of the sidebar beside the sandbox a person interacts with.
+const SIDEBAR: u16 = 24;
+
+/// Where a click in the sidebar goes: to a sandbox of the Work, or a new
+/// shell in it.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Spot {
+    Sandbox(String),
+    NewShell,
+}
 
 /// Where each list of Works goes, so drawing and clicking agree.
 struct Layout<'a> {
@@ -56,7 +66,7 @@ struct Fold<'a> {
 /// Draws the app; `tick` counts tenths of a second and moves the icons.
 pub fn draw(screen: &mut Screen, app: &App, tick: usize) {
     if app.interacting.is_some() && !app.desk_focused() {
-        draw_interacting(screen, app);
+        draw_interacting(screen, app, tick);
         return;
     }
     let [head, body, foot] = areas(screen.area());
@@ -214,12 +224,31 @@ fn areas(screen: Rect) -> [Rect; 3] {
 }
 
 /// Where the screen of the sandbox a person interacts with is drawn: inside the Desk's box, or
-/// all but the bottom line for a Work's agent.
+/// right of the sidebar and above the bottom line for a Work's.
 pub fn sandbox_area(app: &App, screen: Rect) -> Rect {
     if app.desk_focused() {
         return desk_area(screen).inner(Margin { horizontal: 1, vertical: 1 });
     }
-    Rect { height: screen.height.saturating_sub(1), ..screen }
+    let side = if app.interacting_in.is_some() { SIDEBAR.min(screen.width) } else { 0 };
+    Rect { x: screen.x + side, width: screen.width - side, height: screen.height.saturating_sub(1), ..screen }
+}
+
+/// The sidebar left of a Work's sandbox, and the row of each spot in it:
+/// the agent, the person's shells, then a new shell a line apart.
+fn sidebar(app: &App, screen: Rect) -> (Rect, Vec<(Rect, Spot)>) {
+    let area = Rect { width: SIDEBAR.min(screen.width), height: screen.height.saturating_sub(1), ..screen };
+    let inner = area.inner(Margin::new(1, 1));
+    let sandboxes = app.sandboxes_in().into_iter().map(Spot::Sandbox);
+    let spots = sandboxes.map(Some).chain([None, Some(Spot::NewShell)]);
+    let rows = spots.zip(inner.y..inner.bottom()).filter_map(|(spot, y)| Some((Rect { y, height: 1, ..inner }, spot?)));
+    (area, rows.collect())
+}
+
+/// The sidebar's spot at a cell, if the cell is on one.
+pub fn spot_at(app: &App, screen: Rect, column: u16, row: u16) -> Option<Spot> {
+    app.interacting_in.as_ref()?;
+    let (_, rows) = sidebar(app, screen);
+    rows.into_iter().find(|(row_area, _)| row_area.contains(Position { x: column, y: row })).map(|(_, spot)| spot)
 }
 
 fn layout<'a>(app: &'a App, body: Rect) -> Layout<'a> {
@@ -448,20 +477,41 @@ fn footer(app: &App) -> Text<'static> {
     Text::styled(keys.join("  "), DIM)
 }
 
-fn draw_interacting(screen: &mut Screen, app: &App) {
+fn draw_interacting(screen: &mut Screen, app: &App, tick: usize) {
     let body = sandbox_area(app, screen.area());
     let foot = Rect { y: body.bottom(), height: 1, ..screen.area() };
     if let Some(frame) = &app.screen {
         paint(screen, frame, body);
     }
-    let interacting = app.interacting.as_ref();
-    let sandbox = interacting.cloned().unwrap_or_default();
-    let title = match app.lines.iter().find(|line| line.agent.as_ref().map(|agent| &agent.sandbox) == interacting) {
+    let sandbox = app.interacting.clone().unwrap_or_default();
+    let line = app.interacting_in.as_ref().and_then(|work| app.lines.iter().find(|line| &line.id == work));
+    if let Some(line) = line {
+        draw_sidebar(screen, app, line, tick);
+    }
+    let title = match line {
         Some(line) => format!("{}  {}  {sandbox}", line.id, line.title),
         None => sandbox,
     };
     let bar = Text::from(vec![Span::raw(format!("{title}   ")), Span::styled("[^Space] back", DIM)]);
     screen.render_widget(bar.style(Style::new().bg(Color::Rgb(22, 27, 34))), foot);
+}
+
+/// The Work's sandboxes, the one a person is in lit, and a new shell.
+fn draw_sidebar(screen: &mut Screen, app: &App, line: &Line, tick: usize) {
+    let (area, rows) = sidebar(app, screen.area());
+    let block = Block::bordered().border_type(BorderType::Rounded).border_style(DIM).title(format!(" {} ", line.id));
+    screen.render_widget(block, area);
+    let agent = line.agent.as_ref().map(|agent| agent.sandbox.as_str());
+    for (row, spot) in rows {
+        let here = matches!(&spot, Spot::Sandbox(sandbox) if Some(sandbox) == app.interacting.as_ref());
+        let text = match &spot {
+            Spot::Sandbox(sandbox) if Some(sandbox.as_str()) == agent => Text::from(vec![icon(attention(line), tick), Span::raw(format!(" agent  {sandbox}"))]),
+            Spot::Sandbox(sandbox) => Text::raw(format!("$ shell  {sandbox}")),
+            Spot::NewShell => Text::styled("+ shell", DIM),
+        };
+        let style = if here { Style::new().bg(Color::Rgb(22, 27, 34)).add_modifier(Modifier::BOLD) } else { Style::new() };
+        screen.render_widget(text.style(style), row);
+    }
 }
 
 /// Copies a sandbox's frame into the screen, cell by cell.
@@ -637,6 +687,22 @@ mod tests {
 
     fn pull(number: u64, state: ThreadState, checks: Option<Checks>) -> Thread {
         Thread { url: format!("https://github.com/o/r/pull/{number}"), reference: format!("o/r#{number}"), pull: true, number, state: Some(state), checks }
+    }
+
+    #[test]
+    fn a_works_sandboxes_sit_left_of_the_one_a_person_interacts_with_and_are_clicked_to() {
+        let mut app = app();
+        app.lines.iter_mut().find(|line| line.id == "long").unwrap().shells = vec!["s1".into()];
+        app.enter("s1".into(), Some("long".into()));
+        let buffer = drawn(&app);
+        let (_, agent) = find(&buffer, " agent  x-long").unwrap();
+        let (x, shell) = find(&buffer, "$ shell  s1").unwrap();
+        let (_, new) = find(&buffer, "+ shell").unwrap();
+        assert_eq!((shell, new), (agent + 1, agent + 3));
+        assert_eq!(spot_at(&app, SCREEN, x, agent), Some(Spot::Sandbox("x-long".into())));
+        assert_eq!(spot_at(&app, SCREEN, x, new), Some(Spot::NewShell));
+        assert_eq!(spot_at(&app, SCREEN, x, new - 1), None);
+        assert_eq!(sandbox_area(&app, SCREEN).x, SIDEBAR);
     }
 
     #[test]

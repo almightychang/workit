@@ -52,8 +52,7 @@ fn drive(terminal: &mut DefaultTerminal, server: &mut Server) -> io::Result<()> 
             match server.ask(Ask::Screen { sandbox, cols: area.width, rows: area.height })? {
                 Reply::Screen(frame) => app.screen = Some(frame),
                 Reply::Refused(_) => {
-                    app.update(Input::Leave);
-                    app.notice = Some("the sandbox closed".into());
+                    app.update(Input::Closed);
                 }
                 other => return Err(unexpected(other)),
             }
@@ -80,8 +79,13 @@ fn drive(terminal: &mut DefaultTerminal, server: &mut Server) -> io::Result<()> 
 fn perform(app: &mut App, server: &mut Server, effect: Effect) -> io::Result<bool> {
     match effect {
         Effect::Quit => return Ok(true),
-        Effect::Launch(work) => match server.ask(Ask::Launch { agent: work })? {
-            Reply::Opened { sandbox } => app.interacting = Some(sandbox),
+        Effect::Launch(work) => match server.ask(Ask::Launch { agent: work.clone() })? {
+            Reply::Opened { sandbox } => app.enter(sandbox, Some(work)),
+            Reply::Refused(reason) => app.notice = Some(reason),
+            other => return Err(unexpected(other)),
+        },
+        Effect::OpenShell(work) => match server.ask(Ask::OpenShell { work: work.clone() })? {
+            Reply::Opened { sandbox } => app.enter(sandbox, Some(work)),
             Reply::Refused(reason) => app.notice = Some(reason),
             other => return Err(unexpected(other)),
         },

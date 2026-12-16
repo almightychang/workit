@@ -10,10 +10,10 @@ use terminput::Encoding;
 use workit_protocol::{Mouse, MouseAction, MouseButton as Button};
 
 use crate::app::{App, Input, Tab};
-use crate::view;
+use crate::view::{self, Spot};
 
 /// What a terminal event asks of the app: while a person interacts with a sandbox, everything but
-/// Ctrl-Space goes to the sandbox.
+/// Ctrl-Space and a click on the sidebar goes to the sandbox.
 pub fn input(app: &App, event: Event, area: Rect, now: Instant) -> Option<Input> {
     if app.interacting.is_some() {
         return match event {
@@ -21,7 +21,11 @@ pub fn input(app: &App, event: Event, area: Rect, now: Instant) -> Option<Input>
             Event::Key(key) if key.kind == KeyEventKind::Release => None,
             Event::Paste(text) => Some(Input::Type(text.into_bytes())),
             Event::Key(_) => encode(event).map(Input::Type),
-            Event::Mouse(mouse) => on_screen(mouse, view::sandbox_area(app, area)).map(Input::Mouse),
+            Event::Mouse(mouse) => match (mouse.kind, view::spot_at(app, area, mouse.column, mouse.row)) {
+                (MouseEventKind::Down(MouseButton::Left), Some(Spot::Sandbox(sandbox))) => Some(Input::Switch(sandbox)),
+                (MouseEventKind::Down(MouseButton::Left), Some(Spot::NewShell)) => Some(Input::OpenShell),
+                _ => on_screen(mouse, view::sandbox_area(app, area)).map(Input::Mouse),
+            },
             _ => None,
         };
     }

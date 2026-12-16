@@ -20,7 +20,7 @@ the disk holds only the work that is active. The formal model is in `spec/work.q
   stable plain output, and help written for agents. People may run it, but nothing in
   it is shaped for them. `workit` without arguments opens the TUI.
 - A person's shells run in sandboxes of their own, the same way an agent does, as many
-  per Work as they open. The TUI has no way in to them yet.
+  per Work as they open, from the sidebar beside a Work's agent.
 - Workspaces, sandboxes and sessions follow from these actions. People never manage
   them.
 
@@ -309,8 +309,10 @@ the disk holds only the work that is active. The formal model is in `spec/work.q
   the Work. While a person interacts, the sandbox's screen fills the TUI and every key goes to it except
   Ctrl-Space, which leaves it. The bottom line names the Work and the sandbox's id, so a
   person can name it to an agent.
-- The TUI does not open shells yet. The server can, as OpenShell, but how a person
-  enters one is not designed.
+- Beside a Work's sandbox, a sidebar lists the Work's agent, then the person's shells,
+  then `+ shell`. A click moves to a sandbox or opens a shell and moves there; no key
+  does. A shell that exits hands back to another sandbox of the Work, or to the list
+  when none is left. The Desk has no workspace, so no sidebar.
 - The mouse over the screen a person interacts with goes to its program as in any terminal: the server
   encodes it with libghostty's encoder from the program's own mouse modes, so a
   program that never asked for the mouse gets nothing. Selecting and copying are left
