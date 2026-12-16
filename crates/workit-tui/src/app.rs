@@ -1,6 +1,7 @@
 //! What the TUI shows and what a person's keys and clicks ask of it. Nothing
 //! here draws or talks to the server: `update` returns what to ask.
 
+use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
 
 use workit_core::work::Status;
@@ -114,16 +115,10 @@ pub struct App {
     /// The first of the open Works columns, moved only when the selection
     /// leaves them.
     pub first_open: usize,
-    /// What the agent of the Work selected in the Inbox last said, read
+    /// What each agent the Inbox waits on last said, by its sandbox, read
     /// without counting as seen.
-    pub preview: Option<Preview>,
+    pub said: BTreeMap<String, Vec<String>>,
     last_click: Option<(String, Instant)>,
-}
-
-#[derive(Debug, PartialEq)]
-pub struct Preview {
-    pub sandbox: String,
-    pub said: Vec<String>,
 }
 
 /// How many lines of what an agent last said the Inbox shows.
@@ -166,12 +161,13 @@ impl App {
         self.column_of_selected(&self.columns())
     }
 
-    /// The sandbox of the agent that the Work selected in the Inbox waits
-    /// on, whose screen the Inbox previews.
-    pub fn previewed(&self) -> Option<String> {
-        let line = self.selected_line().filter(|_| self.tab == Tab::Inbox)?;
-        line.inbox.as_ref().filter(|waiting| waiting.action == RequiredAction::Respond)?;
-        Some(line.agent.as_ref()?.sandbox.clone())
+    /// The sandboxes of the agents the Inbox waits on, while it shows,
+    /// whose screens it reads; it forgets what the others said.
+    pub fn waited_on(&mut self) -> Vec<String> {
+        let responding = self.inbox().into_iter().filter(|line| line.inbox.as_ref().is_some_and(|waiting| waiting.action == RequiredAction::Respond));
+        let sandboxes: Vec<String> = responding.filter_map(|line| Some(line.agent.as_ref()?.sandbox.clone())).filter(|_| self.tab == Tab::Inbox).collect();
+        self.said.retain(|sandbox, _| sandboxes.contains(sandbox));
+        sandboxes
     }
 
     /// Keeps the last lines the agent wrote above its prompt box.
@@ -181,7 +177,7 @@ impl App {
         let prompt = lines.iter().skip(tail).position(|line| is_box(line)).map_or(lines.len(), |at| tail + at);
         let written: Vec<String> = lines[..prompt].iter().filter(|line| !line.trim().is_empty()).cloned().collect();
         let said = written[written.len().saturating_sub(SAID)..].to_vec();
-        self.preview = Some(Preview { sandbox, said });
+        self.said.insert(sandbox, said);
     }
 
     pub fn selected_line(&self) -> Option<&Line> {
@@ -478,7 +474,7 @@ pub(crate) mod tests {
         let mut app = app();
         app.peeked("x".into(), &screen);
         let said = ["● Fixed the test.", "The store test races.", "Shall I fix it?"].map(String::from).to_vec();
-        assert_eq!(app.preview, Some(Preview { sandbox: "x".into(), said }));
+        assert_eq!(app.said.get("x"), Some(&said));
     }
 
     #[test]

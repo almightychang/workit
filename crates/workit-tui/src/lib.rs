@@ -8,5 +8,5 @@ pub mod item;
 mod tree;
 pub mod view;
 
-pub use app::{App, Details, Effect, Input, Preview};
+pub use app::{App, Details, Effect, Input};
 pub use input::input;

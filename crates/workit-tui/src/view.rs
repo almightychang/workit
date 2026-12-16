@@ -19,8 +19,9 @@ const WAITING: Color = Color::Yellow;
 const WORKING: Color = Color::Green;
 const BLOCKED: Color = Color::Red;
 const DIM: Color = Color::DarkGray;
+/// Fainter than dim, for the rules between rows.
+const RULE: Color = Color::Indexed(237);
 /// A key a person presses, drawn like a keycap.
-const KEY: Style = Style::new().fg(Color::Black).bg(Color::Gray);
 /// The width of a folded Works column, which shows its icon and count.
 const FOLDED: u16 = 5;
 /// The width of the sidebar beside the sandbox a person interacts with.
@@ -51,8 +52,10 @@ struct Panel<'a> {
     selected: Option<usize>,
     /// Whether the table's first line names its columns.
     labels: bool,
-    /// How many lines the selected row takes below its own.
-    extra: u16,
+    /// How many lines each row takes.
+    heights: Vec<u16>,
+    /// Whether a thin rule parts each row from the next.
+    ruled: bool,
 }
 
 /// A folded Works column: its status icon and how many Works it holds.
@@ -258,7 +261,8 @@ fn layout<'a>(app: &'a App, body: Rect) -> Layout<'a> {
     match app.tab {
         Tab::Inbox => {
             let mut inbox = panel("Inbox", None, app.inbox(), body);
-            inbox.extra = inbox.selected.map_or(0, |at| details(app, inbox.lines[at]).len() as u16);
+            inbox.heights = inbox.lines.iter().map(|line| 1 + details(app, line).len() as u16).collect();
+            inbox.ruled = true;
             Layout { panels: vec![inbox], folds: Vec::new() }
         }
         Tab::Agents => Layout { panels: vec![panel("Agents", None, app.all(), body)], folds: Vec::new() },
@@ -286,7 +290,8 @@ impl<'a> Panel<'a> {
         let mut title = vec![Span::raw(" ")];
         title.extend(icon.map(|icon| [icon, Span::raw(" ")]).into_iter().flatten());
         title.push(Span::styled(format!("{name} ({}) ", lines.len()), heading));
-        Panel { area, title: Text::from(title), labels: labelled && !lines.is_empty(), lines, selected, extra: 0 }
+        let heights = vec![1; lines.len()];
+        Panel { area, title: Text::from(title), labels: labelled && !lines.is_empty(), lines, selected, heights, ruled: false }
     }
 
     /// Where the rows go: inside the border, under the labels.
@@ -296,23 +301,39 @@ impl<'a> Panel<'a> {
         Rect { y: inside.y + top, height: inside.height.saturating_sub(top), ..inside }
     }
 
+    /// How many lines a row and the rule under it take.
+    fn pitch(&self, at: usize) -> u16 {
+        self.heights[at] + u16::from(self.ruled)
+    }
+
     /// How many Works are scrolled out of sight above: the selected one sits
     /// at the bottom once it would fall below.
     fn skip(&self) -> usize {
-        (self.selected.unwrap_or(0) + 1 + usize::from(self.extra)).saturating_sub(usize::from(self.rows().height))
+        let Some(selected) = self.selected else { return 0 };
+        let room = self.rows().height + u16::from(self.ruled);
+        let mut used = 0;
+        (0..=selected).rev().take_while(|&at| {
+            used += self.pitch(at);
+            used <= room
+        }).last().unwrap_or(selected)
+    }
+
+    /// Where each row in sight starts, from the top of the rows.
+    fn tops(&self) -> impl Iterator<Item = (usize, u16)> + '_ {
+        let rows = self.rows();
+        (self.skip()..self.lines.len()).scan(rows.y, |top, at| {
+            let this = *top;
+            *top += self.pitch(at);
+            Some((at, this))
+        }).take_while(move |&(_, top)| top < rows.bottom())
     }
 
     fn line_at(&self, at: Position) -> Option<&'a Line> {
-        let rows = self.rows();
-        if !rows.contains(at) {
+        if !self.rows().contains(at) {
             return None;
         }
-        let row = self.skip() + usize::from(at.y - rows.y);
-        let row = match self.selected {
-            Some(selected) if row > selected => row.saturating_sub(usize::from(self.extra)).max(selected),
-            _ => row,
-        };
-        self.lines.get(row).copied()
+        let (row, _) = self.tops().find(|&(row, top)| (top..top + self.heights[row]).contains(&at.y))?;
+        Some(self.lines[row])
     }
 }
 
@@ -323,9 +344,8 @@ fn draw_panel(screen: &mut Screen, app: &App, panel: &Panel, tick: usize) {
     let block = Block::bordered().border_type(BorderType::Rounded).border_style(border).title(panel.title.clone());
     let fields = fields(tab);
     let rows = panel.lines.iter().enumerate().map(|(at, line)| {
-        let details = if Some(at) == panel.selected && tab == Tab::Inbox { details(app, line) } else { Vec::new() };
-        let height = 1 + details.len() as u16;
-        Row::new(cells(tab, line, tick, details)).height(height)
+        let details = if tab == Tab::Inbox { details(app, line) } else { Vec::new() };
+        Row::new(cells(tab, line, tick, details)).height(panel.heights[at]).bottom_margin(u16::from(panel.ruled))
     });
     let mut table = Table::new(rows, fields.iter().map(|field| field.0))
         .block(block)
@@ -333,9 +353,19 @@ fn draw_panel(screen: &mut Screen, app: &App, panel: &Panel, tick: usize) {
     if panel.labels {
         table = table.header(Row::new(fields.iter().map(|(_, label)| Cell::from(label.clone()))).style(DIM));
     }
-    screen.render_stateful_widget(table, panel.area, &mut TableState::new().with_selected(panel.selected));
+    screen.render_stateful_widget(table, panel.area, &mut TableState::new().with_offset(panel.skip()).with_selected(panel.selected));
     let rows = panel.rows();
-    if panel.lines.len() > usize::from(rows.height) {
+    if panel.ruled {
+        let rule = Text::styled("─".repeat(usize::from(rows.width)), RULE);
+        for (at, top) in panel.tops().filter(|&(at, _)| at + 1 < panel.lines.len()) {
+            let y = top + panel.heights[at];
+            if y < rows.bottom() {
+                screen.render_widget(rule.clone(), Rect { y, height: 1, ..rows });
+            }
+        }
+    }
+    let tall = (0..panel.lines.len()).map(|at| panel.pitch(at)).sum::<u16>() > rows.height + u16::from(panel.ruled);
+    if tall {
         let mut scrolled = ScrollbarState::new(panel.lines.len() - usize::from(rows.height)).position(panel.skip());
         let bar = Scrollbar::new(ScrollbarOrientation::VerticalRight).symbols(scrollbar::VERTICAL).begin_symbol(None).end_symbol(None);
         screen.render_stateful_widget(bar, Rect { y: rows.y, height: rows.height, ..panel.area }, &mut scrolled);
@@ -369,12 +399,14 @@ fn cells(tab: Tab, line: &Line, tick: usize, details: Vec<Text<'static>>) -> Vec
         Tab::Inbox => {
             let waiting = line.inbox.as_ref();
             let action = waiting.map_or("", |waiting| asks(waiting.action));
-            let title = [vec![titled(line)], details].concat();
+            let unseen = waiting.is_some_and(|waiting| !waiting.seen);
+            let title = if unseen { titled(line).patch_style(Modifier::BOLD) } else { titled(line) };
+            let working = attention(line) == Some(Attention::Leave);
             vec![
-                agent.into(),
+                if working { agent.into() } else { Span::raw("").into() },
                 Span::raw(action).into(),
                 Span::styled(project(line).to_owned(), Color::Magenta).into(),
-                Cell::from(ratatui::text::Text::from(title)),
+                Cell::from(ratatui::text::Text::from([vec![title], details].concat())),
                 Text::styled(waiting.map_or(String::new(), |waiting| ago(waiting.ago)), DIM).right_aligned().into(),
             ]
         }
@@ -571,9 +603,9 @@ fn progress(status: Status) -> Span<'static> {
     Span::styled(symbol, color)
 }
 
-/// What a person needs, under a Work the Inbox opens, to do what it waits
+/// What a person needs, under each Work in the Inbox, to do what it waits
 /// for: what changed on its threads, then what its agent last said or the
-/// Works its finish unblocked, then what Enter does.
+/// Works its finish unblocked.
 fn details(app: &App, line: &Line) -> Vec<Text<'static>> {
     let Some(waiting) = &line.inbox else { return Vec::new() };
     let done = (waiting.action == RequiredAction::Ack).then(|| Span::raw(" → done"));
@@ -581,19 +613,18 @@ fn details(app: &App, line: &Line) -> Vec<Text<'static>> {
         let reference = line.threads.iter().find(|watched| watched.url == thread).map_or(thread, |watched| &watched.reference);
         Text::from([vec![Span::styled(format!("{reference}  "), Color::Cyan)], news(&changes), done.clone().into_iter().collect()].concat())
     });
-    let middle: Vec<Text<'static>> = match (waiting.action, &line.agent, &app.preview) {
-        (RequiredAction::Ack, _, _) => app
+    let middle: Vec<Text<'static>> = match (waiting.action, &line.agent) {
+        (RequiredAction::Ack, _) => app
             .unblocked_by(&line.id)
             .into_iter()
             .map(|freed| Text::from(vec![Span::styled("unblocked  ", DIM), Span::styled(format!("{} ", freed.id), Color::Magenta), Span::raw(freed.title.clone())]))
             .collect(),
-        (RequiredAction::Respond, None, _) => vec![Text::styled("its agent stopped", DIM)],
-        (RequiredAction::Respond, Some(agent), Some(preview)) if preview.sandbox == agent.sandbox => {
-            preview.said.iter().map(|said| Text::styled(format!("│ {said}"), DIM)).collect()
+        (RequiredAction::Respond, None) => vec![Text::styled("its agent stopped", DIM)],
+        (RequiredAction::Respond, Some(agent)) => {
+            app.said.get(&agent.sandbox).into_iter().flatten().map(|said| Text::styled(format!("│ {said}"), DIM)).collect()
         }
-        (RequiredAction::Respond, Some(_), _) => Vec::new(),
     };
-    updates.chain(middle).chain([Text::from(Span::styled(" ⏎ Enter ", KEY)).right_aligned()]).collect()
+    updates.chain(middle).collect()
 }
 
 /// What a person is to do: answer the agent, or see what the forge finished.
@@ -684,7 +715,7 @@ mod tests {
         short.threads = vec![pull(12, ThreadState::Open, Some(Checks::Failed)), pull(3, ThreadState::Open, None)];
         app.update(Input::Tab(Tab::Inbox));
         app.selected = Some("short".into());
-        app.preview = Some(crate::Preview { sandbox: "x-short".into(), said: vec!["The store test races.".into(), "Shall I fix it?".into()] });
+        app.said.insert("x-short".into(), vec!["The store test races.".into(), "Shall I fix it?".into()]);
         app
     }
 
@@ -743,10 +774,9 @@ mod tests {
         let (x, y) = find(&buffer, "o/r#12  CI ✗ · 2 comments").unwrap();
         assert_eq!(find(&buffer, "│ The store test races."), Some((x, y + 1)));
         assert_eq!(find(&buffer, "│ Shall I fix it?"), Some((x, y + 2)));
-        assert!(find(&buffer, " ⏎ Enter ").is_some_and(|(enter, row)| enter > x + 20 && row == y + 3), "Enter sits at the opened row's bottom right");
 
         let (_, long) = find(&buffer, "long").unwrap();
-        assert!(long > y + 3, "the next row comes after the opened one");
+        assert!(long > y + 2, "the next row comes after the opened one");
         assert_eq!(work_at(&app, SCREEN, x, y + 2).as_deref(), Some("short"));
         assert_eq!(work_at(&app, SCREEN, x, long).as_deref(), Some("long"));
     }
@@ -763,7 +793,6 @@ mod tests {
         let buffer = drawn(&app);
         let (x, y) = find(&buffer, "o/r#3  ⇡ merged → done").unwrap();
         assert_eq!(find(&buffer, "unblocked  todo todo"), Some((x, y + 1)));
-        assert!(find(&buffer, " ⏎ Enter ").is_some_and(|(_, row)| row == y + 2));
     }
 
     #[test]
@@ -785,6 +814,37 @@ mod tests {
         assert_eq!(row("work"), (("⠋".into(), WORKING), ("◔".into(), Color::Yellow)), "working: leave it");
         assert_eq!(row("short"), (("!".into(), BLOCKED), ("◕".into(), Color::LightGreen)), "done and unseen: look");
         assert_eq!(row("long"), (("!".into(), DIM), ("◔".into(), Color::Yellow)), "seen: later");
+    }
+
+    #[test]
+    fn an_inbox_row_is_bold_until_seen_and_marks_only_a_working_agent() {
+        let mut app = app();
+        let long = app.lines.iter_mut().find(|line| line.id == "long").unwrap();
+        long.inbox.as_mut().unwrap().seen = true;
+        app.update(Input::Tab(Tab::Inbox));
+        app.selected = None;
+        let buffer = drawn(&app);
+        let row = |title: &str| {
+            let (x, y) = find(&buffer, title).unwrap();
+            let first = find(&buffer, "│").unwrap().0 + 1;
+            (buffer[(first, y)].symbol().to_owned(), buffer[(x, y)].modifier.contains(Modifier::BOLD))
+        };
+        assert_eq!(row("short"), (" ".into(), true), "unseen: bold, no mark");
+        assert_eq!(row("long"), (" ".into(), false), "seen: plain");
+    }
+
+    #[test]
+    fn every_inbox_row_stays_open_with_a_rule_under_it() {
+        let mut app = inbox();
+        app.said.insert("x-long".into(), vec!["Which name?".into()]);
+        let buffer = drawn(&app);
+        let (x, long) = find(&buffer, "long ").unwrap();
+        assert_eq!(find(&buffer, "│ Which name?").map(|(_, y)| y), Some(long + 1), "open though not selected");
+        assert_eq!(buffer[(x, long - 1)].symbol(), "─", "a rule parts it from the row above");
+        assert_eq!(buffer[(x, long - 1)].fg, RULE);
+
+        assert_eq!(work_at(&app, SCREEN, x, long + 1), Some("long".into()));
+        assert_eq!(work_at(&app, SCREEN, x, long - 1), None, "the rule is no row");
     }
 
     #[test]

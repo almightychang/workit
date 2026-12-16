@@ -41,10 +41,10 @@ fn drive(terminal: &mut DefaultTerminal, server: &mut Server) -> io::Result<()> 
             for effect in app.show(overview(server)?) {
                 perform(&mut app, server, effect)?;
             }
-            if let Some(sandbox) = app.previewed()
-                && let Reply::Screen(screen) = server.ask(Ask::Peek { sandbox: sandbox.clone() })?
-            {
-                app.peeked(sandbox, &screen);
+            for sandbox in app.waited_on() {
+                if let Reply::Screen(screen) = server.ask(Ask::Peek { sandbox: sandbox.clone() })? {
+                    app.peeked(sandbox, &screen);
+                }
             }
             overview_at = Instant::now();
         }
