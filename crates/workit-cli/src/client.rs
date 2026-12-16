@@ -115,6 +115,11 @@ fn connect(home: &Path, in_sandbox: bool) -> io::Result<UnixStream> {
         .process_group(0)
         .spawn()?;
     let listening = server.stdout.take().expect("the server's stdout is piped");
-    BufReader::new(listening).read_line(&mut String::new())?;
+    if BufReader::new(listening).read_line(&mut String::new())? == 0 {
+        let _ = server.wait();
+        let logged = std::fs::read_to_string(&log)?;
+        let why = logged.rsplit_once(" workit server: ").map_or("", |(_, why)| why.trim_end());
+        return Err(io::Error::other(format!("the server did not start: {why}\nsee {}", log.display())));
+    }
     UnixStream::connect(&socket).map_err(|error| io::Error::new(error.kind(), format!("no server started; see {}", log.display())))
 }

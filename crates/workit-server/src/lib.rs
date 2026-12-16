@@ -56,6 +56,8 @@ pub enum Error {
     Sql(#[from] rusqlite::Error),
     #[error(transparent)]
     Migration(#[from] rusqlite_migration::Error),
+    #[error("{0} holds a database this workit cannot open: {1}")]
+    Database(PathBuf, String),
     #[error("stored {0:?} is not readable")]
     Unreadable(String),
     #[error("the database does not match the state: {0}")]

@@ -62,11 +62,28 @@ pub struct Store {
     connection: Connection,
 }
 
+/// Why the database could not be opened, without the SQL it ran.
+fn reason(error: Error) -> String {
+    let sql = match error {
+        Error::Sql(error) | Error::Migration(rusqlite_migration::Error::RusqliteError { err: error, .. }) => error,
+        error => return error.to_string(),
+    };
+    match sql {
+        rusqlite::Error::SqlInputError { msg, .. } => msg,
+        error => error.to_string(),
+    }
+}
+
 impl Store {
     /// Opens the database at `path`, bringing its schema up to this build's
     /// first, after a copy of it as it was, `<path>.v<version>`. A database
     /// a later build migrated is refused.
     pub fn open(path: &Path) -> Result<Store, Error> {
+        let connection = Self::migrated(path).map_err(|error| Error::Database(path.to_owned(), reason(error)))?;
+        Ok(Store { connection })
+    }
+
+    fn migrated(path: &Path) -> Result<Connection, Error> {
         let mut connection = Connection::open(path)?;
         let version: u32 = connection.pragma_query_value(None, "user_version", |row| row.get(0))?;
         if (1..MIGRATIONS.len()).contains(&(version as usize)) {
@@ -75,7 +92,7 @@ impl Store {
         connection.pragma_update(None, "foreign_keys", false)?;
         Migrations::from_slice(MIGRATIONS).to_latest(&mut connection)?;
         connection.pragma_update(None, "foreign_keys", true)?;
-        Ok(Store { connection })
+        Ok(connection)
     }
 
     pub fn load(&self) -> Result<State, Error> {
@@ -478,6 +495,16 @@ mod tests {
         let path = dir.path().join("workit.db");
         drop(Store::open(&path).unwrap());
         Connection::open(&path).unwrap().pragma_update(None, "user_version", MIGRATIONS.len() as u32 + 1).unwrap();
-        assert!(matches!(Store::open(&path), Err(Error::Migration(_))));
+        assert!(matches!(Store::open(&path), Err(Error::Database(..))));
+    }
+
+    #[test]
+    fn a_database_from_before_the_migrations_is_refused_by_its_path_and_cause() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("workit.db");
+        Connection::open(&path).unwrap().execute("CREATE TABLE projects (name TEXT)", []).unwrap();
+        let refused = Store::open(&path).err().unwrap().to_string();
+        assert!(refused.starts_with(&format!("{} holds a database this workit cannot open: ", path.display())), "{refused}");
+        assert!(refused.contains("already exists") && !refused.contains("CREATE TABLE"), "{refused}");
     }
 }

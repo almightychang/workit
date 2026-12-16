@@ -51,9 +51,9 @@ pub fn stop(home: &Path) -> Result<bool, Error> {
 }
 
 /// Serves `home` until the process is killed; `run` carries out one command.
-/// Only one server runs per home: a second one finds the lock taken. Once
-/// its socket is bound it says so on stdout, and a client may connect while
-/// it starts.
+/// Only one server runs per home: a second one finds the lock taken. A
+/// client may connect once its socket is bound; it says so on stdout once
+/// it has started and serves, and ends without a word if it cannot.
 pub fn serve(
     home: PathBuf,
     programs: Programs,
@@ -62,11 +62,11 @@ pub fn serve(
     std::fs::create_dir_all(workit_protocol::socket_folder(&home))?;
     let socket = workit_protocol::socket(&home);
     let (_lock, listener) = claim(&home, &socket)?;
-    println!("workit server listens at {}", socket.display());
 
     let (started, start) = mpsc::channel();
     thread::spawn(move || event_loop(home, programs, run, started));
     let (inbox, terminals) = start.recv().expect("the event loop thread reports how it started")?;
+    println!("workit server listens at {}", socket.display());
     let build = workit_protocol::build()?;
     let runtime = tokio::runtime::Builder::new_current_thread().enable_io().build()?;
     runtime.block_on(async {

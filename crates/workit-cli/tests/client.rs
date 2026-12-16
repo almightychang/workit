@@ -40,6 +40,19 @@ fn server_stop_ends_the_server_the_client_started() {
 }
 
 #[test]
+fn a_server_that_cannot_start_says_why_to_the_client() {
+    let data = tempfile::tempdir().unwrap();
+    std::fs::create_dir(data.path().join("workit")).unwrap();
+    std::fs::write(data.path().join("workit/workit.db"), "not a database, but long enough to be read as one's header").unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_workit")).arg("list").env("XDG_DATA_HOME", data.path()).output().unwrap();
+
+    assert!(!output.status.success());
+    let said = String::from_utf8_lossy(&output.stderr);
+    assert!(said.contains("the server did not start: "), "{said}");
+    assert!(said.contains("workit.db"), "the client names what kept the server from starting: {said}");
+}
+
+#[test]
 fn a_client_of_another_build_is_refused_until_the_server_restarts() {
     let data = tempfile::tempdir().unwrap();
     let other = data.path().join("other-build");
