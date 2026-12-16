@@ -156,7 +156,7 @@ pub fn finish(state: &mut Workit, id: WorkId, now: Timestamp) -> Result<(), Refu
     }
     let mut done = state.work(&id)?.clone();
     done.status = Status::Done;
-    work::apply(state, &Actor::Outside, id.clone(), done)?;
+    work::apply(state, &Actor::System, id.clone(), done)?;
     let merged = state.links.iter().filter(|(work, thread)| *work == id && state.snapshots[thread].state == State::Merged);
     let updates = merged.map(|(_, thread)| (thread.clone(), Change::State { from: State::Open, to: State::Merged })).collect();
     inbox::finished(state, id, updates, now);
@@ -406,12 +406,13 @@ mod tests {
     }
 
     #[test]
-    fn a_running_agent_keeps_its_work_from_finishing() {
+    fn a_work_finishes_while_its_agent_runs() {
         let mut state = in_review();
         observe(&mut state, THREAD.into(), snapshot(State::Merged, 0, None));
         state.sessions.insert(crate::Agent::Work("a".into()), "s".into());
         state.running.insert(crate::Agent::Work("a".into()), "x".into());
-        assert!(finish(&mut state, "a".into(), Timestamp::UNIX_EPOCH).is_err());
+        finish(&mut state, "a".into(), Timestamp::UNIX_EPOCH).unwrap();
+        assert_eq!(state.works[&WorkId::from("a")].status, Status::Done);
     }
 
     #[test]

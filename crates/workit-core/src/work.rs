@@ -77,11 +77,12 @@ impl Relation {
 }
 
 /// Where a request comes from, as the server tells: from outside every
-/// sandbox, or from inside one.
+/// sandbox, from inside one, or from workit itself, on what it saw.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Actor {
     Outside,
     Inside(SandboxId),
+    System,
 }
 
 pub fn create(state: &mut State, id: WorkId, work: Work) -> Result<(), Refused> {
@@ -93,7 +94,7 @@ pub fn create(state: &mut State, id: WorkId, work: Work) -> Result<(), Refused> 
 }
 
 /// Takes the Work's facts in place of the current ones. While its agent
-/// runs, only the Work's own sandboxes may change them; while it has a
+/// runs, only the Work's own sandboxes or workit itself may change them; while it has a
 /// workspace it stays in its project; a finished Work only reopens.
 /// Finishing it releases the Work if nothing holds it.
 pub fn apply(state: &mut State, actor: &Actor, id: WorkId, work: Work) -> Result<(), Refused> {
@@ -102,7 +103,7 @@ pub fn apply(state: &mut State, actor: &Actor, id: WorkId, work: Work) -> Result
     if current.status.is_finished() && work.status.is_finished() {
         return Err(refused!("{id} is finished; reopen it first"));
     }
-    if !state.is_idle(&Agent::Work(id.clone())) && !is_inside(state, actor, &id) {
+    if !state.is_idle(&Agent::Work(id.clone())) && !is_inside(state, actor, &id) && *actor != Actor::System {
         return Err(refused!("{id}'s agent is running; change it from one of its sandboxes"));
     }
     project::check_known(state, work.project.as_ref())?;
