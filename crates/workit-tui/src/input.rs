@@ -68,6 +68,7 @@ pub fn input(app: &App, event: Event, area: Rect, now: Instant) -> Option<Input>
             KeyCode::Left => Some(Input::Left),
             KeyCode::Right => Some(Input::Right),
             KeyCode::Char(' ') if key.modifiers.is_empty() => Some(Input::Desk),
+            KeyCode::Backspace => Some(Input::Back),
             _ => None,
         }),
         Event::Mouse(mouse) => {

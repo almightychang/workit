@@ -21,9 +21,10 @@ use tokio::task::AbortHandle;
 use tokio::time::{MissedTickBehavior, interval};
 use workit_core::Agent;
 use workit_protocol::{Ask, Command, Reply};
-use workit_tui::{App, Effect, Response, Subscription, view};
+use workit_tui::{App, Effect, Problem, Response, Subscription, view};
 
 use crate::client::{Link, Server, unexpected};
+use crate::doctor;
 
 const OVERVIEW_EVERY: Duration = Duration::from_millis(500);
 const SCREEN_EVERY: Duration = Duration::from_millis(33);
@@ -32,20 +33,22 @@ const DRAW_EVERY: Duration = Duration::from_millis(100);
 
 pub fn run(home: &Path) -> io::Result<u8> {
     let build = Server::connect(home, false)?.build();
+    let problems = doctor::problems();
     let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build()?;
     let mut terminal = ratatui::init();
     execute!(io::stdout(), EnableMouseCapture, EnableBracketedPaste)?;
     let ran = runtime.block_on(async {
         let (shell, rx) = Shell::new(home, build);
-        drive(&mut terminal, shell, rx).await
+        drive(&mut terminal, shell, rx, problems).await
     });
     execute!(io::stdout(), DisableMouseCapture, DisableBracketedPaste)?;
     ratatui::restore();
     ran.map(|()| 0)
 }
 
-async fn drive(terminal: &mut DefaultTerminal, mut shell: Shell, mut rx: mpsc::UnboundedReceiver<io::Result<Response>>) -> io::Result<()> {
+async fn drive(terminal: &mut DefaultTerminal, mut shell: Shell, mut rx: mpsc::UnboundedReceiver<io::Result<Response>>, problems: Vec<Problem>) -> io::Result<()> {
     let mut app = App::default();
+    app.problems = problems;
     let started = Instant::now();
     let mut keys = read_keys();
     let mut draw = interval(DRAW_EVERY);

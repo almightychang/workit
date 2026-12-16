@@ -26,6 +26,38 @@ pub enum Tab {
     Agents,
 }
 
+/// The pages a person sees before their first Work: what a Work is, how
+/// Works are done, and where to start. Space turns them, and opens the Desk
+/// from the last.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Page {
+    Work,
+    Flow,
+    Start,
+}
+
+impl Page {
+    pub const ALL: [Page; 3] = [Page::Work, Page::Flow, Page::Start];
+
+    fn next(self) -> Option<Page> {
+        Page::ALL.into_iter().skip_while(|page| *page != self).nth(1)
+    }
+
+    fn back(self) -> Page {
+        Page::ALL.into_iter().take_while(|page| *page != self).last().unwrap_or(self)
+    }
+}
+
+/// Something workit needs that this machine lacks, as the doctor found it,
+/// and how to get it. One that blocks keeps every agent from running, the
+/// Desk's too.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Problem {
+    pub what: &'static str,
+    pub fix: &'static str,
+    pub blocks: bool,
+}
+
 #[derive(Debug, PartialEq)]
 pub enum Input {
     Up,
@@ -40,8 +72,11 @@ pub enum Input {
     Close,
     /// What a person does with the selected item, one it offers.
     Act(Act),
-    /// Brings up the Desk over the TUI.
+    /// Brings up the Desk over the TUI, or turns to the next page before the
+    /// first Work.
     Desk,
+    /// Turns back to the page before.
+    Back,
     /// The answer to a question the app asked.
     Answer(bool),
     Quit,
@@ -168,6 +203,9 @@ pub struct App {
     /// Works moved by dragging that the server does not show moved yet:
     /// where each was, and where it went.
     moves: BTreeMap<String, (Status, Status)>,
+    /// The page shown while the server shows no Work.
+    pub page: Option<Page>,
+    pub problems: Vec<Problem>,
 }
 
 /// How many lines of what an agent last said the Inbox shows.
@@ -318,10 +356,11 @@ impl App {
             }
             Input::Close => self.details = None,
             Input::Act(act) => return self.act(act),
-            Input::Desk => match &self.desk {
-                Some(desk) => self.enter(desk.sandbox.clone(), None),
-                None => self.notice = Some("the Desk is starting".into()),
+            Input::Desk => match self.page.and_then(Page::next) {
+                Some(next) => self.page = Some(next),
+                None => self.open_desk(),
             },
+            Input::Back => self.page = self.page.map(Page::back),
             Input::Answer(yes) => {
                 let pausing = self.pausing.take();
                 return pausing.filter(|_| yes).map(Effect::Stop).into_iter().collect();
@@ -358,10 +397,24 @@ impl App {
         Vec::new()
     }
 
+    fn open_desk(&mut self) {
+        if let Some(problem) = self.problems.iter().find(|problem| problem.blocks) {
+            self.notice = Some(format!("no agent runs without {}; {}", problem.what, problem.fix));
+            return;
+        }
+        match &self.desk {
+            Some(desk) => self.enter(desk.sandbox.clone(), None),
+            None => self.notice = Some("the Desk is starting".into()),
+        }
+    }
+
     /// Takes the server's latest Desk and Works, keeping the selection on one
     /// shown, and starts the Desk once each time it is found not running.
+    /// The pages before the first Work stay where they were turned to, and
+    /// go with it.
     fn show(&mut self, overview: Overview) -> Vec<Effect> {
         (self.lines, self.desk) = (overview.works, overview.desk);
+        self.page = if self.lines.is_empty() { Some(self.page.unwrap_or(Page::Work)) } else { None };
         let shown = |lines: &[Line], work: &str, to: Status| lines.iter().any(|line| line.id == work && line.status == to);
         self.moves.retain(|work, (_, to)| !shown(&self.lines, work, *to));
         for (work, (_, to)) in self.moves.clone() {
@@ -764,8 +817,9 @@ pub(crate) mod tests {
     fn the_desk_starts_once_each_time_it_is_found_stopped() {
         let mut app = app();
         let desk = || Agent { sandbox: "x-desk".into(), program: "claude".into(), running: 0, status: None };
-        let stopped = || Overview { desk: None, works: Vec::new() };
-        let running = || Overview { desk: Some(desk()), works: Vec::new() };
+        let works = app.lines.clone();
+        let stopped = || Overview { desk: None, works: works.clone() };
+        let running = || Overview { desk: Some(desk()), works: works.clone() };
 
         assert_eq!(app.receive(Response::Overview(stopped())), [Effect::LaunchDesk]);
         assert_eq!(app.receive(Response::Overview(stopped())), [], "not again while the first start is on its way");
@@ -774,6 +828,44 @@ pub(crate) mod tests {
         assert!(app.desk_focused());
         app.update(Input::Leave);
         assert_eq!(app.receive(Response::Overview(stopped())), [Effect::LaunchDesk], "the Desk ended, so it starts again");
+    }
+
+    #[test]
+    fn before_the_first_work_space_turns_the_pages_then_opens_the_desk() {
+        let mut app = App::default();
+        let desk = Agent { sandbox: "x-desk".into(), program: "claude".into(), running: 0, status: None };
+        app.receive(Response::Overview(Overview { desk: Some(desk), works: Vec::new() }));
+        assert_eq!(app.page, Some(Page::Work));
+
+        app.update(Input::Back);
+        assert_eq!(app.page, Some(Page::Work), "there is nothing before the first");
+        app.update(Input::Desk);
+        assert_eq!(app.page, Some(Page::Flow));
+        app.update(Input::Back);
+        assert_eq!(app.page, Some(Page::Work), "Backspace turns back");
+        for _ in Page::ALL {
+            app.update(Input::Desk);
+        }
+        assert!(app.desk_focused(), "the last page opens the Desk");
+
+        app.update(Input::Leave);
+        assert_eq!(app.page, Some(Page::Start), "coming back finds the page it left");
+        app.receive(Response::Overview(Overview { desk: None, works: vec![line("first", Status::Inbound, None)] }));
+        assert_eq!(app.page, None, "the first Work ends the pages");
+    }
+
+    #[test]
+    fn the_desk_stays_shut_while_a_problem_keeps_agents_from_running() {
+        let mut app = app();
+        app.desk = Some(Agent { sandbox: "x-desk".into(), program: "claude".into(), running: 0, status: None });
+        app.problems = vec![Problem { what: "bwrap", fix: "install it", blocks: true }];
+        app.update(Input::Desk);
+        assert!(!app.desk_focused());
+        assert_eq!(app.notice.as_deref(), Some("no agent runs without bwrap; install it"));
+
+        app.problems = vec![Problem { what: "a token", fix: "log in", blocks: false }];
+        app.update(Input::Desk);
+        assert!(app.desk_focused(), "one that does not block lets it open");
     }
 
     #[test]

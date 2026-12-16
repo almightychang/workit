@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 mod client;
+mod doctor;
 mod markdown;
 mod query;
 mod tui;
@@ -110,6 +111,8 @@ enum Command {
     Poke { sandbox: String, message: String },
     /// Print the full guide for humans and agents
     Tutorial,
+    /// Check what workit needs from this machine, as the server sees it
+    Doctor,
 }
 
 #[derive(Subcommand)]
@@ -360,6 +363,14 @@ fn execute(
             workit_server::log!("{sender} poked {sandbox}");
         }
         Command::Tutorial => write!(out, "{TUTORIAL}")?,
+        Command::Doctor => {
+            for (problem, met) in doctor::examine() {
+                match met {
+                    true => writeln!(out, "✓ {}", problem.what)?,
+                    false => writeln!(out, "✗ {} — {}", problem.what, problem.fix)?,
+                }
+            }
+        }
     }
     Ok(())
 }

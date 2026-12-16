@@ -13,12 +13,13 @@ use workit_core::work::Status;
 use workit_protocol::{Change, Checks, Frame, Line, RequiredAction, Thread, ThreadState, Workspace, ordered};
 
 use crate::app::{App, Attention, COLUMNS, Details, OPEN, Tab, attention, attention_of};
+use crate::landing;
 use crate::tree::{Earlier, lineage};
 
-const WAITING: Color = Color::Yellow;
+pub(crate) const WAITING: Color = Color::Yellow;
 const WORKING: Color = Color::Green;
-const BLOCKED: Color = Color::Red;
-const DIM: Color = Color::DarkGray;
+pub(crate) const BLOCKED: Color = Color::Red;
+pub(crate) const DIM: Color = Color::DarkGray;
 /// The Works column a dragged Work would move to.
 const TARGET: Color = Color::Yellow;
 /// Fainter than dim, for the rules between rows.
@@ -80,6 +81,10 @@ pub fn draw(screen: &mut Screen, app: &App, tick: usize) {
     draw_header(screen, app, tick, head);
     if app.desk_focused() {
         draw_desk(screen, app);
+        return;
+    }
+    if let Some(page) = app.page {
+        landing::draw(screen, app, page, body, foot);
         return;
     }
     let layout = layout(app, body);

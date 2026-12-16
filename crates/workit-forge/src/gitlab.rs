@@ -37,16 +37,22 @@ pub fn pull_requests(http: &Http, repository: &Repository, branch: &str, auth: O
     Ok(listed.into_iter().map(|listed| Thread { repository: repository.clone(), kind: Kind::PullRequest, number: listed.iid }).collect())
 }
 
-/// The token `glab` reads from `GITLAB_TOKEN`, sent only to the host
-/// `GITLAB_HOST` names, gitlab.com by default, as `glab` does; another
-/// host is asked without one, which reads public projects. And whose it is.
+/// The token for the host, and whose it is; a host other than the one
+/// it is for is asked without one, which reads public projects.
 pub fn auth(http: &Http, host: &str) -> Option<Auth> {
-    let trusted = std::env::var("GITLAB_HOST").unwrap_or_else(|_| "gitlab.com".to_owned());
-    let trusted = trusted.trim_start_matches("https://").trim_end_matches('/');
-    let token = std::env::var("GITLAB_TOKEN").ok().filter(|token| !token.is_empty() && host == trusted)?;
+    let (_, token) = token().filter(|(trusted, _)| trusted == host)?;
     let mut auth = Auth { header: "PRIVATE-TOKEN", value: token, owner: None };
     auth.owner = http.fetch::<User>(&format!("https://{host}/api/v4/user"), Some(&auth)).ok().map(|user| user.username);
     Some(auth)
+}
+
+/// The token `glab` reads from `GITLAB_TOKEN`, and the one host it is sent
+/// to, as `glab` does: the one `GITLAB_HOST` names, gitlab.com by default.
+pub fn token() -> Option<(String, String)> {
+    let host = std::env::var("GITLAB_HOST").unwrap_or_else(|_| "gitlab.com".to_owned());
+    let host = host.trim_start_matches("https://").trim_end_matches('/').to_owned();
+    let token = std::env::var("GITLAB_TOKEN").ok().filter(|token| !token.is_empty())?;
+    Some((host, token))
 }
 
 fn project(repository: &Repository) -> String {

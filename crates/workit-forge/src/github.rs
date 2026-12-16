@@ -192,18 +192,23 @@ pub fn pull_requests(http: &Http, repository: &Repository, branch: &str, auth: O
     Ok(pulls.into_iter().map(|pull| Thread { repository: repository.clone(), kind: Kind::PullRequest, number: pull.number }).collect())
 }
 
-/// The token `gh` uses for the host: its environment variables first, as
-/// `gh` reads them, then what `gh auth login` stored; and whose it is.
+/// The token `gh` uses for the host, and whose it is.
 pub fn auth(http: &Http, host: &str) -> Option<Auth> {
+    let token = token(host)?;
+    let mut auth = Auth { header: "Authorization", value: format!("Bearer {token}"), owner: None };
+    auth.owner = http.fetch::<User>(&format!("{}/user", api(host)), Some(&auth)).ok().map(|user| user.login);
+    Some(auth)
+}
+
+/// The token `gh` uses for the host: its environment variables first, as
+/// `gh` reads them, then what `gh auth login` stored.
+pub fn token(host: &str) -> Option<String> {
     let variables = match host {
         "github.com" => ["GH_TOKEN", "GITHUB_TOKEN"],
         _ => ["GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN"],
     };
     let token = variables.iter().find_map(|variable| std::env::var(variable).ok().filter(|token| !token.is_empty()));
-    let token = token.or_else(|| stored_token(host))?;
-    let mut auth = Auth { header: "Authorization", value: format!("Bearer {token}"), owner: None };
-    auth.owner = http.fetch::<User>(&format!("{}/user", api(host)), Some(&auth)).ok().map(|user| user.login);
-    Some(auth)
+    token.or_else(|| stored_token(host))
 }
 
 fn stored_token(host: &str) -> Option<String> {

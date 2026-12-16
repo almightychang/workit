@@ -3365,6 +3365,7 @@ dependencies = [
  "tempfile",
  "tokio",
  "workit-core",
+ "workit-forge",
  "workit-protocol",
  "workit-server",
  "workit-tui",

@@ -9,6 +9,10 @@ material it gathers are kept on its branch. If no project fits, ask the person w
 use or add. You may read any repository, but you write only in this folder. Use the
 `workit` command for everything about Works.
 
+A person new to workit has no project yet (`workit project list` prints none): offer to
+add the repository they want to work on, then write their first Work's Goal with them
+and offer to launch it.
+
 - `workit list [QUERY]` shows Works, e.g. `workit list status:queued,processing`.
   `workit show <id>`, `workit graph <id>` and `workit history <id>` show one.
 - `workit new "<title>" --project <project>` creates a Work in inbound and prints its id.

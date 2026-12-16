@@ -68,6 +68,12 @@ fn by_others<'a>(auth: Option<&Auth>, authors: impl IntoIterator<Item = Option<&
     authors.into_iter().filter(|author| owner.is_none() || *author != owner).count() as u32
 }
 
+/// Whether there is a token for github.com or for a GitLab host, without
+/// which a private repository's threads cannot be read.
+pub fn signed_in() -> bool {
+    github::token("github.com").is_some() || gitlab::token().is_some()
+}
+
 pub struct Forge {
     http: Http,
     /// Each host's token and whose it is, read once; none to ask without
