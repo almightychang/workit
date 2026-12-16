@@ -104,19 +104,19 @@ pub fn draw(screen: &mut Screen, app: &App, tick: usize) {
 
 /// The Desk, in place of the list, as a view of its own.
 fn draw_desk(screen: &mut Screen, app: &App) {
-    let area = desk_area(screen.area());
-    let keys = Text::styled(" [^Space] back ", DIM).right_aligned();
-    let block = Block::bordered().border_type(BorderType::Rounded).border_style(Style::new().fg(Color::Cyan)).title(" Desk ").title(keys);
+    let [_, _, foot] = areas(screen.area());
+    let block = Block::bordered().border_type(BorderType::Rounded).border_style(Style::new().fg(Color::Cyan)).title(" Desk ");
     if let Some(frame) = &app.screen {
         paint(screen, frame, sandbox_area(app, screen.area()), app.selection);
     }
-    screen.render_widget(block, area);
+    screen.render_widget(block, desk_area(screen.area()));
+    screen.render_widget(Text::styled("[^Space] back", DIM), foot);
 }
 
-/// Everything under the header.
+/// Everything between the header and the footer.
 fn desk_area(screen: Rect) -> Rect {
-    let [head, _, _] = areas(screen);
-    Rect { y: head.bottom() + 1, height: screen.bottom().saturating_sub(head.bottom() + 1), ..head }
+    let [head, _, foot] = areas(screen);
+    Rect { y: head.bottom() + 1, height: foot.y.saturating_sub(head.bottom() + 1), ..head }
 }
 
 /// The Work's ticket over most of the screen: where it stands and the
