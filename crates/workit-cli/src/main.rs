@@ -116,6 +116,8 @@ enum Command {
 enum ProjectCommand {
     /// Clone a git repository, from a URL or a local path, as a project
     Add { name: ProjectName, url: String },
+    /// Print the projects, one per line: name, url
+    List,
 }
 
 fn rules() -> String {
@@ -210,6 +212,14 @@ fn execute(
             let url = if Path::new(&url).is_relative() && local.exists() { local.display().to_string() } else { url };
             let project = Project { name, url: url.as_str().into() };
             workit.request(Action::AddProject { id: ProjectId::new(), project })?;
+        }
+        Command::Project(ProjectCommand::List) => {
+            let state = workit.load()?;
+            let mut projects: Vec<&Project> = state.projects.values().collect();
+            projects.sort_by_key(|project| &project.name);
+            for project in projects {
+                writeln!(out, "{}\t{}", project.name, project.url)?;
+            }
         }
         Command::New { title, project } => {
             check_one_line(&title)?;

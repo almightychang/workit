@@ -11,7 +11,8 @@ write only in this folder. Use the `workit` command for everything about Works.
 - `workit list [QUERY]` shows Works, e.g. `workit list status:queued,processing`.
   `workit show <id>`, `workit graph <id>` and `workit history <id>` show one.
 - `workit new "<title>" --project <project>` creates a Work in inbound and prints its id.
-  `workit project add <name> <url>` adds a repository.
+  `workit project list` shows the projects; `workit project add <name> <url>` adds a
+  repository, from a URL or a local path.
 - `workit edit <id>` sets a Work's fields: `--status` (inbound, queued, processing,
   outbound, done), `--title`, `--body -` from stdin, `--project`, and
   `--blocked-by` or `--derives-from` with comma-separated ids.
