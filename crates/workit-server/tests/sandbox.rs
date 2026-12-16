@@ -266,6 +266,7 @@ fn the_mouse_reaches_a_program_only_once_it_asks_for_the_mouse() {
     wait_for_screen(&workit, &sandbox, "You are the Desk");
     let click = Mouse { action: MouseAction::Press, button: Some(MouseButton::Left), col: 2, row: 3 };
     workit.mouse(&sandbox, click).unwrap();
+    assert!(!workit.screen(&sandbox, 80, 24).unwrap().mouse, "a screen says the mouse is free for a person's selection");
     let asks_and_reads = "stty raw -echo; printf '\\033[?1000h\\033[?1006h'; dd bs=1 count=9 of=heard 2>/dev/null\n";
     workit.input(&sandbox, asks_and_reads.as_bytes().to_vec()).unwrap();
 
@@ -273,6 +274,7 @@ fn the_mouse_reaches_a_program_only_once_it_asks_for_the_mouse() {
     let read = || std::fs::read(&heard).unwrap_or_default();
     assert!(eventually(|| workit.mouse(&sandbox, click).is_ok() && read().len() == 9), "{}", screen_text(&workit, &sandbox));
     assert_eq!(read(), b"\x1b[<0;3;4M", "a left press at the third column of the fourth row, in SGR");
+    assert!(workit.screen(&sandbox, 80, 24).unwrap().mouse, "and then that the program reads it");
 }
 
 /// Every process the one at `root` started, and theirs, in the order /proc lists them.

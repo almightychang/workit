@@ -3,10 +3,11 @@
 //! terminal's events to `workit_tui`, and carries out the `Effect`s it
 //! returns.
 
-use std::io;
+use std::io::{self, Write};
 use std::path::Path;
 use std::time::{Duration, Instant};
 
+use base64::Engine;
 use ratatui::DefaultTerminal;
 use ratatui::crossterm::event::{self, DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste, EnableMouseCapture};
 use ratatui::crossterm::execute;
@@ -118,6 +119,11 @@ fn perform(app: &mut App, server: &mut Server, effect: Effect) -> io::Result<boo
             Reply::Done | Reply::Refused(_) => {}
             other => return Err(unexpected(other)),
         },
+        Effect::Copy(text) => {
+            let encoded = base64::engine::general_purpose::STANDARD.encode(text);
+            write!(io::stdout(), "\x1b]52;c;{encoded}\x07")?;
+            io::stdout().flush()?;
+        }
         Effect::Mouse { sandbox, mouse } => match server.ask(Ask::Mouse { sandbox, mouse })? {
             Reply::Done | Reply::Refused(_) => {}
             other => return Err(unexpected(other)),

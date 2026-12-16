@@ -4,7 +4,7 @@
 use std::time::{Duration, Instant};
 
 use workit_core::work::Status;
-use workit_protocol::{Agent, Frame, Line, Mouse, Overview, ProgramStatus, Report, RequiredAction, Ticket};
+use workit_protocol::{Agent, Frame, Line, Mouse, MouseAction, MouseButton, Overview, ProgramStatus, Report, RequiredAction, Ticket};
 
 use ratatui::crossterm::event::KeyCode;
 
@@ -72,6 +72,8 @@ pub enum Effect {
     Dismiss(String),
     /// Opens a person's shell in the Work's workspace, and moves there.
     OpenShell(String),
+    /// Puts the text on the clipboard of the terminal the TUI runs in.
+    Copy(String),
     Type { sandbox: String, bytes: Vec<u8> },
     Mouse { sandbox: String, mouse: Mouse },
     Quit,
@@ -100,6 +102,9 @@ pub struct App {
     /// The Work whose sandboxes are beside the one a person interacts with;
     /// none for the Desk.
     pub interacting_in: Option<String>,
+    /// The cells a person dragged over on a screen whose program left the
+    /// mouse alone: where the drag began and where it is.
+    pub selection: Option<((u16, u16), (u16, u16))>,
     pub screen: Option<Frame>,
     pub notice: Option<String>,
     /// The Work whose working agent waits for a yes before it is paused.
@@ -217,8 +222,10 @@ impl App {
                 }
             }
             Input::Type(bytes) => {
+                self.selection = None;
                 return self.interacting.clone().map(|sandbox| Effect::Type { sandbox, bytes }).into_iter().collect();
             }
+            Input::Mouse(mouse) if self.screen.as_ref().is_some_and(|frame| !frame.mouse) => return self.select_text(mouse),
             Input::Mouse(mouse) => {
                 return self.interacting.clone().map(|sandbox| Effect::Mouse { sandbox, mouse }).into_iter().collect();
             }
@@ -232,7 +239,7 @@ impl App {
                 }
                 self.notice = Some("the sandbox closed".into());
             }
-            Input::Leave => (self.interacting, self.interacting_in, self.screen) = (None, None, None),
+            Input::Leave => (self.interacting, self.interacting_in, self.screen, self.selection) = (None, None, None, None),
         }
         Vec::new()
     }
@@ -249,7 +256,26 @@ impl App {
 
     /// Interacts with the sandbox, a Work's or the Desk's.
     pub fn enter(&mut self, sandbox: String, work: Option<String>) {
-        (self.interacting, self.interacting_in, self.screen) = (Some(sandbox), work, None);
+        (self.interacting, self.interacting_in, self.screen, self.selection) = (Some(sandbox), work, None, None);
+    }
+
+    /// The left button selects text as a terminal does, where the program
+    /// left the mouse alone: a press starts over, a drag stretches it, and
+    /// letting go copies it. A click selects nothing.
+    fn select_text(&mut self, mouse: Mouse) -> Vec<Effect> {
+        let at = (mouse.col, mouse.row);
+        match (mouse.action, mouse.button) {
+            (MouseAction::Press, Some(MouseButton::Left)) => self.selection = Some((at, at)),
+            (MouseAction::Motion, Some(MouseButton::Left)) => self.selection = self.selection.map(|(from, _)| (from, at)),
+            (MouseAction::Release, _) => {
+                let Some((from, _)) = self.selection else { return Vec::new() };
+                self.selection = (from != at).then_some((from, at));
+                let text = self.selection.zip(self.screen.as_ref()).map(|((from, to), frame)| frame.text(from, to));
+                return text.map(Effect::Copy).into_iter().collect();
+            }
+            _ => {}
+        }
+        Vec::new()
     }
 
     /// The sandboxes open in the Work a person interacts in: its agent's,
@@ -448,7 +474,7 @@ pub(crate) mod tests {
             row.resize(30, workit_protocol::Cell::default());
             row
         });
-        let screen = Frame { cols: 30, rows: text.len() as u16, cells: cells.collect(), cursor: None };
+        let screen = Frame { cols: 30, rows: text.len() as u16, cells: cells.collect(), cursor: None, mouse: false };
         let mut app = app();
         app.peeked("x".into(), &screen);
         let said = ["● Fixed the test.", "The store test races.", "Shall I fix it?"].map(String::from).to_vec();
@@ -575,6 +601,29 @@ pub(crate) mod tests {
 
         app.update(Input::Desk);
         assert_eq!(app.interacting_in, None, "the Desk has no workspace for shells");
+    }
+
+    #[test]
+    fn a_drag_selects_and_copies_text_unless_the_program_reads_the_mouse() {
+        let mut app = app();
+        app.enter("x-long".into(), Some("long".into()));
+        let cells = "hello world".chars().map(|text| workit_protocol::Cell { text: text.into(), ..Default::default() }).collect();
+        app.screen = Some(Frame { cols: 11, rows: 1, cells, cursor: None, mouse: false });
+        let left = |action, col| Input::Mouse(Mouse { action, button: Some(MouseButton::Left), col, row: 0 });
+        let release = |col| Input::Mouse(Mouse { action: MouseAction::Release, button: None, col, row: 0 });
+
+        assert_eq!(app.update(left(MouseAction::Press, 6)), []);
+        assert_eq!(app.update(left(MouseAction::Motion, 10)), []);
+        assert_eq!(app.update(release(10)), [Effect::Copy("world".into())]);
+        assert_eq!(app.selection, Some(((6, 0), (10, 0))), "it stays lit");
+        app.update(Input::Type(b"x".to_vec()));
+        assert_eq!(app.selection, None, "typing clears it");
+
+        app.update(left(MouseAction::Press, 3));
+        assert_eq!(app.update(release(3)), [], "a click copies nothing");
+
+        app.screen.as_mut().unwrap().mouse = true;
+        assert!(matches!(app.update(left(MouseAction::Press, 3))[..], [Effect::Mouse { .. }]), "the program's own");
     }
 
     #[test]

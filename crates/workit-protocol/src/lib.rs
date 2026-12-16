@@ -254,6 +254,8 @@ pub struct Frame {
     pub rows: u16,
     pub cells: Vec<Cell>,
     pub cursor: Option<(u16, u16)>,
+    /// The program asked for the mouse, so a drag is its own to read.
+    pub mouse: bool,
 }
 
 impl Frame {
@@ -269,6 +271,27 @@ impl Frame {
         lines.truncate(written);
         lines
     }
+
+    /// The text from one cell to another, as a terminal selects it: the rest
+    /// of the first row, the rows between, and the last row up to the cell,
+    /// each row's trailing blanks dropped. Cells are `(col, row)`, in either
+    /// order.
+    pub fn text(&self, from: (u16, u16), to: (u16, u16)) -> String {
+        let [(first_col, first_row), (last_col, last_row)] = ordered(from, to);
+        let rows = (first_row..=last_row.min(self.rows.saturating_sub(1))).map(|row| {
+            let start = if row == first_row { first_col } else { 0 };
+            let end = if row == last_row { last_col.min(self.cols.saturating_sub(1)) } else { self.cols.saturating_sub(1) };
+            let at = |col: u16| &self.cells[usize::from(row) * usize::from(self.cols) + usize::from(col)];
+            let cells = (start..=end).map(at).filter(|cell| !cell.spacer);
+            cells.map(|cell| if cell.text.is_empty() { " " } else { &cell.text }).collect::<String>().trim_end().to_owned()
+        });
+        rows.collect::<Vec<_>>().join("\n")
+    }
+}
+
+/// Two cells, the one that comes first on the screen first.
+pub fn ordered(a: (u16, u16), b: (u16, u16)) -> [(u16, u16); 2] {
+    if (a.1, a.0) <= (b.1, b.0) { [a, b] } else { [b, a] }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -305,4 +328,24 @@ pub fn receive<T: DeserializeOwned>(from: &mut impl Read) -> io::Result<T> {
     let mut body = vec![0; u32::from_le_bytes(length) as usize];
     from.read_exact(&mut body)?;
     decode(&body)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn frame(rows: &[&str]) -> Frame {
+        let cols = rows.iter().map(|row| row.chars().count()).max().unwrap_or(0) as u16;
+        let cell = |text: char| Cell { text: if text == ' ' { String::new() } else { text.into() }, ..Cell::default() };
+        let cells = rows.iter().flat_map(|row| row.chars().chain(std::iter::repeat(' ')).take(usize::from(cols)).map(cell)).collect();
+        Frame { cols, rows: rows.len() as u16, cells, cursor: None, mouse: false }
+    }
+
+    #[test]
+    fn selected_text_runs_from_cell_to_cell_like_a_terminals() {
+        let screen = frame(&["first line  ", "second", "third line"]);
+        assert_eq!(screen.text((6, 0), (4, 2)), "line\nsecond\nthird", "rows end without their blanks");
+        assert_eq!(screen.text((4, 2), (6, 0)), "line\nsecond\nthird", "dragged backwards");
+        assert_eq!(screen.text((0, 1), (2, 1)), "sec");
+    }
 }

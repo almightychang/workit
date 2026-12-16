@@ -18,6 +18,7 @@ jiff = { workspace = true, features = ["tz-system"] }
 serde.workspace = true
 serde-saphyr.workspace = true
 ratatui.workspace = true
+base64 = "0.22"
 
 [dev-dependencies]
 tempfile.workspace = true

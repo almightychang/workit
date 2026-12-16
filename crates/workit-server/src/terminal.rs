@@ -271,7 +271,7 @@ impl Painter {
                 });
             }
         }
-        Ok(Frame { cols, rows, cells, cursor })
+        Ok(Frame { cols, rows, cells, cursor, mouse: screen.is_mouse_tracking()? })
     }
 }
 

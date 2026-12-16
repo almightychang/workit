@@ -10,7 +10,7 @@ use ratatui::widgets::{
     Block, BorderType, Cell, Clear, Padding, Paragraph, Row, Scrollbar, ScrollbarOrientation, ScrollbarState, Table, TableState, Tabs, Wrap,
 };
 use workit_core::work::Status;
-use workit_protocol::{Change, Checks, Frame, Line, RequiredAction, Thread, ThreadState, Workspace};
+use workit_protocol::{Change, Checks, Frame, Line, RequiredAction, Thread, ThreadState, Workspace, ordered};
 
 use crate::app::{App, Attention, COLUMNS, Details, OPEN, Tab, attention, attention_of};
 use crate::tree::{Earlier, lineage};
@@ -99,7 +99,7 @@ fn draw_desk(screen: &mut Screen, app: &App) {
     let keys = Text::styled(" [^Space] back ", DIM).right_aligned();
     let block = Block::bordered().border_type(BorderType::Rounded).border_style(Style::new().fg(Color::Cyan)).title(" Desk ").title(keys);
     if let Some(frame) = &app.screen {
-        paint(screen, frame, sandbox_area(app, screen.area()));
+        paint(screen, frame, sandbox_area(app, screen.area()), app.selection);
     }
     screen.render_widget(block, area);
 }
@@ -481,7 +481,7 @@ fn draw_interacting(screen: &mut Screen, app: &App, tick: usize) {
     let body = sandbox_area(app, screen.area());
     let foot = Rect { y: body.bottom(), height: 1, ..screen.area() };
     if let Some(frame) = &app.screen {
-        paint(screen, frame, body);
+        paint(screen, frame, body, app.selection);
     }
     let sandbox = app.interacting.clone().unwrap_or_default();
     let line = app.interacting_in.as_ref().and_then(|work| app.lines.iter().find(|line| &line.id == work));
@@ -514,8 +514,15 @@ fn draw_sidebar(screen: &mut Screen, app: &App, line: &Line, tick: usize) {
     }
 }
 
-/// Copies a sandbox's frame into the screen, cell by cell.
-fn paint(screen: &mut Screen, frame: &Frame, area: Rect) {
+/// Copies a sandbox's frame into the screen, cell by cell, the cells a
+/// person selected reversed.
+fn paint(screen: &mut Screen, frame: &Frame, area: Rect, selection: Option<((u16, u16), (u16, u16))>) {
+    let selected = |x: u16, y: u16| {
+        selection.is_some_and(|(from, to)| {
+            let [first, last] = ordered(from, to);
+            (first.1, first.0) <= (y, x) && (y, x) <= (last.1, last.0)
+        })
+    };
     let buffer = screen.buffer_mut();
     for (at, cell) in frame.cells.iter().enumerate() {
         let (x, y) = ((at % usize::from(frame.cols)) as u16, (at / usize::from(frame.cols)) as u16);
@@ -534,7 +541,7 @@ fn paint(screen: &mut Screen, frame: &Frame, area: Rect) {
             (cell.italic, Modifier::ITALIC),
             (cell.faint, Modifier::DIM),
             (cell.underline, Modifier::UNDERLINED),
-            (cell.inverse, Modifier::REVERSED),
+            (cell.inverse != selected(x, y), Modifier::REVERSED),
         ] {
             if on {
                 style = style.add_modifier(modifier);
