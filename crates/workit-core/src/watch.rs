@@ -39,20 +39,12 @@ pub enum State {
     Merged,
 }
 
-impl State {
-    pub const ALL: [State; 3] = [State::Open, State::Closed, State::Merged];
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Checks {
     Pending,
     Passed,
     /// Any check failed, even while others still run.
     Failed,
-}
-
-impl Checks {
-    pub const ALL: [Checks; 3] = [Checks::Pending, Checks::Passed, Checks::Failed];
 }
 
 /// What changed on a thread between two looks.

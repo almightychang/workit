@@ -13,6 +13,7 @@ jiff.workspace = true
 libghostty-vt.workspace = true
 portable-pty.workspace = true
 rusqlite.workspace = true
+rusqlite_migration.workspace = true
 thiserror.workspace = true
 serde_json = "1"
 rustix.workspace = true

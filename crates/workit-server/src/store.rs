@@ -16,9 +16,10 @@ use crate::{Action, Error};
 use jiff::Timestamp;
 use jiff::civil::Date;
 use rusqlite::{Connection, OptionalExtension, Row, Transaction, TransactionBehavior, params};
-use workit_core::inbox::{self, Waiting};
-use workit_core::watch::{self, Change, Snapshot};
-use workit_core::{Agent, Project, Refused, Relation, RelationKind, SandboxId, SessionId, State, Status, Url, Work, WorkId};
+use rusqlite_migration::{M, Migrations};
+use workit_core::inbox::Waiting;
+use workit_core::watch::{Change, Snapshot};
+use workit_core::{Agent, Project, Refused, Relation, RelationKind, SandboxId, SessionId, State, Url, Work, WorkId};
 
 /// What people write in a Work.
 #[derive(Debug, Clone, PartialEq)]
@@ -53,15 +54,27 @@ pub struct Version {
     pub text: Text,
 }
 
+/// Each change to the schema since the first, in order. A step once
+/// released is never edited; a later one changes what it made.
+const MIGRATIONS: &[M<'static>] = &[M::up(include_str!("migrations/1-schema.sql"))];
+
 pub struct Store {
     connection: Connection,
 }
 
 impl Store {
+    /// Opens the database at `path`, bringing its schema up to this build's
+    /// first, after a copy of it as it was, `<path>.v<version>`. A database
+    /// a later build migrated is refused.
     pub fn open(path: &Path) -> Result<Store, Error> {
-        let connection = Connection::open(path)?;
+        let mut connection = Connection::open(path)?;
+        let version: u32 = connection.pragma_query_value(None, "user_version", |row| row.get(0))?;
+        if (1..MIGRATIONS.len()).contains(&(version as usize)) {
+            connection.execute("VACUUM INTO ?1", [format!("{}.v{version}", path.display())])?;
+        }
+        connection.pragma_update(None, "foreign_keys", false)?;
+        Migrations::from_slice(MIGRATIONS).to_latest(&mut connection)?;
         connection.pragma_update(None, "foreign_keys", true)?;
-        connection.execute_batch(&schema())?;
         Ok(Store { connection })
     }
 
@@ -180,117 +193,6 @@ pub fn changed<'a, K: Ord, V: PartialEq>(
     after: &'a BTreeMap<K, V>,
 ) -> impl Iterator<Item = (&'a K, &'a V)> {
     after.iter().filter(move |(key, value)| before.get(key) != Some(value))
-}
-
-fn schema() -> String {
-    let statuses = Status::ALL.map(|status| format!("'{status}'")).join(", ");
-    let kinds = RelationKind::ALL.map(|kind| format!("'{kind}'")).join(", ");
-    let states = watch::State::ALL.map(|state| format!("'{state}'")).join(", ");
-    let checks = watch::Checks::ALL.map(|checks| format!("'{checks}'")).join(", ");
-    let actions = inbox::RequiredAction::ALL.map(|action| format!("'{action}'")).join(", ");
-    format!(
-        "
-        CREATE TABLE IF NOT EXISTS projects (
-            id   TEXT PRIMARY KEY,
-            name TEXT NOT NULL UNIQUE,
-            url  TEXT NOT NULL
-        ) STRICT;
-
-        CREATE TABLE IF NOT EXISTS works (
-            id      TEXT PRIMARY KEY,
-            project TEXT REFERENCES projects,  -- projectsAreKnown
-            status  TEXT NOT NULL CHECK (status IN ({statuses}))
-        ) STRICT;
-
-        CREATE TABLE IF NOT EXISTS versions (
-            work     TEXT NOT NULL REFERENCES works,
-            revision INTEGER NOT NULL CHECK (revision > 0),
-            at       TEXT NOT NULL,
-            status   TEXT NOT NULL CHECK (status IN ({statuses})),
-            project  TEXT REFERENCES projects,
-            title    TEXT NOT NULL,
-            created  TEXT NOT NULL,
-            body     TEXT NOT NULL,
-            PRIMARY KEY (work, revision)
-        ) STRICT;
-
-        CREATE TABLE IF NOT EXISTS version_relations (
-            work     TEXT NOT NULL,
-            revision INTEGER NOT NULL,
-            kind     TEXT NOT NULL CHECK (kind IN ({kinds})),
-            target   TEXT NOT NULL,
-            PRIMARY KEY (work, revision, kind, target),
-            FOREIGN KEY (work, revision) REFERENCES versions
-        ) STRICT;
-
-        CREATE TABLE IF NOT EXISTS relations (
-            work   TEXT NOT NULL REFERENCES works,
-            kind   TEXT NOT NULL CHECK (kind IN ({kinds})),
-            target TEXT NOT NULL REFERENCES works,  -- allTargetsExist
-            PRIMARY KEY (work, kind, target)
-        ) STRICT;
-
-        CREATE TABLE IF NOT EXISTS sessions (
-            work TEXT PRIMARY KEY REFERENCES works,
-            id   TEXT NOT NULL UNIQUE  -- sessionsAreTheirOwn
-        ) STRICT;
-
-        CREATE TABLE IF NOT EXISTS workspaces (
-            work TEXT PRIMARY KEY REFERENCES works
-        ) STRICT;
-
-        CREATE TABLE IF NOT EXISTS running (
-            work    TEXT PRIMARY KEY REFERENCES sessions,  -- runningIsRecorded
-            sandbox TEXT NOT NULL UNIQUE,
-            FOREIGN KEY (work) REFERENCES workspaces  -- sandboxInsideWorkspace
-        ) STRICT;
-
-        CREATE TABLE IF NOT EXISTS shells (
-            sandbox TEXT PRIMARY KEY,
-            work    TEXT NOT NULL REFERENCES workspaces  -- sandboxInsideWorkspace
-        ) STRICT;
-
-        CREATE TABLE IF NOT EXISTS desk (
-            one     INTEGER PRIMARY KEY CHECK (one = 1),
-            session TEXT NOT NULL,  -- runningIsRecorded
-            sandbox TEXT
-        ) STRICT;
-
-        CREATE TABLE IF NOT EXISTS links (
-            work TEXT NOT NULL REFERENCES works,
-            thread TEXT NOT NULL,
-            PRIMARY KEY (work, thread)
-        ) STRICT;
-
-        CREATE TABLE IF NOT EXISTS inbox (
-            work   TEXT PRIMARY KEY REFERENCES works,
-            action TEXT NOT NULL CHECK (action IN ({actions})),
-            since  TEXT NOT NULL,
-            seen   INTEGER NOT NULL CHECK (seen IN (0, 1))
-        ) STRICT;
-
-        CREATE TABLE IF NOT EXISTS inbox_updates (
-            work   TEXT NOT NULL REFERENCES inbox,
-            thread TEXT NOT NULL,
-            change TEXT NOT NULL
-        ) STRICT;
-
-        CREATE TABLE IF NOT EXISTS snapshots (
-            thread   TEXT PRIMARY KEY,
-            title    TEXT NOT NULL,
-            state    TEXT NOT NULL CHECK (state IN ({states})),
-            updated  TEXT NOT NULL,
-            comments INTEGER NOT NULL CHECK (comments >= 0),
-            checks   TEXT CHECK (checks IN ({checks}))
-        ) STRICT;
-
-        CREATE TABLE IF NOT EXISTS changes (
-            thread TEXT NOT NULL,
-            at     TEXT NOT NULL,
-            change TEXT NOT NULL
-        ) STRICT;
-        "
-    )
 }
 
 // ---- reading ----
@@ -561,4 +463,23 @@ fn add_version(transaction: &Transaction, id: &WorkId, work: &Work, text: &Text)
         )?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_migration_runs_on_an_empty_database() {
+        Migrations::from_slice(MIGRATIONS).validate().unwrap();
+    }
+
+    #[test]
+    fn a_database_a_later_build_migrated_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("workit.db");
+        drop(Store::open(&path).unwrap());
+        Connection::open(&path).unwrap().pragma_update(None, "user_version", MIGRATIONS.len() as u32 + 1).unwrap();
+        assert!(matches!(Store::open(&path), Err(Error::Migration(_))));
+    }
 }

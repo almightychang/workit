@@ -29,10 +29,6 @@ pub enum RequiredAction {
     Ack,
 }
 
-impl RequiredAction {
-    pub const ALL: [RequiredAction; 2] = [RequiredAction::Respond, RequiredAction::Ack];
-}
-
 serde_plain::derive_display_from_serialize!(RequiredAction);
 serde_plain::derive_fromstr_from_deserialize!(RequiredAction);
 

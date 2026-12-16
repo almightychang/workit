@@ -43,6 +43,8 @@ pub enum Error {
     Refused(#[from] Refused),
     #[error(transparent)]
     Sql(#[from] rusqlite::Error),
+    #[error(transparent)]
+    Migration(#[from] rusqlite_migration::Error),
     #[error("stored {0:?} is not readable")]
     Unreadable(String),
     #[error("the database does not match the state: {0}")]
