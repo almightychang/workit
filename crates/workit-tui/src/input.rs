@@ -28,12 +28,13 @@ pub fn input(app: &App, event: Event, area: Rect, now: Instant) -> Option<Input>
             _ => None,
         };
     }
-    if app.details.is_some() {
+    if let Some(details) = &app.details {
+        let along = |by: i16| if details.on_graph() { Input::Pick(by.into()) } else { Input::Scroll(by) };
         return match event {
             Event::Key(key) if key.kind == KeyEventKind::Release => None,
             Event::Key(key) => match key.code {
-                KeyCode::Up => Some(Input::Scroll(-1)),
-                KeyCode::Down => Some(Input::Scroll(1)),
+                KeyCode::Up => Some(along(-1)),
+                KeyCode::Down => Some(along(1)),
                 KeyCode::PageUp => Some(Input::Scroll(-10)),
                 KeyCode::PageDown | KeyCode::Char(' ') => Some(Input::Scroll(10)),
                 KeyCode::Left => Some(Input::Turn(-1)),
@@ -129,7 +130,7 @@ mod tests {
     use workit_protocol::Agent;
 
     use super::*;
-    use crate::app::tests::app;
+    use crate::app::tests::{app, brief, related, showing};
 
     #[test]
     fn the_mouse_over_the_desk_reaches_it_at_its_own_cell_and_not_elsewhere() {
@@ -158,5 +159,25 @@ mod tests {
         assert!(matches!(input(&app, ctrl(' '), area, Instant::now()), Some(Input::Leave)));
         assert!(matches!(input(&app, ctrl('5'), area, Instant::now()), Some(Input::Leave)), "crossterm reads Ctrl-] as Ctrl-5");
         assert!(matches!(input(&app, ctrl('a'), area, Instant::now()), Some(Input::Type(bytes)) if bytes == b"\x01"));
+    }
+
+    #[test]
+    fn in_the_details_up_and_down_pick_on_the_graph_and_scroll_beside_it() {
+        let mut app = related();
+        showing(&mut app, "todo", brief(&[]));
+        let area = Rect::new(0, 0, 100, 40);
+        let press = |app: &mut App, code| {
+            let input = input(app, Event::Key(KeyEvent::new(code, KeyModifiers::NONE)), area, Instant::now()).unwrap();
+            app.update(input);
+        };
+        press(&mut app, KeyCode::Down);
+        assert_eq!(app.picked().map(|line| line.id.as_str()), Some("later"));
+        press(&mut app, KeyCode::Right);
+        press(&mut app, KeyCode::Down);
+        assert_eq!(app.picked().map(|line| line.id.as_str()), Some("later"));
+        assert_eq!(app.details.as_ref().map(|details| details.scroll), Some(1));
+        press(&mut app, KeyCode::Left);
+        press(&mut app, KeyCode::Up);
+        assert_eq!(app.picked().map(|line| line.id.as_str()), Some("todo"));
     }
 }

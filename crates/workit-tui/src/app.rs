@@ -10,6 +10,7 @@ use workit_protocol::{Agent, Brief, Document, Frame, Line, Mouse, MouseAction, M
 use ratatui::crossterm::event::KeyCode;
 
 use crate::item::{Act, AgentItem, InboxItem, WorkItem};
+use crate::tree::graph;
 
 /// Two clicks on one Work this close together open it.
 const DOUBLE_CLICK: Duration = Duration::from_millis(400);
@@ -65,11 +66,14 @@ pub enum Input {
     Left,
     Right,
     Tab(Tab),
-    /// Shows the selected Work's brief.
+    /// Shows the selected Work's details.
     Details,
+    /// Moves the details' cursor up or down its graph.
+    Pick(isize),
     /// Moves the brief up or down by lines.
     Scroll(i16),
-    /// Turns the details from the brief to its documents and back.
+    /// Moves the details' keys across them: from the graph to the brief,
+    /// through its documents, and back.
     Turn(isize),
     Close,
     /// What a person does with the selected item, one it offers.
@@ -162,29 +166,33 @@ pub struct Drag {
     pub over: Option<Status>,
 }
 
-/// A Work's brief, the page shown, the brief or one of its documents, and
-/// how far down it is scrolled.
+/// A Work's details: the graph around the Work they opened on, the row
+/// picked on it, whose Work's facts and pages show, the briefs fetched so
+/// far, and the column the keys go to.
 #[derive(Debug, PartialEq)]
 pub struct Details {
-    pub work: String,
-    pub brief: Brief,
-    pub page: usize,
+    /// The Work the graph is drawn around.
+    pub root: String,
+    pub row: usize,
+    pub briefs: BTreeMap<String, Brief>,
+    /// The graph first, then the brief, then each of its documents.
+    pub column: usize,
     pub scroll: u16,
 }
 
 impl Details {
-    pub fn new(work: String, brief: Brief) -> Details {
-        Details { work, brief, page: 0, scroll: 0 }
+    pub fn on_graph(&self) -> bool {
+        self.column == 0
+    }
+
+    /// The page shown beside the graph: the brief first, then its documents.
+    pub fn page(&self) -> usize {
+        self.column.saturating_sub(1)
     }
 
     /// The document shown; none while the brief is.
-    pub fn document(&self) -> Option<&Document> {
-        self.page.checked_sub(1).and_then(|at| self.brief.documents.get(at))
-    }
-
-    fn turn(&mut self, by: isize) {
-        self.page = self.page.saturating_add_signed(by).min(self.brief.documents.len());
-        self.scroll = 0;
+    pub fn document<'a>(&self, brief: &'a Brief) -> Option<&'a Document> {
+        self.page().checked_sub(1).and_then(|at| brief.documents.get(at))
     }
 }
 
@@ -293,7 +301,11 @@ impl App {
             Response::Screen { .. } | Response::Closed(_) => {}
             Response::Opened { sandbox, work: Some(work) } => self.enter(sandbox, Some(work)),
             Response::Opened { work: None, .. } => {}
-            Response::Brief { work, brief } => self.details = Some(Details::new(work, brief)),
+            Response::Brief { work, brief } => {
+                if let Some(details) = &mut self.details {
+                    details.briefs.insert(work, brief);
+                }
+            }
             Response::Refused(reason) => self.notice = Some(reason),
             Response::MoveRefused { work, reason } => {
                 if let Some((from, _)) = self.moves.remove(&work) {
@@ -368,17 +380,14 @@ impl App {
             Input::Left => self.step_column(-1),
             Input::Right => self.step_column(1),
             Input::Tab(tab) => self.show_tab(tab),
-            Input::Details => return self.selected_line().map(|line| Effect::Show(line.id.clone())).into_iter().collect(),
+            Input::Details => return self.open_details(),
+            Input::Pick(by) => return self.pick(by),
             Input::Scroll(by) => {
                 if let Some(details) = &mut self.details {
                     details.scroll = details.scroll.saturating_add_signed(by);
                 }
             }
-            Input::Turn(by) => {
-                if let Some(details) = &mut self.details {
-                    details.turn(by);
-                }
-            }
+            Input::Turn(by) => self.turn(by),
             Input::Close => self.details = None,
             Input::Act(act) => return self.act(act),
             Input::Desk => match self.page.and_then(Page::next) {
@@ -422,6 +431,55 @@ impl App {
         Vec::new()
     }
 
+    /// Opens the selected Work's details, its own row picked on its graph.
+    fn open_details(&mut self) -> Vec<Effect> {
+        let Some(root) = self.selected_line().map(|line| line.id.clone()) else { return Vec::new() };
+        let row = self.graph_rows(&root).iter().position(|line| line.id == root).unwrap_or(0);
+        self.details = Some(Details { root: root.clone(), row, briefs: BTreeMap::new(), column: 0, scroll: 0 });
+        vec![Effect::Show(root)]
+    }
+
+    /// The Works down the graph around `root`, one a row, so a Work met
+    /// twice is there twice.
+    fn graph_rows(&self, root: &str) -> Vec<&Line> {
+        graph(&self.lines, root).into_iter().flat_map(|(_, nodes)| nodes).map(|node| node.line).collect()
+    }
+
+    /// The Work on the details' picked row; the Work they opened on while
+    /// its graph is empty.
+    pub fn picked(&self) -> Option<&Line> {
+        let details = self.details.as_ref()?;
+        self.graph_rows(&details.root).get(details.row).copied().or_else(|| self.lines.iter().find(|line| line.id == details.root))
+    }
+
+    /// The picked Work's brief, once fetched.
+    pub fn picked_brief(&self) -> Option<&Brief> {
+        self.details.as_ref()?.briefs.get(&self.picked()?.id)
+    }
+
+    /// Moves the details' cursor along its graph, and fetches the brief of
+    /// the Work it lands on.
+    fn pick(&mut self, by: isize) -> Vec<Effect> {
+        let Some(details) = &self.details else { return Vec::new() };
+        let last = self.graph_rows(&details.root).len().saturating_sub(1);
+        let row = details.row.saturating_add_signed(by).min(last);
+        if let Some(details) = self.details.as_mut().filter(|details| details.row != row) {
+            (details.row, details.scroll) = (row, 0);
+            return self.picked().map(|line| Effect::Show(line.id.clone())).into_iter().collect();
+        }
+        Vec::new()
+    }
+
+    /// Moves the details' keys across the graph and the picked Work's pages,
+    /// stopping at either end; a page turned to shows its top.
+    fn turn(&mut self, by: isize) {
+        let documents = self.picked_brief().map_or(0, |brief| brief.documents.len());
+        if let Some(details) = &mut self.details {
+            details.column = details.column.saturating_add_signed(by).min(documents + 1);
+            details.scroll = 0;
+        }
+    }
+
     fn open_desk(&mut self) {
         if let Some(problem) = self.problems.iter().find(|problem| problem.blocks) {
             self.notice = Some(format!("no agent runs without {}; {}", problem.what, problem.fix));
@@ -436,7 +494,7 @@ impl App {
     /// Takes the server's latest Desk and Works, keeping the selection on one
     /// shown, and starts the Desk once each time it is found not running.
     /// The pages before the first Work stay where they were turned to, and
-    /// go with it.
+    /// go with it; the details' cursor stays on its graph.
     fn show(&mut self, overview: Overview) -> Vec<Effect> {
         (self.lines, self.desk) = (overview.works, overview.desk);
         self.page = if self.lines.is_empty() { Some(self.page.unwrap_or(Page::Work)) } else { None };
@@ -448,6 +506,10 @@ impl App {
         let waited = self.waited_on();
         self.said.retain(|sandbox, _| waited.contains(sandbox));
         self.step_vertical(0);
+        let last = self.details.as_ref().map(|details| self.graph_rows(&details.root).len().saturating_sub(1));
+        if let Some((details, last)) = self.details.as_mut().zip(last) {
+            details.row = details.row.min(last);
+        }
         let start = self.desk.is_none() && !self.desk_asked;
         self.desk_asked = self.desk.is_none();
         if start { vec![Effect::LaunchDesk] } else { Vec::new() }
@@ -747,41 +809,95 @@ pub(crate) mod tests {
         assert_eq!(press(&mut app, KeyCode::Enter), []);
     }
 
-    #[test]
-    fn details_ask_for_the_selected_brief_and_scroll_no_higher_than_its_top() {
-        let mut app = app();
-        assert_eq!(app.update(Input::Details), []);
-        app.selected = Some("todo".into());
-        assert_eq!(app.update(Input::Details), [Effect::Show("todo".into())]);
-        app.details = Some(Details::new("todo".into(), brief(&[])));
-        app.update(Input::Scroll(-3));
-        app.update(Input::Scroll(2));
-        assert_eq!(app.details.map(|details| details.scroll), Some(2));
-        app.details = Some(Details::new("todo".into(), brief(&[])));
-        app.update(Input::Close);
-        assert_eq!(app.details, None);
-    }
-
     /// A brief whose documents are named so, each holding its name.
     pub(crate) fn brief(documents: &[&str]) -> Brief {
         let documents = documents.iter().map(|name| Document { name: (*name).into(), text: (*name).into() }).collect();
         Brief { revision: 1, created: "2026-12-16".into(), body: "body".into(), documents }
     }
 
-    #[test]
-    fn details_turn_from_the_brief_through_its_documents_and_stop_at_either_end() {
+    /// Opens the Work's details, and answers with its brief.
+    pub(crate) fn showing(app: &mut App, work: &str, brief: Brief) {
+        app.selected = Some(work.into());
+        app.update(Input::Details);
+        app.receive(Response::Brief { work: work.into(), brief });
+    }
+
+    /// `todo` came from `work` and led to `later`, and `long` waits for it.
+    pub(crate) fn related() -> App {
         let mut app = app();
-        app.details = Some(Details::new("todo".into(), brief(&["report.md", "repro.sh"])));
-        let shown = |app: &App| app.details.as_ref().unwrap().document().map(|document| document.name.clone());
+        let mut relate = |id: &str, derives_from: &[&str], blocked_by: &[&str]| {
+            let line = app.lines.iter_mut().find(|line| line.id == id).unwrap();
+            line.derives_from = derives_from.iter().map(|id| id.to_string()).collect();
+            line.blocked_by = blocked_by.iter().map(|id| id.to_string()).collect();
+        };
+        relate("todo", &["work"], &[]);
+        relate("later", &["todo"], &[]);
+        relate("long", &[], &["todo"]);
+        app
+    }
+
+    #[test]
+    fn details_open_on_the_selected_work_and_keep_only_briefs_fetched_while_open() {
+        let mut app = app();
+        assert_eq!(app.update(Input::Details), []);
+        app.selected = Some("todo".into());
+        assert_eq!(app.update(Input::Details), [Effect::Show("todo".into())]);
+        assert_eq!(app.picked().map(|line| line.id.as_str()), Some("todo"), "a Work alone is picked on its empty graph");
+        app.receive(Response::Brief { work: "todo".into(), brief: brief(&[]) });
+        assert!(app.picked_brief().is_some());
+
+        app.update(Input::Close);
+        app.receive(Response::Brief { work: "todo".into(), brief: brief(&[]) });
+        assert_eq!(app.details, None);
+    }
+
+    #[test]
+    fn the_details_cursor_walks_the_graph_fetching_each_brief_and_staying_on_it() {
+        let mut app = related();
+        showing(&mut app, "todo", brief(&[]));
+        let picked = |app: &App| app.picked().map(|line| line.id.clone());
+
+        app.details.as_mut().unwrap().scroll = 5;
+        assert_eq!(app.update(Input::Pick(-1)), [Effect::Show("work".into())]);
+        assert_eq!(app.details.as_ref().map(|details| details.scroll), Some(0), "a new Work's brief starts at its top");
+        assert_eq!(app.update(Input::Pick(-1)), [], "the cursor stops at the top");
+        assert_eq!(app.update(Input::Pick(10)), [Effect::Show("long".into())], "past History into Dependencies, stopping at the bottom");
+
+        let mut overview = Overview { desk: None, works: app.lines.clone() };
+        overview.works.iter_mut().for_each(|line| line.blocked_by.clear());
+        app.receive(Response::Overview(overview));
+        assert_eq!(picked(&app).as_deref(), Some("later"), "the graph shrank under the cursor");
+    }
+
+    #[test]
+    fn details_turn_from_the_graph_through_the_brief_and_its_documents_and_stop_at_either_end() {
+        let mut app = app();
+        showing(&mut app, "todo", brief(&["report.md", "repro.sh"]));
+        let shown = |app: &App| {
+            let details = app.details.as_ref().unwrap();
+            (details.on_graph(), details.document(app.picked_brief().unwrap()).map(|document| document.name.clone()))
+        };
         app.update(Input::Turn(-1));
-        assert_eq!(shown(&app), None, "the brief comes first");
+        assert_eq!(shown(&app), (true, None), "the graph comes first");
+        app.update(Input::Turn(1));
+        assert_eq!(shown(&app), (false, None), "then the brief");
         app.update(Input::Scroll(5));
         app.update(Input::Turn(1));
-        assert_eq!(shown(&app).as_deref(), Some("report.md"));
+        assert_eq!(shown(&app), (false, Some("report.md".into())));
         assert_eq!(app.details.as_ref().unwrap().scroll, 0, "a page turned shows its top");
         app.update(Input::Turn(1));
         app.update(Input::Turn(1));
-        assert_eq!(shown(&app).as_deref(), Some("repro.sh"));
+        assert_eq!(shown(&app), (false, Some("repro.sh".into())));
+    }
+
+    #[test]
+    fn the_brief_scrolls_no_higher_than_its_top() {
+        let mut app = app();
+        showing(&mut app, "todo", brief(&[]));
+        app.update(Input::Turn(1));
+        app.update(Input::Scroll(-3));
+        app.update(Input::Scroll(2));
+        assert_eq!(app.details.map(|details| details.scroll), Some(2));
     }
 
     #[test]
