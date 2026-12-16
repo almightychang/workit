@@ -19,6 +19,8 @@ const WAITING: Color = Color::Yellow;
 const WORKING: Color = Color::Green;
 const BLOCKED: Color = Color::Red;
 const DIM: Color = Color::DarkGray;
+/// A key a person presses, drawn like a keycap.
+const KEY: Style = Style::new().fg(Color::Black).bg(Color::Gray);
 /// The width of a folded Works column, which shows its icon and count.
 const FOLDED: u16 = 5;
 
@@ -285,7 +287,7 @@ fn fields(tab: Tab) -> Vec<(Constraint, Text<'static>)> {
     let work = [left(1, ""), left(1, ""), left(15, ""), title.clone()];
     match tab {
         Tab::Works => vec![left(1, ""), (Constraint::Fill(1), Text::default())],
-        Tab::Inbox => vec![left(1, ""), left(8, ""), left(15, ""), title, right(4, "")],
+        Tab::Inbox => vec![left(1, ""), left(2, ""), left(15, ""), title, right(4, "")],
         Tab::Agents => [work.to_vec(), vec![left(8, "agent"), right(3, "sbx"), right(5, "up"), right(5, "cpu"), right(6, "mem"), right(6, "disk")]].concat(),
     }
 }
@@ -299,7 +301,7 @@ fn cells(tab: Tab, line: &Line, tick: usize, details: Vec<Text<'static>>) -> Vec
         Tab::Works => vec![agent.clone().into(), Text::from(vec![Span::styled(format!("{} ", project(line)), Color::Magenta), Span::raw(line.title.clone())]).into()],
         Tab::Inbox => {
             let waiting = line.inbox.as_ref();
-            let action = waiting.map_or(String::new(), |waiting| waiting.action.to_string());
+            let action = waiting.map_or("", |waiting| asks(waiting.action));
             let title = [vec![Text::raw(line.title.clone())], details].concat();
             vec![
                 agent.into(),
@@ -481,8 +483,15 @@ fn details(app: &App, line: &Line) -> Vec<Text<'static>> {
         }
         (RequiredAction::Respond, Some(_), _) => Vec::new(),
     };
-    let enter = if waiting.action == RequiredAction::Ack { "Enter  acknowledge" } else { "Enter  respond" };
-    updates.chain(middle).chain([Text::styled(enter, DIM)]).collect()
+    updates.chain(middle).chain([Text::from(Span::styled(" ⏎ Enter ", KEY)).right_aligned()]).collect()
+}
+
+/// What a person is to do: answer the agent, or see what the forge finished.
+fn asks(action: RequiredAction) -> &'static str {
+    match action {
+        RequiredAction::Respond => "🤖",
+        RequiredAction::Ack => "🔔",
+    }
 }
 
 /// Each thread's name, as a person reads it, and what changed on it.
@@ -579,7 +588,7 @@ mod tests {
         let (x, y) = find(&buffer, "PR #12  CI failed · 2 comments").unwrap();
         assert_eq!(find(&buffer, "│ The store test races."), Some((x, y + 1)));
         assert_eq!(find(&buffer, "│ Shall I fix it?"), Some((x, y + 2)));
-        assert_eq!(find(&buffer, "Enter  respond"), Some((x, y + 3)));
+        assert!(find(&buffer, " ⏎ Enter ").is_some_and(|(enter, row)| enter > x + 20 && row == y + 3), "Enter sits at the opened row's bottom right");
 
         let (_, long) = find(&buffer, "long").unwrap();
         assert!(long > y + 3, "the next row comes after the opened one");
@@ -599,7 +608,7 @@ mod tests {
         let buffer = drawn(&app);
         let (x, y) = find(&buffer, "PR #3  merged → done").unwrap();
         assert_eq!(find(&buffer, "unblocked  todo todo"), Some((x, y + 1)));
-        assert_eq!(find(&buffer, "Enter  acknowledge"), Some((x, y + 2)));
+        assert!(find(&buffer, " ⏎ Enter ").is_some_and(|(_, row)| row == y + 2));
     }
 
     #[test]
