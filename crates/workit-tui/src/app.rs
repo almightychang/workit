@@ -54,9 +54,34 @@ pub enum Input {
     Switch(String),
     /// Opens a person's shell in the Work a person interacts in.
     OpenShell,
-    /// The sandbox a person interacted with closed.
-    Closed,
     Leave,
+}
+
+/// What the server answered or keeps showing, for the app to take in.
+#[derive(Debug)]
+pub enum Response {
+    /// The Desk and every Work.
+    Overview(Overview),
+    /// The screen of an agent the Inbox waits on, read without seeing it.
+    Peeked { sandbox: String, screen: Frame },
+    /// The screen of a sandbox a person interacts with.
+    Screen { sandbox: String, frame: Frame },
+    /// A sandbox asked for is not open.
+    Closed(String),
+    /// A sandbox a request opened, in its Work; the Desk's has none.
+    Opened { sandbox: String, work: Option<String> },
+    Ticket { work: String, ticket: Ticket },
+    Refused(String),
+}
+
+/// What the app keeps hearing from the server while it is as it is.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Subscription {
+    Overview,
+    /// What an agent the Inbox waits on last said.
+    Peek(String),
+    /// The screen of the sandbox a person interacts with.
+    Screen(String),
 }
 
 /// What the TUI asks the server for, or does, after an input.
@@ -161,17 +186,50 @@ impl App {
         self.column_of_selected(&self.columns())
     }
 
-    /// The sandboxes of the agents the Inbox waits on, while it shows,
-    /// whose screens it reads; it forgets what the others said.
-    pub fn waited_on(&mut self) -> Vec<String> {
+    /// The sandboxes of the agents the Inbox waits on, while it shows.
+    fn waited_on(&self) -> Vec<String> {
         let responding = self.inbox().into_iter().filter(|line| line.inbox.as_ref().is_some_and(|waiting| waiting.action == RequiredAction::Respond));
-        let sandboxes: Vec<String> = responding.filter_map(|line| Some(line.agent.as_ref()?.sandbox.clone())).filter(|_| self.tab == Tab::Inbox).collect();
-        self.said.retain(|sandbox, _| sandboxes.contains(sandbox));
-        sandboxes
+        responding.filter_map(|line| Some(line.agent.as_ref()?.sandbox.clone())).filter(|_| self.tab == Tab::Inbox).collect()
+    }
+
+    /// What the server is to keep showing: the Works, what the agents the
+    /// Inbox waits on say, and the screen a person interacts with.
+    pub fn subscriptions(&self) -> Vec<Subscription> {
+        let peeks = self.waited_on().into_iter().map(Subscription::Peek);
+        let screen = self.interacting.clone().map(Subscription::Screen);
+        [Subscription::Overview].into_iter().chain(peeks).chain(screen).collect()
+    }
+
+    /// Takes in what the server answered. A screen or a closing for a
+    /// sandbox a person has since left is late, and dropped.
+    pub fn receive(&mut self, response: Response) -> Vec<Effect> {
+        match response {
+            Response::Overview(overview) => return self.show(overview),
+            Response::Peeked { sandbox, screen } => self.peeked(sandbox, &screen),
+            Response::Screen { sandbox, frame } if self.interacting.as_ref() == Some(&sandbox) => self.screen = Some(frame),
+            Response::Closed(sandbox) if self.interacting.as_ref() == Some(&sandbox) => self.closed(),
+            Response::Screen { .. } | Response::Closed(_) => {}
+            Response::Opened { sandbox, work: Some(work) } => self.enter(sandbox, Some(work)),
+            Response::Opened { work: None, .. } => {}
+            Response::Ticket { work, ticket } => self.details = Some(Details { work, ticket, scroll: 0 }),
+            Response::Refused(reason) => self.notice = Some(reason),
+        }
+        Vec::new()
+    }
+
+    /// The sandbox a person interacted with closed: another of its Work's
+    /// takes its place, or the list does.
+    fn closed(&mut self) {
+        let closed = self.interacting.take();
+        match self.sandboxes_in().into_iter().find(|sandbox| Some(sandbox) != closed.as_ref()) {
+            Some(next) => self.enter(next, self.interacting_in.clone()),
+            None => (self.interacting_in, self.screen) = (None, None),
+        }
+        self.notice = Some("the sandbox closed".into());
     }
 
     /// Keeps the last lines the agent wrote above its prompt box.
-    pub fn peeked(&mut self, sandbox: String, screen: &Frame) {
+    fn peeked(&mut self, sandbox: String, screen: &Frame) {
         let lines = screen.lines();
         let tail = lines.len().saturating_sub(PROMPT);
         let prompt = lines.iter().skip(tail).position(|line| is_box(line)).map_or(lines.len(), |at| tail + at);
@@ -227,14 +285,6 @@ impl App {
             }
             Input::Switch(sandbox) => self.enter(sandbox, self.interacting_in.clone()),
             Input::OpenShell => return self.interacting_in.clone().map(Effect::OpenShell).into_iter().collect(),
-            Input::Closed => {
-                let closed = self.interacting.take();
-                match self.sandboxes_in().into_iter().find(|sandbox| Some(sandbox) != closed.as_ref()) {
-                    Some(next) => self.enter(next, self.interacting_in.clone()),
-                    None => (self.interacting_in, self.screen) = (None, None),
-                }
-                self.notice = Some("the sandbox closed".into());
-            }
             Input::Leave => (self.interacting, self.interacting_in, self.screen, self.selection) = (None, None, None, None),
         }
         Vec::new()
@@ -242,8 +292,10 @@ impl App {
 
     /// Takes the server's latest Desk and Works, keeping the selection on one
     /// shown, and starts the Desk once each time it is found not running.
-    pub fn show(&mut self, overview: Overview) -> Vec<Effect> {
+    fn show(&mut self, overview: Overview) -> Vec<Effect> {
         (self.lines, self.desk) = (overview.works, overview.desk);
+        let waited = self.waited_on();
+        self.said.retain(|sandbox, _| waited.contains(sandbox));
         self.step_vertical(0);
         let start = self.desk.is_none() && !self.desk_asked;
         self.desk_asked = self.desk.is_none();
@@ -472,7 +524,7 @@ pub(crate) mod tests {
         });
         let screen = Frame { cols: 30, rows: text.len() as u16, cells: cells.collect(), cursor: None, mouse: false };
         let mut app = app();
-        app.peeked("x".into(), &screen);
+        app.receive(Response::Peeked { sandbox: "x".into(), screen });
         let said = ["● Fixed the test.", "The store test races.", "Shall I fix it?"].map(String::from).to_vec();
         assert_eq!(app.said.get("x"), Some(&said));
     }
@@ -589,10 +641,12 @@ pub(crate) mod tests {
         assert_eq!(app.update(Input::OpenShell), [Effect::OpenShell("long".into())]);
         app.update(Input::Switch("s1".into()));
         assert_eq!(app.interacting.as_deref(), Some("s1"));
-        app.update(Input::Closed);
+        app.receive(Response::Closed("x-long".into()));
+        assert_eq!(app.interacting.as_deref(), Some("s1"), "a sandbox left before it closed is no news");
+        app.receive(Response::Closed("s1".into()));
         assert_eq!(app.interacting.as_deref(), Some("x-long"), "an exited shell hands back to the agent");
         app.lines.iter_mut().find(|line| line.id == "long").unwrap().shells.clear();
-        app.update(Input::Closed);
+        app.receive(Response::Closed("x-long".into()));
         assert_eq!((app.interacting.as_deref(), app.interacting_in.as_deref()), (None, None), "nothing left, back to the list");
 
         app.update(Input::Desk);
@@ -640,12 +694,39 @@ pub(crate) mod tests {
         let stopped = || Overview { desk: None, works: Vec::new() };
         let running = || Overview { desk: Some(desk()), works: Vec::new() };
 
-        assert_eq!(app.show(stopped()), [Effect::LaunchDesk]);
-        assert_eq!(app.show(stopped()), [], "not again while the first start is on its way");
-        assert_eq!(app.show(running()), []);
+        assert_eq!(app.receive(Response::Overview(stopped())), [Effect::LaunchDesk]);
+        assert_eq!(app.receive(Response::Overview(stopped())), [], "not again while the first start is on its way");
+        assert_eq!(app.receive(Response::Overview(running())), []);
         app.update(Input::Desk);
         assert!(app.desk_focused());
         app.update(Input::Leave);
-        assert_eq!(app.show(stopped()), [Effect::LaunchDesk], "the Desk ended, so it starts again");
+        assert_eq!(app.receive(Response::Overview(stopped())), [Effect::LaunchDesk], "the Desk ended, so it starts again");
+    }
+
+    #[test]
+    fn what_the_app_keeps_asking_for_follows_what_it_shows() {
+        let mut app = app();
+        app.update(Input::Tab(Tab::Works));
+        assert_eq!(app.subscriptions(), [Subscription::Overview]);
+        app.update(Input::Tab(Tab::Inbox));
+        let peeks = ["x-short", "x-long"].map(|sandbox| Subscription::Peek(sandbox.into()));
+        assert_eq!(app.subscriptions(), [[Subscription::Overview].as_slice(), &peeks].concat(), "what the agents it waits on say");
+        app.enter("x-long".into(), Some("long".into()));
+        assert_eq!(app.subscriptions().last(), Some(&Subscription::Screen("x-long".into())));
+    }
+
+    #[test]
+    fn a_late_screen_is_dropped_and_the_servers_news_leaves_a_notice_alone() {
+        let mut app = app();
+        app.enter("x-long".into(), Some("long".into()));
+        let frame = || Frame { cols: 1, rows: 1, cells: vec![workit_protocol::Cell::default()], cursor: None, mouse: false };
+        app.receive(Response::Screen { sandbox: "x-short".into(), frame: frame() });
+        assert_eq!(app.screen, None, "a sandbox no one interacts with");
+        app.receive(Response::Screen { sandbox: "x-long".into(), frame: frame() });
+        assert!(app.screen.is_some());
+
+        app.receive(Response::Refused("refused".into()));
+        app.receive(Response::Overview(Overview { desk: None, works: app.lines.clone() }));
+        assert_eq!(app.notice.as_deref(), Some("refused"), "only a person's input clears it");
     }
 }

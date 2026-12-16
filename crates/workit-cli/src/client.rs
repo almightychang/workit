@@ -11,7 +11,8 @@ use std::os::unix::process::CommandExt;
 use std::path::Path;
 use std::process::{Command, Stdio};
 
-use workit_protocol::{Ask, Reply, Request, receive, send};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use workit_protocol::{Ask, Reply, Request, decode, encode, receive, send};
 
 pub fn run(home: &Path, args: Vec<String>) -> io::Result<u8> {
     let command = workit_protocol::Command { args, dir: env::current_dir()?, stdin: piped()? };
@@ -61,6 +62,32 @@ impl Server {
     pub fn ask(&mut self, ask: Ask) -> io::Result<Reply> {
         send(&mut self.stream, &Request { build: self.build, ask })?;
         receive(&mut self.stream)
+    }
+
+    pub fn build(&self) -> u64 {
+        self.build
+    }
+}
+
+/// A connection of the TUI's own, asked without blocking its loop. The
+/// server is up already: the TUI's first connection started it.
+pub struct Link {
+    stream: tokio::net::UnixStream,
+    build: u64,
+}
+
+impl Link {
+    pub async fn connect(home: &Path, build: u64) -> io::Result<Link> {
+        Ok(Link { stream: tokio::net::UnixStream::connect(workit_protocol::socket(home)).await?, build })
+    }
+
+    pub async fn ask(&mut self, ask: Ask) -> io::Result<Reply> {
+        self.stream.write_all(&encode(&Request { build: self.build, ask })).await?;
+        let mut length = [0; 4];
+        self.stream.read_exact(&mut length).await?;
+        let mut body = vec![0; u32::from_le_bytes(length) as usize];
+        self.stream.read_exact(&mut body).await?;
+        decode(&body)
     }
 }
 

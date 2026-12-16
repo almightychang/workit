@@ -19,6 +19,7 @@ serde.workspace = true
 serde-saphyr.workspace = true
 ratatui.workspace = true
 base64 = "0.22"
+tokio = { workspace = true, features = ["time", "macros"] }
 
 [dev-dependencies]
 tempfile.workspace = true

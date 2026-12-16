@@ -1,21 +1,27 @@
-//! The TUI's shell, `workit` with no arguments: it keeps asking the server
-//! for the Works and, while a person interacts with a sandbox, for its screen, feeds the
-//! terminal's events to `workit_tui`, and carries out the `Effect`s it
-//! returns.
+//! The TUI's shell, `workit` with no arguments: it feeds the terminal's
+//! events and the server's answers to `workit_tui`, carries out the
+//! `Effect`s it returns on tasks of their own, and keeps up the
+//! `Subscription`s it asks for. The loop waits on none of them, so keys and drawing never wait
+//! on the server.
 
+use std::collections::BTreeMap;
 use std::io::{self, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::thread;
 use std::time::{Duration, Instant};
 
 use base64::Engine;
 use ratatui::DefaultTerminal;
-use ratatui::crossterm::event::{self, DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste, EnableMouseCapture};
+use ratatui::crossterm::event::{self, DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste, EnableMouseCapture, Event};
 use ratatui::crossterm::execute;
+use tokio::sync::{mpsc, watch};
+use tokio::task::AbortHandle;
+use tokio::time::{MissedTickBehavior, interval};
 use workit_core::Agent;
 use workit_protocol::{Ask, Reply};
-use workit_tui::{App, Details, Effect, Input, view};
+use workit_tui::{App, Effect, Response, Subscription, view};
 
-use crate::client::{Server, unexpected};
+use crate::client::{Link, Server, unexpected};
 
 const OVERVIEW_EVERY: Duration = Duration::from_millis(500);
 const SCREEN_EVERY: Duration = Duration::from_millis(33);
@@ -23,119 +29,219 @@ const SCREEN_EVERY: Duration = Duration::from_millis(33);
 const DRAW_EVERY: Duration = Duration::from_millis(100);
 
 pub fn run(home: &Path) -> io::Result<u8> {
-    let mut server = Server::connect(home, false)?;
+    let build = Server::connect(home, false)?.build();
+    let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build()?;
     let mut terminal = ratatui::init();
     execute!(io::stdout(), EnableMouseCapture, EnableBracketedPaste)?;
-    let ran = drive(&mut terminal, &mut server);
+    let ran = runtime.block_on(async {
+        let (shell, rx) = Shell::new(home, build);
+        drive(&mut terminal, shell, rx).await
+    });
     execute!(io::stdout(), DisableMouseCapture, DisableBracketedPaste)?;
     ratatui::restore();
     ran.map(|()| 0)
 }
 
-fn drive(terminal: &mut DefaultTerminal, server: &mut Server) -> io::Result<()> {
+async fn drive(terminal: &mut DefaultTerminal, mut shell: Shell, mut rx: mpsc::UnboundedReceiver<io::Result<Response>>) -> io::Result<()> {
     let mut app = App::default();
     let started = Instant::now();
-    let mut overview_at = Instant::now() - OVERVIEW_EVERY;
+    let mut keys = read_keys();
+    let mut draw = interval(DRAW_EVERY);
     loop {
-        if overview_at.elapsed() >= OVERVIEW_EVERY {
-            for effect in app.show(overview(server)?) {
-                perform(&mut app, server, effect)?;
-            }
-            for sandbox in app.waited_on() {
-                if let Reply::Screen(screen) = server.ask(Ask::Peek { sandbox: sandbox.clone() })? {
-                    app.peeked(sandbox, &screen);
-                }
-            }
-            overview_at = Instant::now();
-        }
-        if let Some(sandbox) = app.interacting.clone() {
-            let area = view::sandbox_area(&app, terminal.size()?.into());
-            match server.ask(Ask::Screen { sandbox, cols: area.width, rows: area.height })? {
-                Reply::Screen(frame) => app.screen = Some(frame),
-                Reply::Refused(_) => {
-                    app.update(Input::Closed);
-                }
-                other => return Err(unexpected(other)),
-            }
-        }
+        let area = terminal.size()?.into();
+        let sandbox = view::sandbox_area(&app, area);
+        shell.size.send_replace((sandbox.width, sandbox.height));
+        shell.keep(app.subscriptions());
         let tick = (started.elapsed().as_millis() / DRAW_EVERY.as_millis()) as usize;
         terminal.draw(|screen| view::draw(screen, &app, tick))?;
 
-        let wait = if app.interacting.is_some() { SCREEN_EVERY } else { DRAW_EVERY };
-        if !event::poll(wait)? {
-            continue;
-        }
-        let area = terminal.size()?.into();
-        if let Some(input) = workit_tui::input(&app, event::read()?, area, Instant::now()) {
-            for effect in app.update(input) {
-                if perform(&mut app, server, effect)? {
-                    return Ok(());
-                }
+        let effects = tokio::select! {
+            Some(event) = keys.recv() => workit_tui::input(&app, event?, area, Instant::now()).map_or_else(Vec::new, |input| app.update(input)),
+            Some(response) = rx.recv() => app.receive(response?),
+            _ = draw.tick() => Vec::new(),
+        };
+        for effect in effects {
+            if shell.perform(effect)? {
+                return Ok(());
             }
         }
     }
 }
 
-/// Carries out what the app asked for; true when the TUI should quit.
-fn perform(app: &mut App, server: &mut Server, effect: Effect) -> io::Result<bool> {
-    match effect {
-        Effect::Quit => return Ok(true),
-        Effect::Launch(work) => match server.ask(Ask::Launch { agent: work.clone() })? {
-            Reply::Opened { sandbox } => app.enter(sandbox, Some(work)),
-            Reply::Refused(reason) => app.notice = Some(reason),
-            other => return Err(unexpected(other)),
-        },
-        Effect::OpenShell(work) => match server.ask(Ask::OpenShell { work: work.clone() })? {
-            Reply::Opened { sandbox } => app.enter(sandbox, Some(work)),
-            Reply::Refused(reason) => app.notice = Some(reason),
-            other => return Err(unexpected(other)),
-        },
-        Effect::LaunchDesk => match server.ask(Ask::Launch { agent: Agent::Desk.to_string() })? {
-            Reply::Opened { .. } => {}
-            Reply::Refused(reason) => app.notice = Some(reason),
-            other => return Err(unexpected(other)),
-        },
-        Effect::Show(work) => match server.ask(Ask::Ticket { work: work.clone() })? {
-            Reply::Ticket(ticket) => app.details = Some(Details { work, ticket, scroll: 0 }),
-            Reply::Refused(reason) => app.notice = Some(reason),
-            other => return Err(unexpected(other)),
-        },
-        Effect::Release(work) => match server.ask(Ask::Release { work })? {
-            Reply::Done => {}
-            Reply::Refused(reason) => app.notice = Some(reason),
-            other => return Err(unexpected(other)),
-        },
-        Effect::Dismiss(work) => match server.ask(Ask::Dismiss { work })? {
-            Reply::Done => {}
-            Reply::Refused(reason) => app.notice = Some(reason),
-            other => return Err(unexpected(other)),
-        },
-        Effect::Stop(work) => match server.ask(Ask::Stop { agent: work })? {
-            Reply::Done => {}
-            Reply::Refused(reason) => app.notice = Some(reason),
-            other => return Err(unexpected(other)),
-        },
-        Effect::Type { sandbox, bytes } => match server.ask(Ask::Input { sandbox, bytes })? {
-            Reply::Done | Reply::Refused(_) => {}
-            other => return Err(unexpected(other)),
-        },
-        Effect::Copy(text) => {
-            let encoded = base64::engine::general_purpose::STANDARD.encode(text);
-            write!(io::stdout(), "\x1b]52;c;{encoded}\x07")?;
-            io::stdout().flush()?;
-        }
-        Effect::Mouse { sandbox, mouse } => match server.ask(Ask::Mouse { sandbox, mouse })? {
-            Reply::Done | Reply::Refused(_) => {}
-            other => return Err(unexpected(other)),
-        },
-    }
-    Ok(false)
+/// The terminal's events, read on a thread of their own since reading
+/// blocks.
+fn read_keys() -> mpsc::UnboundedReceiver<io::Result<Event>> {
+    let (keys, read) = mpsc::unbounded_channel();
+    thread::spawn(move || {
+        while keys.send(event::read()).is_ok() {}
+    });
+    read
 }
 
-fn overview(server: &mut Server) -> io::Result<workit_protocol::Overview> {
-    match server.ask(Ask::Overview)? {
-        Reply::Overview(overview) => Ok(overview),
-        Reply::Refused(reason) => Err(io::Error::other(reason)),
+/// What the TUI's tasks share: where to reach the server, where to send
+/// what it answered, and what keeps running.
+struct Shell {
+    home: PathBuf,
+    build: u64,
+    tx: mpsc::UnboundedSender<io::Result<Response>>,
+    /// Keys and the mouse for sandboxes, sent in order over one connection.
+    typing: mpsc::UnboundedSender<Ask>,
+    following: BTreeMap<Subscription, AbortHandle>,
+    /// The size the screen of the sandbox a person interacts with is drawn at.
+    size: watch::Sender<(u16, u16)>,
+}
+
+impl Shell {
+    /// The shell, and where the loop receives what its tasks send.
+    fn new(home: &Path, build: u64) -> (Shell, mpsc::UnboundedReceiver<io::Result<Response>>) {
+        let (tx, rx) = mpsc::unbounded_channel();
+        let (typing, typed) = mpsc::unbounded_channel();
+        let shell = Shell { home: home.into(), build, tx, typing, following: BTreeMap::new(), size: watch::Sender::new((0, 0)) };
+        shell.spawn(type_in(shell.link(), typed));
+        (shell, rx)
+    }
+
+    fn link(&self) -> impl Future<Output = io::Result<Link>> + Send + use<> {
+        let home = self.home.clone();
+        let build = self.build;
+        async move { Link::connect(&home, build).await }
+    }
+
+    /// Runs the task, telling the loop if it fails.
+    fn spawn(&self, task: impl Future<Output = io::Result<()>> + Send + 'static) -> AbortHandle {
+        let tx = self.tx.clone();
+        let task = async move {
+            if let Err(error) = task.await {
+                let _ = tx.send(Err(error));
+            }
+        };
+        tokio::spawn(task).abort_handle()
+    }
+
+    /// Starts following what the app now wants and stops what it no longer
+    /// does.
+    fn keep(&mut self, wanted: Vec<Subscription>) {
+        self.following.retain(|subscription, task| {
+            let kept = wanted.contains(subscription);
+            if !kept {
+                task.abort();
+            }
+            kept
+        });
+        for subscription in wanted {
+            if !self.following.contains_key(&subscription) {
+                let task = follow(subscription.clone(), self.link(), self.tx.clone(), self.size.subscribe());
+                let handle = self.spawn(task);
+                self.following.insert(subscription, handle);
+            }
+        }
+    }
+
+    /// Carries out what the app asked for; true when the TUI should quit.
+    fn perform(&self, effect: Effect) -> io::Result<bool> {
+        let closed = || io::Error::other("the TUI stopped typing");
+        match effect {
+            Effect::Quit => return Ok(true),
+            Effect::Copy(text) => {
+                let encoded = base64::engine::general_purpose::STANDARD.encode(text);
+                write!(io::stdout(), "\x1b]52;c;{encoded}\x07")?;
+                io::stdout().flush()?;
+            }
+            Effect::Type { sandbox, bytes } => self.typing.send(Ask::Input { sandbox, bytes }).map_err(|_| closed())?,
+            Effect::Mouse { sandbox, mouse } => self.typing.send(Ask::Mouse { sandbox, mouse }).map_err(|_| closed())?,
+            Effect::Launch(work) => self.ask(Ask::Launch { agent: work.clone() }, |reply| opened(reply, Some(work))),
+            Effect::LaunchDesk => self.ask(Ask::Launch { agent: Agent::Desk.to_string() }, |reply| opened(reply, None)),
+            Effect::OpenShell(work) => self.ask(Ask::OpenShell { work: work.clone() }, |reply| opened(reply, Some(work))),
+            Effect::Show(work) => self.ask(Ask::Ticket { work: work.clone() }, |reply| match reply {
+                Reply::Ticket(ticket) => Ok(Some(Response::Ticket { work, ticket })),
+                reply => done(reply),
+            }),
+            Effect::Stop(work) => self.ask(Ask::Stop { agent: work }, done),
+            Effect::Release(work) => self.ask(Ask::Release { work }, done),
+            Effect::Dismiss(work) => self.ask(Ask::Dismiss { work }, done),
+        }
+        Ok(false)
+    }
+
+    /// Asks the server on a connection of its own, and tells the loop what
+    /// the answer means for the app.
+    fn ask(&self, ask: Ask, meaning: impl FnOnce(Reply) -> io::Result<Option<Response>> + Send + 'static) {
+        let (link, tx) = (self.link(), self.tx.clone());
+        self.spawn(async move {
+            let reply = link.await?.ask(ask).await?;
+            if let Some(response) = meaning(reply)? {
+                let _ = tx.send(Ok(response));
+            }
+            Ok(())
+        });
+    }
+}
+
+/// Sends the keys and the mouse in the order they came.
+async fn type_in(link: impl Future<Output = io::Result<Link>> + Send, mut typed: mpsc::UnboundedReceiver<Ask>) -> io::Result<()> {
+    let mut link = link.await?;
+    while let Some(ask) = typed.recv().await {
+        match link.ask(ask).await? {
+            Reply::Done | Reply::Refused(_) => {}
+            other => return Err(unexpected(other)),
+        }
+    }
+    Ok(())
+}
+
+/// Keeps asking for what the subscription follows, until it is aborted or,
+/// for a screen, the sandbox closes.
+async fn follow(
+    subscription: Subscription,
+    link: impl Future<Output = io::Result<Link>> + Send,
+    tx: mpsc::UnboundedSender<io::Result<Response>>,
+    size: watch::Receiver<(u16, u16)>,
+) -> io::Result<()> {
+    let mut link = link.await?;
+    let mut every = interval(if matches!(subscription, Subscription::Screen(_)) { SCREEN_EVERY } else { OVERVIEW_EVERY });
+    every.set_missed_tick_behavior(MissedTickBehavior::Delay);
+    loop {
+        every.tick().await;
+        let response = match &subscription {
+            Subscription::Overview => match link.ask(Ask::Overview).await? {
+                Reply::Overview(overview) => Response::Overview(overview),
+                Reply::Refused(reason) => return Err(io::Error::other(reason)),
+                other => return Err(unexpected(other)),
+            },
+            Subscription::Peek(sandbox) => match link.ask(Ask::Peek { sandbox: sandbox.clone() }).await? {
+                Reply::Screen(screen) => Response::Peeked { sandbox: sandbox.clone(), screen },
+                Reply::Refused(_) => continue,
+                other => return Err(unexpected(other)),
+            },
+            Subscription::Screen(sandbox) => {
+                let (cols, rows) = *size.borrow();
+                match link.ask(Ask::Screen { sandbox: sandbox.clone(), cols, rows }).await? {
+                    Reply::Screen(frame) => Response::Screen { sandbox: sandbox.clone(), frame },
+                    Reply::Refused(_) => {
+                        let _ = tx.send(Ok(Response::Closed(sandbox.clone())));
+                        return Ok(());
+                    }
+                    other => return Err(unexpected(other)),
+                }
+            }
+        };
+        if tx.send(Ok(response)).is_err() {
+            return Ok(());
+        }
+    }
+}
+
+fn opened(reply: Reply, work: Option<String>) -> io::Result<Option<Response>> {
+    match reply {
+        Reply::Opened { sandbox } => Ok(Some(Response::Opened { sandbox, work })),
+        reply => done(reply),
+    }
+}
+
+fn done(reply: Reply) -> io::Result<Option<Response>> {
+    match reply {
+        Reply::Done => Ok(None),
+        Reply::Refused(reason) => Ok(Some(Response::Refused(reason))),
         other => Err(unexpected(other)),
     }
 }
