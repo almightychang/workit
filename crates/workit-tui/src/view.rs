@@ -9,6 +9,7 @@ use ratatui::text::{Line as Text, Span};
 use ratatui::widgets::{
     Block, BorderType, Cell, Clear, Padding, Paragraph, Row, Scrollbar, ScrollbarOrientation, ScrollbarState, Table, TableState, Tabs, Wrap,
 };
+use workit_core::WorkId;
 use workit_core::work::Status;
 use workit_protocol::{Change, Checks, Frame, Line, RequiredAction, Thread, ThreadState, Workspace, ordered};
 
@@ -130,7 +131,7 @@ fn show_details(screen: &mut Screen, app: &App, details: &Details) {
     let area = screen.area().centered(Constraint::Percentage(85), Constraint::Percentage(85));
     let Some(line) = app.lines.iter().find(|line| line.id == details.work) else { return };
     let keys = Text::styled(" [↑↓] scroll  [Tab] close ", DIM).right_aligned();
-    let block = Block::bordered().border_type(BorderType::Rounded).border_style(Style::new().fg(Color::Blue)).title(format!(" {} ", line.title)).title_bottom(keys);
+    let block = Block::bordered().border_type(BorderType::Rounded).border_style(Style::new().fg(Color::Blue)).title(named(line)).title_bottom(keys);
     let inner = block.inner(area).inner(Margin::new(1, 0));
     let brief = &details.brief;
     let mut head = vec![stands(line, brief)];
@@ -196,6 +197,8 @@ fn lineages(app: &App, focus: &str) -> Vec<Text<'static>> {
                 progress(node.line.status),
                 Span::raw(" "),
                 Span::styled(if here { "▶ " } else { "" }, bold(Color::Cyan)),
+                work_id(node.line),
+                Span::raw(" "),
                 Span::styled(title, if here { bold(Color::Cyan) } else { Style::new() }),
             ]));
         }
@@ -208,9 +211,8 @@ fn lineages(app: &App, focus: &str) -> Vec<Text<'static>> {
 fn ask_to_pause(screen: &mut Screen, line: &Line) {
     let question = Text::from("It is still working. Pause it?");
     let keys = Text::from(vec![Span::styled("[y] pause", bold(BLOCKED)), Span::raw("    "), Span::styled("[n] keep going", bold(WORKING))]);
-    let title = format!(" {} ", line.title);
     let area = screen.area().centered(Constraint::Length(question.width() as u16 + 6), Constraint::Length(6));
-    let block = Block::bordered().border_type(BorderType::Rounded).border_style(Style::new().fg(WAITING)).title(title);
+    let block = Block::bordered().border_type(BorderType::Rounded).border_style(Style::new().fg(WAITING)).title(named(line));
     let inside = block.inner(area).inner(Margin { horizontal: 2, vertical: 1 });
     screen.render_widget(Clear, area);
     screen.render_widget(block, area);
@@ -418,11 +420,12 @@ fn draw_panel(screen: &mut Screen, app: &App, panel: &Panel, tick: usize) {
 fn fields(tab: Tab) -> Vec<(Constraint, Text<'static>)> {
     let left = |width: u16, label: &'static str| (Constraint::Length(width), Text::raw(label));
     let right = |width: u16, label: &'static str| (Constraint::Length(width), Text::raw(label).right_aligned());
+    let id = left(WorkId::LEN as u16, "");
     let title = (Constraint::Fill(1), Text::default());
-    let work = [left(1, ""), left(1, ""), left(15, ""), title.clone()];
+    let work = [left(1, ""), left(1, ""), id.clone(), left(15, ""), title.clone()];
     match tab {
-        Tab::Works => vec![left(1, ""), (Constraint::Fill(1), Text::default())],
-        Tab::Inbox => vec![left(1, ""), left(2, ""), left(15, ""), title, right(4, "")],
+        Tab::Works => vec![left(1, ""), id, title],
+        Tab::Inbox => vec![left(1, ""), left(2, ""), id, left(15, ""), title, right(4, "")],
         Tab::Agents => [work.to_vec(), vec![left(8, "agent"), right(3, "sbx"), right(5, "up"), right(5, "cpu"), right(6, "mem"), right(6, "disk")]].concat(),
     }
 }
@@ -431,9 +434,9 @@ fn fields(tab: Tab) -> Vec<(Constraint, Text<'static>)> {
 /// `details` go under the title of a row the Inbox opens.
 fn cells(tab: Tab, line: &Line, tick: usize, details: Vec<Text<'static>>) -> Vec<Cell<'static>> {
     let agent = icon(attention(line), tick);
-    let work = || [agent.clone().into(), progress(line.status).into(), Span::styled(line.project.clone(), Color::Magenta).into(), Cell::from(titled(line))];
+    let work = || [agent.clone().into(), progress(line.status).into(), work_id(line).into(), Span::styled(line.project.clone(), Color::Magenta).into(), Cell::from(titled(line))];
     match tab {
-        Tab::Works => vec![agent.clone().into(), Text::from([vec![Span::styled(format!("{} ", line.project), Color::Magenta)], titled(line).spans].concat()).into()],
+        Tab::Works => vec![agent.clone().into(), work_id(line).into(), Text::from([vec![Span::styled(format!("{} ", line.project), Color::Magenta)], titled(line).spans].concat()).into()],
         Tab::Inbox => {
             let waiting = line.inbox.as_ref();
             let action = waiting.map_or("", |waiting| asks(waiting.action));
@@ -443,6 +446,7 @@ fn cells(tab: Tab, line: &Line, tick: usize, details: Vec<Text<'static>>) -> Vec
             vec![
                 if working { agent.into() } else { Span::raw("").into() },
                 Span::raw(action).into(),
+                work_id(line).into(),
                 Span::styled(line.project.clone(), Color::Magenta).into(),
                 Cell::from(ratatui::text::Text::from([vec![title], details].concat())),
                 Text::styled(waiting.map_or(String::new(), |waiting| ago(waiting.ago)), DIM).right_aligned().into(),
@@ -465,6 +469,16 @@ fn cells(tab: Tab, line: &Line, tick: usize, details: Vec<Text<'static>>) -> Vec
             .concat()
         }
     }
+}
+
+/// The Work's id, the name the CLI, briefs and Notes call it by.
+fn work_id(line: &Line) -> Span<'static> {
+    Span::styled(line.id.clone(), DIM)
+}
+
+/// The Work's id and title, as a box's title.
+fn named(line: &Line) -> Text<'static> {
+    Text::from(vec![Span::raw(" "), work_id(line), Span::raw(format!(" {} ", line.title))])
 }
 
 /// The Work's title, then the threads it watches as marks.
@@ -562,18 +576,18 @@ fn draw_interacting(screen: &mut Screen, app: &App, tick: usize) {
     if let Some(line) = line {
         draw_sidebar(screen, app, line, tick);
     }
-    let title = match line {
-        Some(line) => format!("{}  {}  {sandbox}", line.id, line.title),
-        None => sandbox,
+    let named = match line {
+        Some(line) => vec![work_id(line), Span::raw(format!("  {}  {sandbox}   ", line.title))],
+        None => vec![Span::raw(format!("{sandbox}   "))],
     };
-    let bar = Text::from(vec![Span::raw(format!("{title}   ")), Span::styled("[^Space] back", DIM)]);
+    let bar = Text::from([named, vec![Span::styled("[^Space] back", DIM)]].concat());
     screen.render_widget(bar.style(Style::new().bg(Color::Rgb(22, 27, 34))), foot);
 }
 
 /// The Work's sandboxes, the one a person is in lit, and a new shell.
 fn draw_sidebar(screen: &mut Screen, app: &App, line: &Line, tick: usize) {
     let (area, rows) = sidebar(app, screen.area());
-    let block = Block::bordered().border_type(BorderType::Rounded).border_style(DIM).title(format!(" {} ", line.id));
+    let block = Block::bordered().border_type(BorderType::Rounded).border_style(DIM).title(Text::from(vec![Span::raw(" "), work_id(line), Span::raw(" ")]));
     screen.render_widget(block, area);
     let agent = line.agent.as_ref().map(|agent| agent.sandbox.as_str());
     for (row, spot) in rows {
@@ -655,7 +669,7 @@ fn details(app: &App, line: &Line) -> Vec<Text<'static>> {
         (RequiredAction::Ack, _) => app
             .unblocked_by(&line.id)
             .into_iter()
-            .map(|freed| Text::from(vec![Span::styled("unblocked  ", DIM), Span::styled(format!("{} ", freed.id), Color::Magenta), Span::raw(freed.title.clone())]))
+            .map(|freed| Text::from(vec![Span::styled("unblocked  ", DIM), work_id(freed), Span::raw(format!(" {}", freed.title))]))
             .collect(),
         (RequiredAction::Respond, None) => vec![Text::styled("its agent stopped", DIM)],
         (RequiredAction::Respond, Some(agent)) => {
@@ -728,15 +742,19 @@ mod tests {
     const SCREEN: Rect = Rect { x: 0, y: 0, width: 120, height: 20 };
 
     fn drawn(app: &App) -> Buffer {
-        let mut terminal = Terminal::new(TestBackend::new(SCREEN.width, SCREEN.height)).unwrap();
+        drawn_in(app, SCREEN)
+    }
+
+    fn drawn_in(app: &App, screen: Rect) -> Buffer {
+        let mut terminal = Terminal::new(TestBackend::new(screen.width, screen.height)).unwrap();
         terminal.draw(|screen| draw(screen, app, 0)).unwrap();
         terminal.backend().buffer().clone()
     }
 
     /// Where `text` starts on the screen.
     fn find(buffer: &Buffer, text: &str) -> Option<(u16, u16)> {
-        (0..SCREEN.height).find_map(|y| {
-            let row: Vec<&str> = (0..SCREEN.width).map(|x| buffer[(x, y)].symbol()).collect();
+        (0..buffer.area.height).find_map(|y| {
+            let row: Vec<&str> = (0..buffer.area.width).map(|x| buffer[(x, y)].symbol()).collect();
             let at = row.concat().find(text)?;
             let x = row.iter().scan(0, |bytes, cell| Some(std::mem::replace(bytes, *bytes + cell.len()))).position(|start| start == at)?;
             Some((x as u16, y))
@@ -843,7 +861,7 @@ mod tests {
         app.selected = Some("todo".into());
         let buffer = drawn(&app);
         let first = find(&buffer, "│").unwrap().0 + 1;
-        let [status_at, title_at] = [first + 2, first + 20];
+        let [status_at, title_at] = [first + 2, first + 27];
         let row = |title: &str| {
             let reads = |y: u16| (0..title.len() as u16).map(|x| buffer[(title_at + x, y)].symbol()).collect::<String>() == title;
             let y = (0..SCREEN.height).find(|&y| reads(y)).unwrap();
@@ -858,6 +876,9 @@ mod tests {
     #[test]
     fn an_inbox_row_is_bold_until_seen_and_marks_only_a_working_agent() {
         let mut app = app();
+        for line in &mut app.lines {
+            line.title = format!("{} title", line.id);
+        }
         let long = app.lines.iter_mut().find(|line| line.id == "long").unwrap();
         long.inbox.as_mut().unwrap().seen = true;
         app.update(Input::Tab(Tab::Inbox));
@@ -868,8 +889,35 @@ mod tests {
             let first = find(&buffer, "│").unwrap().0 + 1;
             (buffer[(first, y)].symbol().to_owned(), buffer[(x, y)].modifier.contains(Modifier::BOLD))
         };
-        assert_eq!(row("short"), (" ".into(), true), "unseen: bold, no mark");
-        assert_eq!(row("long"), (" ".into(), false), "seen: plain");
+        assert_eq!(row("short title"), (" ".into(), true), "unseen: bold, no mark");
+        assert_eq!(row("long title"), (" ".into(), false), "seen: plain");
+    }
+
+    #[test]
+    fn every_view_shows_a_works_id_before_its_title_and_cuts_the_title_first() {
+        const NARROW: Rect = Rect { x: 0, y: 0, width: 80, height: 30 };
+        let title = "a title far longer than any column of the board could ever hold";
+        let mut app = inbox();
+        let long = app.lines.iter_mut().find(|line| line.id == "long").unwrap();
+        (long.id, long.title, long.derives_from) = ("l0ng42".into(), title.into(), vec!["work".into()]);
+        let shows = |app: &App, view: &str| {
+            let buffer = drawn_in(app, NARROW);
+            let (x, y) = find(&buffer, "l0ng42").unwrap_or_else(|| panic!("{view} shows no id"));
+            assert_eq!(buffer[(x, y)].fg, DIM, "{view}");
+            assert!(find(&buffer, "a title").is_some_and(|(_, at)| at == y), "{view}: the title follows on its row");
+            assert!(find(&buffer, title).is_none(), "{view}: the title is cut, not the id");
+        };
+        for tab in [Tab::Inbox, Tab::Works, Tab::Agents] {
+            app.update(Input::Tab(tab));
+            app.selected = None;
+            shows(&app, &format!("{tab:?}"));
+        }
+        let brief = workit_protocol::Brief { revision: 1, created: "2026-12-16".into(), body: String::new() };
+        app.details = Some(Details { work: "l0ng42".into(), brief, scroll: 0 });
+        shows(&app, "details");
+        let buffer = drawn_in(&app, NARROW);
+        assert!(find(&buffer, "▶ l0ng42 a title").is_some(), "its node in the History tree");
+        assert!(find(&buffer, "work work").is_some(), "the Work it derives from");
     }
 
     #[test]
