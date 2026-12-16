@@ -20,6 +20,14 @@ pub struct Node<'a> {
     pub again: bool,
 }
 
+/// A Work's graph: each kind of relation it is drawn along, by name, with
+/// its tree; a kind with no tree is left out.
+pub fn graph<'a>(lines: &'a [Line], root: &str) -> Vec<(&'static str, Vec<Node<'a>>)> {
+    let kinds: [(&str, Earlier); 2] = [("History", |line| &line.derives_from), ("Dependencies", |line| &line.blocked_by)];
+    let trees = kinds.into_iter().map(|(name, earlier)| (name, lineage(lines, root, earlier)));
+    trees.filter(|(_, nodes)| !nodes.is_empty()).collect()
+}
+
 /// The tree around `focus`, a Work's earlier Works read by `earlier`;
 /// empty when nothing comes before or after it.
 pub fn lineage<'a>(lines: &'a [Line], focus: &str, earlier: Earlier) -> Vec<Node<'a>> {

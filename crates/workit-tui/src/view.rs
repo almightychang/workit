@@ -15,7 +15,7 @@ use workit_protocol::{Change, Checks, Frame, Line, RequiredAction, Thread, Threa
 
 use crate::app::{App, Attention, COLUMNS, Details, OPEN, Tab, attention, attention_of};
 use crate::landing;
-use crate::tree::{Earlier, lineage};
+use crate::tree::graph;
 
 pub(crate) const WAITING: Color = Color::Yellow;
 const WORKING: Color = Color::Green;
@@ -127,61 +127,100 @@ fn desk_area(screen: Rect) -> Rect {
     Rect { y: head.bottom() + 1, height: foot.y.saturating_sub(head.bottom() + 1), ..head }
 }
 
-/// The Work's brief over most of the screen: where it stands and the
-/// threads it watches, its history and dependencies, then its body; or one
+/// The details over most of the screen: on the left, where the picked Work
+/// stands above the graph it was picked on; on the right, its brief or one
 /// of its documents, which the details turn to.
 fn show_details(screen: &mut Screen, app: &App, details: &Details) {
+    let Some(picked) = app.picked() else { return };
+    let brief = app.picked_brief();
+    let keys = if details.on_graph() { " [↑↓] pick  [→] brief  [Tab] close " } else { " [↑↓] scroll  [←→] turn  [Tab] close " };
+    let block = Block::bordered().border_type(BorderType::Rounded).border_style(Style::new().fg(Color::Blue)).title(named(picked));
     let area = screen.area().centered(Constraint::Percentage(85), Constraint::Percentage(85));
-    let Some(line) = app.lines.iter().find(|line| line.id == details.work) else { return };
-    let turn = if details.brief.documents.is_empty() { "" } else { "[←→] documents  " };
-    let keys = Text::styled(format!(" {turn}[↑↓] scroll  [Tab] close "), DIM).right_aligned();
-    let block = Block::bordered().border_type(BorderType::Rounded).border_style(Style::new().fg(Color::Blue)).title(named(line)).title_bottom(keys);
-    let inner = block.inner(area).inner(Margin::new(1, 0));
-    let markdown = |text| tui_markdown::from_str_with_options(text, &tui_markdown::Options::default().table_width(inner.width)).lines;
-    let page = match details.document() {
-        None => [brief_head(app, line, &details.brief, inner.width), markdown(&details.brief.body)].concat(),
-        Some(document) if document.name.ends_with(".md") => markdown(&document.text),
-        Some(document) => document.text.lines().map(Text::raw).collect(),
-    };
-    let tabs: Option<Text> = pages(details);
-    let lines: Vec<Text> = tabs.into_iter().chain(page).collect();
-    let text = Paragraph::new(lines).wrap(Wrap { trim: false }).scroll((details.scroll, 0)).block(block.padding(Padding::horizontal(1)));
+    let inner = block.inner(area);
     screen.render_widget(Clear, area);
-    screen.render_widget(text, area);
+    screen.render_widget(block.title_bottom(Text::styled(keys, DIM).right_aligned()), area);
+    let [left, right] = Split::horizontal([Constraint::Percentage(40), Constraint::Fill(1)]).areas(inner);
+    let facts = facts(picked, brief);
+    let [top, bottom] = Split::vertical([Constraint::Length(facts.len() as u16), Constraint::Fill(1)]).areas(left.inner(Margin::new(1, 0)));
+    screen.render_widget(Paragraph::new(facts), top);
+    draw_graph(screen, app, details, bottom);
+    draw_page(screen, details, brief, right);
 }
 
-/// What the brief's page shows above its body: where the Work stands, the
-/// threads it watches, its history and dependencies.
-fn brief_head(app: &App, line: &Line, brief: &workit_protocol::Brief, width: u16) -> Vec<Text<'static>> {
-    let mut head = vec![stands(line, brief)];
-    head.extend(line.threads.iter().map(thread_line));
-    head.push(Text::styled("─".repeat(width.into()), DIM));
-    head.extend(lineages(app, &line.id));
-    head
+/// A side of the details, lit while the keys go to it.
+fn pane(focused: bool) -> Block<'static> {
+    Block::bordered().border_type(BorderType::Rounded).border_style(if focused { Color::Cyan } else { DIM })
+}
+
+/// Where the Work stands: its status and project, when it was made and its
+/// revision, what runs in it, and the threads it watches.
+fn facts(line: &Line, brief: Option<&workit_protocol::Brief>) -> Vec<Text<'static>> {
+    let made = brief.map(|brief| format!("created {} · rev {}", brief.created, brief.revision));
+    let agent = line.agent.iter().map(|agent| format!("agent {}", agent.sandbox));
+    let shells = line.shells.iter().map(|shell| format!("shell {shell}"));
+    let status = Text::from(vec![progress(line.status), Span::raw(format!(" {}  ", line.status)), Span::styled(line.project.clone(), Color::Magenta)]);
+    let dim = made.into_iter().chain(agent).chain(shells).map(|fact| Text::styled(fact, DIM));
+    [status].into_iter().chain(dim).chain(line.threads.iter().map(thread_line)).collect()
+}
+
+/// The graph around the Work the details opened on, its history and
+/// dependencies as trees, that Work marked and the picked row lit; scrolled
+/// to keep the picked row near the middle.
+fn draw_graph(screen: &mut Screen, app: &App, details: &Details, area: Rect) {
+    let block = pane(details.on_graph());
+    let height = block.inner(area).height as usize;
+    let mut lines = Vec::new();
+    let mut picked = 0;
+    let mut row = 0;
+    for (name, nodes) in graph(&app.lines, &details.root) {
+        lines.push(Text::styled(name, bold(Color::Magenta)));
+        for node in nodes {
+            let (here, lit) = (node.line.id == details.root, row == details.row);
+            if lit {
+                picked = lines.len();
+            }
+            let title = if node.again { format!("{} ↑", node.line.title) } else { node.line.title.clone() };
+            let text = Text::from(vec![
+                Span::styled(node.branches, DIM),
+                progress(node.line.status),
+                Span::raw(" "),
+                Span::styled(if here { "▶ " } else { "" }, bold(Color::Cyan)),
+                work_id(node.line),
+                Span::raw(" "),
+                Span::styled(title, if here { bold(Color::Cyan) } else { Style::new() }),
+            ]);
+            lines.push(if lit { text.patch_style(Modifier::REVERSED) } else { text });
+            row += 1;
+        }
+        lines.push(Text::raw(""));
+    }
+    let top = picked.saturating_sub(height / 2).min(lines.len().saturating_sub(height));
+    screen.render_widget(Paragraph::new(lines).scroll((top as u16, 0)).block(block), area);
+}
+
+/// The picked Work's brief or the document turned to, rendered once
+/// fetched, under the names of its pages.
+fn draw_page(screen: &mut Screen, details: &Details, brief: Option<&workit_protocol::Brief>, area: Rect) {
+    let block = pane(!details.on_graph()).padding(Padding::horizontal(1));
+    let options = tui_markdown::Options::default().table_width(block.inner(area).width);
+    let markdown = |text| tui_markdown::from_str_with_options(text, &options).lines;
+    let page = brief.map_or_else(Vec::new, |brief| match details.document(brief) {
+        None => markdown(&brief.body),
+        Some(document) if document.name.ends_with(".md") => markdown(&document.text),
+        Some(document) => document.text.lines().map(Text::raw).collect(),
+    });
+    let lines: Vec<Text> = brief.and_then(|brief| pages(details, brief)).into_iter().chain(page).collect();
+    screen.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }).scroll((details.scroll, 0)).block(block), area);
 }
 
 /// The brief and the Work's documents, the one shown picked out; nothing
 /// while it has no documents.
-fn pages(details: &Details) -> Option<Text<'static>> {
-    let documents = &details.brief.documents;
+fn pages(details: &Details, brief: &workit_protocol::Brief) -> Option<Text<'static>> {
+    let documents = &brief.documents;
     let names = std::iter::once("brief").chain(documents.iter().map(|document| document.name.as_str()));
-    let shown = |page: usize| if page == details.page { Style::new().fg(Color::Blue).add_modifier(Modifier::BOLD) } else { Style::new().fg(DIM) };
+    let shown = |page: usize| if page == details.page() { Style::new().fg(Color::Blue).add_modifier(Modifier::BOLD) } else { Style::new().fg(DIM) };
     let spans = names.enumerate().flat_map(|(page, name)| [Span::styled(name.to_owned(), shown(page)), Span::raw("  ")]);
     (!documents.is_empty()).then(|| Text::from(spans.collect::<Vec<_>>()))
-}
-
-/// Where the Work stands: its status, project, when it was made, its
-/// revision, and what runs in it.
-fn stands(line: &Line, brief: &workit_protocol::Brief) -> Text<'static> {
-    let mut facts = vec![format!("created {}", brief.created), format!("rev {}", brief.revision)];
-    facts.extend(line.agent.as_ref().map(|agent| format!("agent {}", agent.sandbox)));
-    facts.extend(line.shells.iter().map(|shell| format!("shell {shell}")));
-    Text::from(vec![
-        progress(line.status),
-        Span::raw(format!(" {}  ", line.status)),
-        Span::styled(format!("{}  ", line.project), Color::Magenta),
-        Span::styled(facts.join(" · "), DIM),
-    ])
 }
 
 /// A thread the Work watches: how it stands, as the forge refers to it, then
@@ -199,36 +238,6 @@ fn thread_line(thread: &Thread) -> Text<'static> {
         _ => Vec::new(),
     };
     Text::from([vec![Span::styled(format!("{stands} "), color), Span::styled(thread.reference.clone(), Color::Cyan)], after].concat())
-}
-
-/// The selected Work's history and dependencies as trees, the Work marked;
-/// a tree with nothing but the Work is left out.
-fn lineages(app: &App, focus: &str) -> Vec<Text<'static>> {
-    let kinds: [(&str, Earlier); 2] =
-        [("History", |line| &line.derives_from), ("Dependencies", |line| &line.blocked_by)];
-    let mut lines = Vec::new();
-    for (name, earlier) in kinds {
-        let nodes = lineage(&app.lines, focus, earlier);
-        if nodes.is_empty() {
-            continue;
-        }
-        lines.push(Text::styled(name, bold(Color::Magenta)));
-        for node in nodes {
-            let here = node.line.id == focus;
-            let title = if node.again { format!("{} ↑", node.line.title) } else { node.line.title.clone() };
-            lines.push(Text::from(vec![
-                Span::styled(format!("  {}", node.branches), DIM),
-                progress(node.line.status),
-                Span::raw(" "),
-                Span::styled(if here { "▶ " } else { "" }, bold(Color::Cyan)),
-                work_id(node.line),
-                Span::raw(" "),
-                Span::styled(title, if here { bold(Color::Cyan) } else { Style::new() }),
-            ]));
-        }
-        lines.push(Text::raw(""));
-    }
-    lines
 }
 
 /// Asks in the middle of the screen whether to pause a working agent.
@@ -787,7 +796,7 @@ mod tests {
     use ratatui::backend::TestBackend;
     use ratatui::buffer::Buffer;
 
-    use crate::app::tests::{app, brief, line};
+    use crate::app::tests::{app, brief, line, related, showing};
     use super::*;
     use crate::app::Input;
 
@@ -902,7 +911,7 @@ mod tests {
         let mut app = inbox();
         watching(&mut app, "short", vec![pull(12, ThreadState::Open, Some(Checks::Failed)), pull(13, ThreadState::Merged, Some(Checks::Failed))]);
         let brief = workit_protocol::Brief { revision: 3, created: "2026-12-16".into(), body: "## Plan\n\n- **one** step".into(), documents: Vec::new() };
-        app.details = Some(Details::new("short".into(), brief));
+        showing(&mut app, "short", brief);
         let buffer = drawn(&app);
         assert!(find(&buffer, "created 2026-12-16 · rev 3").is_some());
         assert!(find(&buffer, "○ o/r#12  CI ✗").is_some());
@@ -915,14 +924,37 @@ mod tests {
     #[test]
     fn details_name_the_documents_and_show_the_one_turned_to() {
         let mut app = inbox();
-        app.details = Some(Details::new("short".into(), brief(&["report.md", "repro.sh"])));
+        showing(&mut app, "short", brief(&["report.md", "repro.sh"]));
         let buffer = drawn(&app);
         assert!(find(&buffer, "brief  report.md  repro.sh").is_some());
-        assert!(find(&buffer, "[←→] documents").is_some());
+        app.update(Input::Turn(1));
+        assert!(find(&drawn(&app), "[←→] turn").is_some());
+        let body = |buffer: &Buffer| find(buffer, "body").is_some();
+        assert!(body(&drawn(&app)));
         app.update(Input::Turn(2));
         let buffer = drawn(&app);
-        assert!(find(&buffer, "created 2026-12-16").is_none(), "the brief's head is the brief's own");
-        assert!(find(&buffer, "repro.sh").is_some());
+        assert!(!body(&buffer), "a document in place of the brief's body");
+        assert!(find(&buffer, "created 2026-12-16").is_some(), "where the Work stands stays beside every page");
+    }
+
+    #[test]
+    fn details_keep_where_a_work_stands_above_its_graph_and_its_page_beside_them() {
+        let mut app = related();
+        showing(&mut app, "todo", workit_protocol::Brief { body: "todo's brief".into(), ..brief(&[]) });
+        let buffer = drawn(&app);
+        let (left, facts) = find(&buffer, "queued  p").unwrap();
+        let (_, history) = find(&buffer, "History").unwrap();
+        let (_, dependencies) = find(&buffer, "Dependencies").unwrap();
+        let (right, page) = find(&buffer, "todo's brief").unwrap();
+        assert!(facts < history && history < dependencies, "facts above the graph, History before Dependencies");
+        assert!(right > left && page < history, "the brief beside them");
+        assert!(find(&buffer, "[↑↓] pick  [→] brief").is_some());
+
+        app.update(Input::Pick(1));
+        let buffer = drawn(&app);
+        assert!(find(&buffer, "later later ").is_some(), "the box is titled with the picked Work");
+        assert!(find(&buffer, "todo's brief").is_none(), "another Work's brief waits for its own");
+        assert!(find(&buffer, "▶ todo todo").is_some(), "the Work the details opened on stays marked");
     }
 
     #[test]
@@ -1014,7 +1046,7 @@ mod tests {
             shows(&app, &format!("{tab:?}"));
         }
         let brief = workit_protocol::Brief { revision: 1, created: "2026-12-16".into(), body: String::new(), documents: Vec::new() };
-        app.details = Some(Details::new("l0ng42".into(), brief));
+        showing(&mut app, "l0ng42", brief);
         shows(&app, "details");
         let buffer = drawn_in(&app, NARROW);
         assert!(find(&buffer, "▶ l0ng42 a title").is_some(), "its node in the History tree");
