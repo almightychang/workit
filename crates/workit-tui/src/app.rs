@@ -80,6 +80,8 @@ pub enum Response {
     Opened { sandbox: String, work: Option<String> },
     Ticket { work: String, ticket: Ticket },
     Refused(String),
+    /// A Work moved by dragging stays where it was, for this reason.
+    MoveRefused { work: String, reason: String },
 }
 
 /// What the app keeps hearing from the server while it is as it is.
@@ -163,6 +165,9 @@ pub struct App {
     pub said: BTreeMap<String, Vec<String>>,
     last_click: Option<(String, Instant)>,
     pub dragging: Option<Drag>,
+    /// Works moved by dragging that the server does not show moved yet:
+    /// where each was, and where it went.
+    moves: BTreeMap<String, (Status, Status)>,
 }
 
 /// How many lines of what an agent last said the Inbox shows.
@@ -232,6 +237,12 @@ impl App {
             Response::Opened { work: None, .. } => {}
             Response::Ticket { work, ticket } => self.details = Some(Details { work, ticket, scroll: 0 }),
             Response::Refused(reason) => self.notice = Some(reason),
+            Response::MoveRefused { work, reason } => {
+                if let Some((from, _)) = self.moves.remove(&work) {
+                    self.set_status(&work, from);
+                }
+                self.notice = Some(reason);
+            }
         }
         Vec::new()
     }
@@ -255,6 +266,22 @@ impl App {
         let written: Vec<String> = lines[..prompt].iter().filter(|line| !line.trim().is_empty()).cloned().collect();
         let said = written[written.len().saturating_sub(SAID)..].to_vec();
         self.said.insert(sandbox, said);
+    }
+
+    /// Shows the Work in its new column at once, until the server shows it
+    /// there too or refuses.
+    fn move_to(&mut self, work: String, to: Status) -> Effect {
+        if let Some(line) = self.lines.iter_mut().find(|line| line.id == work) {
+            self.moves.insert(work.clone(), (line.status, to));
+            line.status = to;
+        }
+        Effect::Move { work, to }
+    }
+
+    fn set_status(&mut self, work: &str, status: Status) {
+        if let Some(line) = self.lines.iter_mut().find(|line| line.id == work) {
+            line.status = status;
+        }
     }
 
     fn hover(&mut self, over: Option<Status>) {
@@ -312,9 +339,9 @@ impl App {
             Input::Hover(over) => self.hover(over),
             Input::Drop(over) => {
                 self.hover(over);
-                let moved = self.moving().map(|(work, to)| Effect::Move { work: work.to_owned(), to });
+                let moved = self.moving().map(|(work, to)| (work.to_owned(), to));
                 self.dragging = None;
-                return moved.into_iter().collect();
+                return moved.map(|(work, to)| self.move_to(work, to)).into_iter().collect();
             }
             Input::Type(bytes) => {
                 self.selection = None;
@@ -335,6 +362,11 @@ impl App {
     /// shown, and starts the Desk once each time it is found not running.
     fn show(&mut self, overview: Overview) -> Vec<Effect> {
         (self.lines, self.desk) = (overview.works, overview.desk);
+        let shown = |lines: &[Line], work: &str, to: Status| lines.iter().any(|line| line.id == work && line.status == to);
+        self.moves.retain(|work, (_, to)| !shown(&self.lines, work, *to));
+        for (work, (_, to)) in self.moves.clone() {
+            self.set_status(&work, to);
+        }
         let waited = self.waited_on();
         self.said.retain(|sandbox, _| waited.contains(sandbox));
         self.step_vertical(0);
@@ -785,6 +817,8 @@ pub(crate) mod tests {
         assert_eq!(app.moving(), None, "back over its own column");
         assert_eq!(app.update(Input::Drop(Some(Status::Processing))), [Effect::Move { work: "todo".into(), to: Status::Processing }]);
         assert_eq!(app.dragging, None);
+
+        let mut app = self::app();
         press(&mut app);
         assert_eq!(app.update(Input::Drop(Some(todo))), [], "let go where it is, a click");
         press(&mut app);
@@ -792,5 +826,29 @@ pub(crate) mod tests {
         assert_eq!(app.update(Input::Drop(Some(Status::Processing))), [], "nothing pressed");
         app.update(Input::Click { work: "todo".into(), at: Instant::now(), on_row: false });
         assert_eq!(app.update(Input::Drop(Some(Status::Processing))), [], "a folded column picks its Work, it does not drag it");
+    }
+
+    #[test]
+    fn a_dropped_work_moves_at_once_and_goes_back_only_if_refused() {
+        let mut app = app();
+        let status = |app: &App| app.lines.iter().find(|line| line.id == "todo").unwrap().status;
+        let drag = |app: &mut App| {
+            app.update(Input::Click { work: "todo".into(), at: Instant::now(), on_row: true });
+            app.update(Input::Drop(Some(Status::Processing)))
+        };
+        let before = Overview { desk: None, works: app.lines.clone() };
+        let after = Overview { works: app.lines.iter().cloned().map(|line| if line.id == "todo" { Line { status: Status::Processing, ..line } } else { line }).collect(), ..before.clone() };
+
+        drag(&mut app);
+        assert_eq!(status(&app), Status::Processing, "at once");
+        app.receive(Response::Overview(before.clone()));
+        assert_eq!(status(&app), Status::Processing, "a list from before the move does not take it back");
+        app.receive(Response::Overview(after));
+        app.receive(Response::Overview(before.clone()));
+        assert_eq!(status(&app), Status::Queued, "once the server showed it moved, the server's list counts");
+
+        drag(&mut app);
+        app.receive(Response::MoveRefused { work: "todo".into(), reason: "its agent is running".into() });
+        assert_eq!((status(&app), app.notice.as_deref()), (Status::Queued, Some("its agent is running")));
     }
 }

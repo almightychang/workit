@@ -179,7 +179,7 @@ impl Shell {
             Effect::Dismiss(work) => self.ask(Ask::Dismiss { work }, done),
             Effect::Move { work, to } => {
                 let args = ["edit", &work, "--status", &to.to_string()].map(String::from).to_vec();
-                self.ask(Ask::Run(Command { args, dir: env::current_dir()?, stdin: None }), ran);
+                self.ask(Ask::Run(Command { args, dir: env::current_dir()?, stdin: None }), |reply| moved(reply, work));
             }
         }
         Ok(false)
@@ -260,12 +260,15 @@ fn opened(reply: Reply, work: Option<String>) -> io::Result<Option<Response>> {
     }
 }
 
-/// A command a person could have typed: what it said went wrong, if it failed.
-fn ran(reply: Reply) -> io::Result<Option<Response>> {
+/// `workit edit --status` for a dragged Work: what it said went wrong, if
+/// it failed.
+fn moved(reply: Reply, work: String) -> io::Result<Option<Response>> {
+    let refused = |reason: String| Ok(Some(Response::MoveRefused { work, reason }));
     match reply {
         Reply::Output(output) if output.code == 0 => Ok(None),
-        Reply::Output(output) => Ok(Some(Response::Refused(String::from_utf8_lossy(&output.stderr).trim().to_owned()))),
-        reply => done(reply),
+        Reply::Output(output) => refused(String::from_utf8_lossy(&output.stderr).trim().to_owned()),
+        Reply::Refused(reason) => refused(reason),
+        other => Err(unexpected(other)),
     }
 }
 
