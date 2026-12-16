@@ -18,6 +18,7 @@ use workit_server::{Action, Workit};
 use workit_server::claude::Claude;
 use workit_server::sandbox::{DESK_GUIDE, Programs};
 use workit_server::store::Text;
+use workit_core::document::{self, Reference};
 use workit_core::{
     Actor, Agent, Program, Project, ProjectId, ProjectName, Relation, RelationKind, SandboxId, Status, Work, WorkId,
 };
@@ -97,6 +98,11 @@ enum Command {
     /// Print what changed on the threads a Work watches, oldest first: time, thread, change.
     /// A change is `state <from> <to>`, `comments <added>` or `checks <from> <to>`
     Events { id: WorkId },
+    /// Keep small text files with a Work, outside its branch: a report, or what reproduces a
+    /// finding. Others point to one as <id>/<name>. They are written as the brief is, and
+    /// stay once the Work is done
+    #[command(subcommand)]
+    Doc(DocCommand),
     /// Print the Work, sandbox and session this command runs in, from inside a sandbox;
     /// in the Desk, that it is the Desk and how to use workit from it. A person's shell
     /// has no session
@@ -121,6 +127,29 @@ enum ProjectCommand {
     Add { name: ProjectName, url: String },
     /// Print the projects, one per line: name, url
     List,
+}
+
+#[derive(Subcommand)]
+enum DocCommand {
+    /// Print a Work's documents, one per line: name, bytes, time written
+    List { id: WorkId },
+    /// Print a document
+    Read {
+        #[arg(value_name = "ID/NAME")]
+        document: Reference,
+    },
+    /// Put what is piped in as the document, in place of what it held. A document is UTF-8
+    /// text of at most 128 KiB, and a Work keeps at most 32. A name is letters, digits,
+    /// '.', '-' and '_'
+    Write {
+        #[arg(value_name = "ID/NAME")]
+        document: Reference,
+    },
+    /// Remove a document
+    Delete {
+        #[arg(value_name = "ID/NAME")]
+        document: Reference,
+    },
 }
 
 fn rules() -> String {
@@ -255,7 +284,8 @@ fn execute(
         Command::Show { id, at: None } => {
             let state = workit.load()?;
             let (revision, text) = workit.text(&id)?;
-            write!(out, "{}", markdown::render(revision, state.work(&id)?, &text, &state, Some(markdown::Now::of(&state, &id))))?;
+            let now = markdown::Now::of(&state, &id, &workit.documents(&id)?);
+            write!(out, "{}", markdown::render(revision, state.work(&id)?, &text, &state, Some(now)))?;
         }
         Command::Show { id, at: Some(at) } => {
             let versions = workit.versions(&id)?;
@@ -301,8 +331,7 @@ fn execute(
             if work.status.is_finished() && !state.is_finished(&id) {
                 workit.check_committed(&id)?;
             }
-            let actor = caller.map_or(Actor::Outside, |sandbox| Actor::Inside(sandbox.clone()));
-            workit.request(Action::Apply { actor, id, work, text })?;
+            workit.request(Action::Apply { actor: actor(caller), id, work, text })?;
         }
         Command::Launch { id } => {
             workit.launch(Agent::Work(id))?;
@@ -334,6 +363,23 @@ fn execute(
             for seen in workit.changes(&id)? {
                 writeln!(out, "{}\t{}\t{}", seen.at.strftime("%Y-%m-%dT%H:%M:%SZ"), seen.thread, seen.change)?;
             }
+        }
+        Command::Doc(DocCommand::List { id }) => {
+            workit.load()?.work(&id)?;
+            for document in workit.documents(&id)? {
+                writeln!(out, "{}\t{}\t{}", document.name, document.text.len(), document.at.strftime("%Y-%m-%dT%H:%M:%SZ"))?;
+            }
+        }
+        Command::Doc(DocCommand::Read { document }) => {
+            let found = workit.documents(&document.work)?.into_iter().find(|kept| kept.name == document.name);
+            write!(out, "{}", found.ok_or(format!("no document {document}"))?.text)?;
+        }
+        Command::Doc(DocCommand::Write { document }) => {
+            let text = document::text(run.stdin.clone().ok_or("pipe the document into write")?)?;
+            workit.request(Action::Document { actor: actor(caller), document, text: Some(text) })?;
+        }
+        Command::Doc(DocCommand::Delete { document }) => {
+            workit.request(Action::Document { actor: actor(caller), document, text: None })?;
         }
         Command::Me => {
             let sandbox = caller.ok_or("not in a sandbox")?;
@@ -373,6 +419,10 @@ fn execute(
         }
     }
     Ok(())
+}
+
+fn actor(caller: Option<&SandboxId>) -> Actor {
+    caller.map_or(Actor::Outside, |sandbox| Actor::Inside(sandbox.clone()))
 }
 
 fn check_one_line(title: &str) -> Result<(), Box<dyn Error>> {

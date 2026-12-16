@@ -1,14 +1,14 @@
 //! A Work as `show` prints it: YAML frontmatter, a `# title` line, then
 //! its brief. Its project is named by its current name, and the current
-//! revision also names the sandboxes open in the Work and the threads it
-//! watches.
+//! revision also names the sandboxes open in the Work, the threads it
+//! watches and its documents.
 
 use std::collections::BTreeSet;
 
 use jiff::civil::Date;
 use workit_core::watch::State as ThreadState;
 use workit_core::{Agent, ProjectName, Relation, State, Status, Work, WorkId};
-use workit_server::store::Text;
+use workit_server::store::{Document, Text};
 use serde::Serialize;
 
 const FENCE: &str = "---\n";
@@ -26,6 +26,8 @@ struct Frontmatter {
     sandboxes: Option<Sandboxes>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     threads: Vec<Thread>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    documents: Vec<String>,
 }
 
 /// An issue or a pull request the Work watches, as workit last saw it; CI
@@ -73,22 +75,26 @@ impl Sandboxes {
     }
 }
 
-/// What is open in a Work and what it watches, as of now.
+/// What is open in a Work, what it watches and the names of its documents,
+/// as of now.
+#[derive(Default)]
 pub struct Now {
     pub sandboxes: Option<Sandboxes>,
     pub threads: Vec<Thread>,
+    pub documents: Vec<String>,
 }
 
 impl Now {
-    pub fn of(state: &State, id: &WorkId) -> Now {
-        Now { sandboxes: Sandboxes::of(state, id), threads: Thread::of(state, id) }
+    pub fn of(state: &State, id: &WorkId, documents: &[Document]) -> Now {
+        let documents = documents.iter().map(|document| document.name.to_string()).collect();
+        Now { sandboxes: Sandboxes::of(state, id), threads: Thread::of(state, id), documents }
     }
 }
 
-/// The Work at the revision, and what is open in it and what it watches
-/// if that is given.
+/// The Work at the revision, and what is open in it, what it watches and
+/// its documents if that is given.
 pub fn render(revision: u32, work: &Work, text: &Text, state: &State, now: Option<Now>) -> String {
-    let Now { sandboxes, threads } = now.unwrap_or(Now { sandboxes: None, threads: Vec::new() });
+    let Now { sandboxes, threads, documents } = now.unwrap_or_default();
     let frontmatter = Frontmatter {
         revision,
         status: work.status,
@@ -97,6 +103,7 @@ pub fn render(revision: u32, work: &Work, text: &Text, state: &State, now: Optio
         relations: work.relations.clone(),
         sandboxes,
         threads,
+        documents,
     };
     let options = serde_saphyr::ser_options! { yaml_12: true, no_lang_directive: true };
     let yaml = serde_saphyr::to_string_with_options(&frontmatter, options).expect("frontmatter is plain data");

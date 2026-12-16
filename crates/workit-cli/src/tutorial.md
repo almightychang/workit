@@ -14,6 +14,8 @@ A Work is one change and everything it takes:
 - its **workspace**: the files of a git worktree on branch `workit/<id>`, where its agent
   and your shells run, each in a sandbox.
 - the **threads** it watches: pull requests and issues on GitHub or GitLab.
+- its **documents**: a few small text files kept outside its branch, such as a report or
+  what reproduces a finding. The branch goes out with the change; documents stay.
 - the Works it relates to: those it is **blocked by**, which are done first, and those
   it **derives from**, where it came from.
 
@@ -38,7 +40,7 @@ What workit does on its own, looking at the forge every five minutes:
 - a **merge**, with none of the Work's threads still open, makes the Work done.
 
 A done Work drops its workspace once nothing runs in it. Only what is committed
-outlives the workspace; the branch and the brief stay.
+outlives the workspace; the branch, the brief and the documents stay.
 
 ## The Inbox
 
@@ -56,7 +58,7 @@ want done, and it adds projects, writes Works and their Goals, and launches them
 
 - `Space` opens the Desk from anywhere; `Ctrl-Space` comes back from the Desk or an agent.
 - `1` Inbox, `2` Works (a column per status), `3` Agents.
-- `↑ ↓ ← →` pick a Work; `Tab` shows its brief.
+- `↑ ↓ ← →` pick a Work; `Tab` shows its brief, and `← →` there turn to its documents.
 - `Enter` on a Work talks to its agent inside it, launches it, or resumes it; on a Work
   the forge finished, it acknowledges it.
 - `d` pauses a Work's agent; `x` drops a Work's workspace, keeping its branch.
@@ -71,6 +73,8 @@ want done, and it adds projects, writes Works and their Goals, and launches them
 - `workit launch <id>`: delegate a Work to its agent.
 - `workit list`, `workit show <id>`, `workit graph <id>`, `workit history <id>`
 - `workit watch <id> <url>`: watch a pull request or an issue for a Work.
+- `workit doc write <id>/<name> < <file>`, `workit doc list <id>`, `workit doc read <id>/<name>`,
+  `workit doc delete <id>/<name>`: keep a Work's documents.
 - `workit doctor`: check what workit needs: bwrap, claude, and a GitHub or GitLab token.
 - `workit server stop`: end the server; its agents run again when it next starts.
 

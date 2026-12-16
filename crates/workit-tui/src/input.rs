@@ -37,6 +37,8 @@ pub fn input(app: &App, event: Event, area: Rect, now: Instant) -> Option<Input>
                 KeyCode::Down => Some(Input::Scroll(1)),
                 KeyCode::PageUp => Some(Input::Scroll(-10)),
                 KeyCode::PageDown | KeyCode::Char(' ') => Some(Input::Scroll(10)),
+                KeyCode::Left => Some(Input::Turn(-1)),
+                KeyCode::Right => Some(Input::Turn(1)),
                 KeyCode::Tab | KeyCode::Esc | KeyCode::Char('q') => Some(Input::Close),
                 _ => None,
             },

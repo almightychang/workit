@@ -1,11 +1,12 @@
 //! What a request may ask of the state: each of the core's actions, as
 //! data. An action that changes a Work carries the text of the version it
 //! adds, so no Work changes without one; a look at a watched thread adds what
-//! changed on it.
+//! changed on it; a document written carries its text.
 
 use std::collections::BTreeMap;
 
 use jiff::Timestamp;
+use workit_core::document::{self, Reference};
 use workit_core::inbox;
 use workit_core::watch::{self, Change, Snapshot};
 use workit_core::{Actor, Agent, Project, ProjectId, Refused, SandboxId, SessionId, State, Url, Work, WorkId, project, work, workspace};
@@ -38,6 +39,8 @@ pub enum Action {
     Tell { work: WorkId, updates: Vec<(Url, Change)>, at: Timestamp },
     /// A person sees the sandbox's agent.
     See(SandboxId),
+    /// The document holds this text from now on, or is removed with none.
+    Document { actor: Actor, document: Reference, text: Option<String> },
 }
 
 /// What a request keeps besides the state, for good.
@@ -45,6 +48,7 @@ pub(crate) enum Record {
     Nothing,
     Version(WorkId, Text),
     Changes(Url, Vec<Change>),
+    Document(Reference, Option<String>),
 }
 
 impl Action {
@@ -61,6 +65,10 @@ impl Action {
                 return Ok(Record::Version(id, text));
             }
             Action::Finish { id, at } => watch::finish(state, id, at)?,
+            Action::Document { actor, document, text } => {
+                document::check_writer(state, &actor, &document.work)?;
+                return Ok(Record::Document(document, text));
+            }
             Action::Observe { thread, snapshot } => {
                 let changes = watch::observe(state, thread.clone(), snapshot);
                 return Ok(Record::Changes(thread, changes));

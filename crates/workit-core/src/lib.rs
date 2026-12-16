@@ -3,6 +3,7 @@
 //! what changed and makes the disk and the sandboxes follow.
 
 mod agent;
+pub mod document;
 mod id;
 pub mod inbox;
 pub mod project;
