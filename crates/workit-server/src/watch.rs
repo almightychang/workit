@@ -110,7 +110,7 @@ impl Watcher {
         let round = match state() {
             Ok(state) => self.round(&state),
             Err(error) => {
-                eprintln!("workit server: reading what to watch: {error}");
+                crate::log!("reading what to watch: {error}");
                 Round::default()
             }
         };

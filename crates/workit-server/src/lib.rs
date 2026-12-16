@@ -3,6 +3,17 @@
 //! follow it.
 
 mod action;
+
+/// Writes a line to the server's log, the time first.
+#[macro_export]
+macro_rules! log {
+    ($($line:tt)*) => { $crate::log_line(format_args!($($line)*)) };
+}
+
+pub fn log_line(line: std::fmt::Arguments) {
+    eprintln!("{} workit server: {line}", jiff::Timestamp::now());
+}
+
 pub mod claude;
 pub mod disk;
 mod event;
@@ -116,7 +127,7 @@ impl Workit {
         let store = Store::open(disk.database().as_ref())?;
         let state = store.load()?;
         for (folder, error) in disk.collect_clones(&state) {
-            eprintln!("workit server: could not remove {folder}: {error}");
+            crate::log!("could not remove {folder}: {error}");
         }
         let (inbox, events) = mpsc::channel();
         let workspaces = Workspaces::new(disk.workspaces(), &state.workspaces, inbox.clone())?;
@@ -198,7 +209,7 @@ impl Workit {
             if let Some(claude) = &self.programs.claude
                 && let Err(error) = claude.trust(&repository)
             {
-                eprintln!("workit server: trusting {repository} for Claude Code: {error}");
+                crate::log!("trusting {repository} for Claude Code: {error}");
             }
             let command = self.programs.command(before, after, program, &mounts.workspace, first);
             started.push(self.sandboxes.start(sandbox, &mounts, &command)?);
@@ -450,7 +461,7 @@ impl Workit {
     /// threads seen are now, and carries out what the core makes of it.
     pub fn take_in(&mut self, seen: watch::Seen) -> Result<(), Error> {
         for failure in &seen.failed {
-            eprintln!("workit server: looking at a forge: {failure}");
+            crate::log!("looking at a forge: {failure}");
         }
         let links = self.load()?.links;
         for (work, thread) in seen.found.into_iter().filter(|link| !links.contains(link)) {
@@ -476,7 +487,7 @@ impl Workit {
         for (work, updates) in analyses {
             let brief = forge::brief(&self.load()?, &work, &updates);
             self.request(Action::Tell { work: work.clone(), updates, at: Timestamp::now() })?;
-            self.tell(work.clone(), &brief).unwrap_or_else(|error| eprintln!("workit server: telling {work}'s agent: {error}"));
+            self.tell(work.clone(), &brief).unwrap_or_else(|error| crate::log!("telling {work}'s agent: {error}"));
         }
         Ok(())
     }

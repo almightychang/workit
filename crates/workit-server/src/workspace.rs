@@ -136,7 +136,7 @@ impl Workspaces {
                 let (folder, inbox) = (self.folder(&id), self.inbox.clone());
                 thread::spawn(move || {
                     if let Err(error) = std::fs::remove_dir_all(&folder) {
-                        eprintln!("workit server: could not remove {folder}: {error}");
+                        crate::log!("could not remove {folder}: {error}");
                     }
                     let _ = inbox.send(Event::Ended(Ended::Deleted(id)));
                 });

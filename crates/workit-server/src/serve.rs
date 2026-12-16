@@ -77,7 +77,7 @@ pub fn serve(
             let (inbox, terminals) = (inbox.clone(), terminals.clone());
             tokio::spawn(async move {
                 if let Err(error) = answer(stream, inbox, terminals, build).await {
-                    eprintln!("workit server: {error}");
+                    crate::log!("{error}");
                 }
             });
         }
@@ -118,22 +118,22 @@ fn event_loop(home: PathBuf, programs: Programs, mut run: impl Run, started: Sen
             }
             Event::Reported { sandbox, status } => {
                 if let Err(error) = workit.reported(sandbox, status) {
-                    eprintln!("workit server: {error}");
+                    crate::log!("{error}");
                 }
             }
             Event::Seen(sandbox) => {
                 if let Err(error) = workit.seen(&sandbox) {
-                    eprintln!("workit server: {error}");
+                    crate::log!("{error}");
                 }
             }
             Event::Ended(ended) => {
                 if let Err(error) = workit.handle(ended) {
-                    eprintln!("workit server: {error}");
+                    crate::log!("{error}");
                 }
             }
         }
         if let Some(what) = what {
-            eprintln!("workit server: {} {what} took {:.1?}", jiff::Timestamp::now(), began.elapsed());
+            crate::log!("{what} took {:.1?}", began.elapsed());
         }
     }
 }

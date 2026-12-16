@@ -140,8 +140,9 @@ const WORK: &str = include_str!("work.md");
 
 fn main() -> ExitCode {
     let args: Vec<String> = env::args().skip(1).collect();
+    let serving = args == [SERVER];
     let outcome = home().and_then(|home| {
-        if args == [SERVER] {
+        if serving {
             serve(home).map(|()| 0)
         } else if args == [SERVER, "stop"] {
             let ran = workit_server::stop(&home)?;
@@ -155,6 +156,10 @@ fn main() -> ExitCode {
     });
     match outcome {
         Ok(code) => ExitCode::from(code),
+        Err(error) if serving => {
+            workit_server::log!("{error}");
+            ExitCode::FAILURE
+        }
         Err(error) => {
             eprintln!("{BIN}: {error}");
             ExitCode::FAILURE
@@ -352,7 +357,7 @@ fn execute(
             };
             let sender = caller.map_or("outside".into(), ToString::to_string);
             workit.poke(&sandbox.as_str().into(), &format!("# workit poke from {sender}\n\n{message}"))?;
-            eprintln!("workit server: {sender} poked {sandbox}");
+            workit_server::log!("{sender} poked {sandbox}");
         }
         Command::Tutorial => write!(out, "{TUTORIAL}")?,
     }
