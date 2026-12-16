@@ -50,7 +50,7 @@ pub fn start_with(dir: &TempDir, claude: Option<Claude>) -> Workit {
 /// Starts the server on `home`, its agent kept in `dir`.
 pub fn start_at(dir: &TempDir, home: PathBuf, claude: Option<Claude>) -> Workit {
     let agent = dir.path().join("agent");
-    let script = "#!/bin/sh\necho \"agent $1 $2 $3 $4\"\nprintf '%s\\n' \"$6\" | grep -E 'Your Work is|You are the Desk'\n[ -n \"$7\" ] && printf 'told: %s\\n' \"$(printf '%s' \"$7\" | tr -s '\\n' ' ')\"\nexec sh\n";
+    let script = "#!/bin/sh\necho \"agent $1 $2\"\nprintf '%s\\n' \"$4\" | grep -E 'Your Work is|You are the Desk'\n[ -n \"$5\" ] && printf 'told: %s\\n' \"$(printf '%s' \"$5\" | tr -s '\\n' ' ')\"\nexec sh\n";
     std::fs::write(&agent, script).unwrap();
     std::fs::set_permissions(&agent, std::fs::Permissions::from_mode(0o755)).unwrap();
     let programs = Programs { shell: vec!["bash".into(), "--norc".into(), "--noprofile".into()], agent: vec![agent.to_str().unwrap().into()], claude };

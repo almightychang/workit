@@ -169,7 +169,7 @@ fn launching_starts_the_works_conversation_and_resumes_it_later() {
     let (mut workit, id) = active_work(&dir);
     let session = SessionId::new();
     workit.request(Action::Launch { agent: Agent::Work(id.clone()), sandbox: "x1".into(), fresh: session.clone() }).unwrap();
-    let command = format!("agent --session-id {session} --remote-control {id}");
+    let command = format!("agent --session-id {session}");
     let started = wait_for_screen(&workit, &"x1".into(), &command);
     assert!(started.contains(&command), "{started}");
     assert!(started.contains(&format!("Your Work is {id}.")), "the agent is told which Work it is on: {started}");
@@ -231,7 +231,7 @@ fn the_desk_works_in_its_own_folder_and_resumes_after_a_restart() {
     let sandbox = workit.launch(Agent::Desk).unwrap();
     let session = workit.load().unwrap().sessions.get(&Agent::Desk).cloned().expect("the Desk's conversation is recorded");
     let started = wait_for_screen(&workit, &sandbox, "You are the Desk");
-    assert!(started.contains(&format!("agent --session-id {session} --remote-control desk")), "{started}");
+    assert!(started.contains(&format!("agent --session-id {session}")), "{started}");
     workit.input(&sandbox, b"touch desk-file ../outside\n".to_vec()).unwrap();
     let desk = dir.path().join("home/desk");
     assert!(eventually(|| desk.join("desk-file").exists()), "the Desk writes in its folder");

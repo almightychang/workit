@@ -175,8 +175,6 @@ the disk holds only the work that is active. The formal model is in `spec/work.q
 
 ## Sessions and restart
 
-- Every agent starts with Claude Code's Remote Control on, named by its Work's id or
-  `desk`, so a person can also reach it from the phone or claude.ai.
 - Every agent starts with a workit guide appended to its system prompt.
   - A Work's agent learns which Work it is on and the commands to read and move it.
   - The Desk learns how to use workit for all Works.

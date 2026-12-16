@@ -33,10 +33,9 @@ pub struct Programs {
 impl Programs {
     /// The command line for a program a request started in `folder`: the
     /// shell, or the agent on its conversation, resumed if it was started
-    /// before and its transcript was saved, and reachable by Remote Control
-    /// under its name. An agent given `first` reads it before anything else;
-    /// a Work's agent on a new conversation, given nothing, prepares to
-    /// discuss its Work.
+    /// before and its transcript was saved. An agent given `first` reads it
+    /// before anything else; a Work's agent on a new conversation, given
+    /// nothing, prepares to discuss its Work.
     pub fn command(&self, before: &State, after: &State, program: &Program, folder: &str, first: Option<&str>) -> Vec<String> {
         let Program::Agent(agent) = program else { return self.shell.clone() };
         let session = &after.sessions[agent];
@@ -51,7 +50,7 @@ impl Programs {
             _ => None,
         };
         let first = first.map(str::to_owned).or(start);
-        let session = [how.into(), session.to_string(), "--remote-control".into(), agent.to_string(), "--append-system-prompt".into(), guide];
+        let session = [how.into(), session.to_string(), "--append-system-prompt".into(), guide];
         [self.agent.as_slice(), &session, &first.into_iter().collect::<Vec<_>>()].concat()
     }
 }
