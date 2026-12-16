@@ -82,6 +82,26 @@ pub enum Ask {
     Mouse { sandbox: String, mouse: Mouse },
 }
 
+impl Ask {
+    /// The request's kind, without what it carries.
+    pub fn name(&self) -> &'static str {
+        match self {
+            Ask::Run(_) => "run",
+            Ask::Overview => "overview",
+            Ask::Launch { .. } => "launch",
+            Ask::Stop { .. } => "stop",
+            Ask::Release { .. } => "release",
+            Ask::Dismiss { .. } => "dismiss",
+            Ask::OpenShell { .. } => "open shell",
+            Ask::Ticket { .. } => "ticket",
+            Ask::Peek { .. } => "peek",
+            Ask::Screen { .. } => "screen",
+            Ask::Input { .. } => "input",
+            Ask::Mouse { .. } => "mouse",
+        }
+    }
+}
+
 /// What the mouse did at a cell of a sandbox's screen.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Mouse {

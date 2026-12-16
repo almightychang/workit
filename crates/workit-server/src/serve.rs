@@ -11,6 +11,7 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Sender};
 use std::thread;
+use std::time::Instant;
 
 use rustix::process::{Pid, Signal, kill_process};
 
@@ -22,12 +23,14 @@ use workit_protocol::{Ask, Command, Mouse, Output, Reply, Request, decode, encod
 use workit_core::SandboxId;
 
 use crate::sandbox::{Programs, Terminals};
-use crate::{Error, Event, Workit};
+use crate::{Ended, Error, Event, Workit};
 
 /// Held by the running server, with its process id written in it.
 const LOCK: &str = "server.lock";
 /// Held by a server while it takes the home and binds its socket.
 const STARTING: &str = "starting.lock";
+/// Set, the server logs how long each event held its event loop.
+const TRACE: &str = "WORKIT_TRACE";
 
 /// Carries out a command line for the sandbox it comes from, none for a person.
 pub trait Run: FnMut(&mut Workit, Option<SandboxId>, Command) -> Output {}
@@ -105,7 +108,9 @@ fn event_loop(home: PathBuf, programs: Programs, mut run: impl Run, started: Sen
         Err(error) => return started.send(Err(error)).unwrap_or(()),
     };
     started.send(Ok((workit.inbox(), workit.terminals()))).unwrap_or(());
+    let traced = std::env::var_os(TRACE).is_some();
     while let Some(event) = workit.next(None) {
+        let (what, began) = (traced.then(|| what(&event)), Instant::now());
         match event {
             Event::Asked { peer, ask, reply } => {
                 let caller = peer.and_then(|pid| workit.sandbox_of(pid));
@@ -127,6 +132,23 @@ fn event_loop(home: PathBuf, programs: Programs, mut run: impl Run, started: Sen
                 }
             }
         }
+        if let Some(what) = what {
+            eprintln!("workit server: {} {what} took {:.1?}", jiff::Timestamp::now(), began.elapsed());
+        }
+    }
+}
+
+/// What an event is, for the trace: a command by its name alone, since its
+/// arguments may hold a ticket's text.
+fn what(event: &Event) -> String {
+    match event {
+        Event::Asked { ask: Ask::Run(command), .. } => format!("run {}", command.args.first().map_or("", String::as_str)),
+        Event::Asked { ask, .. } => ask.name().into(),
+        Event::Reported { .. } => "reported".into(),
+        Event::Seen(_) => "seen".into(),
+        Event::Ended(Ended::Program(_)) => "program ended".into(),
+        Event::Ended(Ended::Deleted(_)) => "deleted".into(),
+        Event::Ended(Ended::Looked(_)) => "looked at forges".into(),
     }
 }
 
