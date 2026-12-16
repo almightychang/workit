@@ -48,7 +48,7 @@ pub(crate) enum Record {
     Nothing,
     Version(WorkId, Text),
     Changes(Url, Vec<Change>),
-    Document(Reference, Option<String>),
+    Document(Reference, String),
 }
 
 impl Action {
@@ -65,10 +65,11 @@ impl Action {
                 return Ok(Record::Version(id, text));
             }
             Action::Finish { id, at } => watch::finish(state, id, at)?,
-            Action::Document { actor, document, text } => {
-                document::check_writer(state, &actor, &document.work)?;
+            Action::Document { actor, document, text: Some(text) } => {
+                document::write(state, &actor, document.clone())?;
                 return Ok(Record::Document(document, text));
             }
+            Action::Document { actor, document, text: None } => document::delete(state, &actor, &document)?,
             Action::Observe { thread, snapshot } => {
                 let changes = watch::observe(state, thread.clone(), snapshot);
                 return Ok(Record::Changes(thread, changes));

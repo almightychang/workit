@@ -43,6 +43,8 @@ pub struct State {
     pub snapshots: BTreeMap<Url, watch::Snapshot>,
     /// The Works waiting for a person.
     pub inbox: BTreeMap<WorkId, inbox::Waiting>,
+    /// The documents each Work keeps; the server keeps their text.
+    pub documents: BTreeSet<document::Reference>,
 }
 
 impl State {

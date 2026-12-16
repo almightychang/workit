@@ -7,7 +7,8 @@
 //! conversation and sandbox have a row of their own, apart from the Works'
 //! whose keys must name a Work. What changed on a watched thread is kept like
 //! a version: added, never removed. A Work's documents are kept as they were
-//! last written, and no more of them than the core allows.
+//! last written: a request that writes one carries its text, and one the
+//! state drops is deleted.
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -18,7 +19,7 @@ use jiff::Timestamp;
 use jiff::civil::Date;
 use rusqlite::{Connection, OptionalExtension, Row, Transaction, TransactionBehavior, params};
 use rusqlite_migration::{M, Migrations};
-use workit_core::document::{self, Name, Reference};
+use workit_core::document::{Name, Reference};
 use workit_core::inbox::Waiting;
 use workit_core::watch::{Change, Snapshot};
 use workit_core::{Agent, Project, Refused, Relation, RelationKind, SandboxId, SessionId, State, Url, Work, WorkId};
@@ -202,7 +203,7 @@ impl Store {
                 revised = Some(id);
             }
             Record::Changes(thread, changes) => add_changes(&transaction, &thread, &changes)?,
-            Record::Document(document, text) => write_document(&transaction, &document, text)?,
+            Record::Document(document, text) => write_document(&transaction, &document, &text)?,
         }
         for (id, work) in changed(&before.works, &after.works).filter(|(id, _)| Some(*id) != revised.as_ref()) {
             add_version(&transaction, id, work, &current_text(&transaction, id)?.1)?;
@@ -275,6 +276,7 @@ fn read(connection: &Connection) -> Result<State, Error> {
             Ok((text(row, 0)?, snapshot))
         })?,
         inbox: inbox(connection)?,
+        documents: rows(connection, "SELECT work, name FROM documents", |row| Ok(Reference { work: parsed(row, 0)?, name: parsed(row, 1)? }))?,
     })
 }
 
@@ -362,6 +364,9 @@ fn write(transaction: &Transaction, before: &State, after: &State) -> Result<(),
     }
     for work in before.inbox.keys().filter(|work| !after.inbox.contains_key(*work)) {
         execute("DELETE FROM inbox WHERE work = ?1", &[&work.to_string()])?;
+    }
+    for document in before.documents.difference(&after.documents) {
+        execute("DELETE FROM documents WHERE work = ?1 AND name = ?2", &[&document.work.to_string(), &document.name.to_string()])?;
     }
     for thread in before.snapshots.keys().filter(|thread| !after.snapshots.contains_key(*thread)) {
         execute("DELETE FROM snapshots WHERE thread = ?1", &[&thread.to_string()])?;
@@ -460,25 +465,13 @@ fn add_changes(transaction: &Transaction, thread: &Url, changes: &[Change]) -> R
     Ok(())
 }
 
-/// Puts the document's text in place of what it held, refusing one more
-/// than a Work keeps, or removes it.
-fn write_document(transaction: &Transaction, document: &Reference, text: Option<String>) -> Result<(), Error> {
-    let (work, name) = (document.work.to_string(), document.name.to_string());
-    let Some(text) = text else {
-        return match transaction.execute("DELETE FROM documents WHERE work = ?1 AND name = ?2", [&work, &name])? {
-            0 => Err(Refused(format!("no document {document}")).into()),
-            _ => Ok(()),
-        };
-    };
+/// Puts the document's text in place of what it held.
+fn write_document(transaction: &Transaction, document: &Reference, text: &str) -> Result<(), Error> {
     transaction.execute(
         "INSERT INTO documents (work, name, at, body) VALUES (?1, ?2, ?3, ?4)
          ON CONFLICT (work, name) DO UPDATE SET at = excluded.at, body = excluded.body",
-        params![work, name, Timestamp::now().to_string(), text],
+        params![document.work.to_string(), document.name.to_string(), Timestamp::now().to_string(), text],
     )?;
-    let kept: u32 = transaction.query_row("SELECT COUNT(*) FROM documents WHERE work = ?1", [&work], |row| row.get(0))?;
-    if kept as usize > document::MOST_PER_WORK {
-        return Err(Refused(format!("{} keeps {} documents already; remove one first", document.work, document::MOST_PER_WORK)).into());
-    }
     Ok(())
 }
 

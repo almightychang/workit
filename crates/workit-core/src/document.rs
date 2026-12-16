@@ -35,7 +35,7 @@ impl fmt::Display for Name {
 }
 
 /// A Work's document as others point to it: `<work>/<name>`.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Reference {
     pub work: WorkId,
     pub name: Name,
@@ -64,9 +64,28 @@ pub fn text(bytes: Vec<u8>) -> Result<String, Refused> {
     String::from_utf8(bytes).map_err(|_| refused!("a document is UTF-8 text"))
 }
 
+/// Keeps the document, a new one only while its Work has room.
+pub fn write(state: &mut State, actor: &Actor, document: Reference) -> Result<(), Refused> {
+    check_writer(state, actor, &document.work)?;
+    let kept = state.documents.iter().filter(|kept| kept.work == document.work).count();
+    if !state.documents.contains(&document) && kept >= MOST_PER_WORK {
+        return Err(refused!("{} keeps {MOST_PER_WORK} documents already; delete one first", document.work));
+    }
+    state.documents.insert(document);
+    Ok(())
+}
+
+pub fn delete(state: &mut State, actor: &Actor, document: &Reference) -> Result<(), Refused> {
+    check_writer(state, actor, &document.work)?;
+    match state.documents.remove(document) {
+        true => Ok(()),
+        false => Err(refused!("no document {document}")),
+    }
+}
+
 /// The Work's documents are written as its brief is: not once it is
 /// finished, and while its agent runs only from its own sandboxes.
-pub fn check_writer(state: &State, actor: &Actor, id: &WorkId) -> Result<(), Refused> {
+fn check_writer(state: &State, actor: &Actor, id: &WorkId) -> Result<(), Refused> {
     if state.is_finished(id) {
         return Err(refused!("{id} is finished; reopen it first"));
     }
@@ -94,12 +113,34 @@ mod tests {
         assert!(text(vec![0xff, 0xfe]).is_err());
     }
 
-    #[test]
-    fn documents_are_written_as_the_brief_is() {
+    fn with_a_work() -> (State, WorkId) {
         let (project, id) = (ProjectId::new(), WorkId::new());
         let mut state = State::default();
         state.projects.insert(project.clone(), Project { name: "repo".parse().unwrap(), url: "url".into() });
         state.works.insert(id.clone(), Work::new(project));
+        (state, id)
+    }
+
+    fn named(id: &WorkId, name: &str) -> Reference {
+        Reference { work: id.clone(), name: name.parse().unwrap() }
+    }
+
+    #[test]
+    fn a_work_keeps_so_many_documents_and_rewrites_any_of_them() {
+        let (mut state, id) = with_a_work();
+        for at in 0..MOST_PER_WORK {
+            write(&mut state, &Actor::Outside, named(&id, &format!("{at}.log"))).unwrap();
+        }
+        assert!(write(&mut state, &Actor::Outside, named(&id, "more.log")).is_err());
+        assert!(write(&mut state, &Actor::Outside, named(&id, "0.log")).is_ok());
+        delete(&mut state, &Actor::Outside, &named(&id, "0.log")).unwrap();
+        assert!(delete(&mut state, &Actor::Outside, &named(&id, "0.log")).is_err(), "nothing to delete");
+        assert!(write(&mut state, &Actor::Outside, named(&id, "more.log")).is_ok());
+    }
+
+    #[test]
+    fn documents_are_written_as_the_brief_is() {
+        let (mut state, id) = with_a_work();
         assert!(check_writer(&state, &Actor::Outside, &id).is_ok());
 
         state.running.insert(Agent::Work(id.clone()), "s1".into());
