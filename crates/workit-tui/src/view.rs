@@ -116,7 +116,7 @@ fn draw_desk(screen: &mut Screen, app: &App) {
         paint(screen, frame, sandbox_area(app, screen.area()), app.selection);
     }
     screen.render_widget(block, desk_area(screen.area()));
-    screen.render_widget(Text::styled("[^Space] back", DIM), foot);
+    screen.render_widget(Text::styled("[^Space ^]] back", DIM), foot);
 }
 
 /// Everything between the header and the footer.
@@ -602,7 +602,7 @@ fn draw_interacting(screen: &mut Screen, app: &App, tick: usize) {
         Some(line) => vec![work_id(line), Span::raw(format!("  {}  {sandbox}   ", line.title))],
         None => vec![Span::raw(format!("{sandbox}   "))],
     };
-    let bar = Text::from([named, vec![Span::styled("[^Space] back", DIM)]].concat());
+    let bar = Text::from([named, vec![Span::styled("[^Space ^]] back", DIM)]].concat());
     screen.render_widget(bar.style(Style::new().bg(Color::Rgb(22, 27, 34))), foot);
 }
 
