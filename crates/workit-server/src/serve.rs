@@ -11,7 +11,6 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Sender};
 use std::thread;
-use std::time::{Duration, Instant};
 
 use rustix::process::{Pid, Signal, kill_process};
 
@@ -27,8 +26,8 @@ use crate::{Error, Event, Workit};
 
 /// Held by the running server, with its process id written in it.
 const LOCK: &str = "server.lock";
-/// How long `stop` waits for the server to end.
-const STOPPING: Duration = Duration::from_secs(10);
+/// Held by a server while it takes the home and binds its socket.
+const STARTING: &str = "starting.lock";
 
 /// Carries out a command line for the sandbox it comes from, none for a person.
 pub trait Run: FnMut(&mut Workit, Option<SandboxId>, Command) -> Output {}
@@ -44,40 +43,32 @@ pub fn stop(home: &Path) -> Result<bool, Error> {
     let pid = std::fs::read_to_string(home.join(LOCK))?;
     let pid = pid.trim().parse().ok().and_then(Pid::from_raw).ok_or_else(|| io::Error::other(format!("{LOCK} holds no process id")))?;
     kill_process(pid, Signal::TERM).map_err(io::Error::from)?;
-    let deadline = Instant::now() + STOPPING;
-    while lock.try_lock().is_err() {
-        if Instant::now() > deadline {
-            return Err(io::Error::other(format!("the server, process {pid}, did not end")).into());
-        }
-        thread::sleep(Duration::from_millis(20));
-    }
+    lock.lock()?;
     Ok(true)
 }
 
 /// Serves `home` until the process is killed; `run` carries out one command.
-/// Only one server runs per home: a second one finds the lock taken.
+/// Only one server runs per home: a second one finds the lock taken. Once
+/// its socket is bound it says so on stdout, and a client may connect while
+/// it starts.
 pub fn serve(
     home: PathBuf,
     programs: Programs,
     run: impl Run + Send + 'static,
 ) -> Result<(), Error> {
-    std::fs::create_dir_all(&home)?;
-    let mut lock = File::options().create(true).truncate(false).write(true).open(home.join(LOCK))?;
-    lock.try_lock().map_err(|_| Error::Running)?;
-    lock.set_len(0)?;
-    write!(lock, "{}", std::process::id())?;
+    std::fs::create_dir_all(workit_protocol::socket_folder(&home))?;
     let socket = workit_protocol::socket(&home);
+    let (_lock, listener) = claim(&home, &socket)?;
+    println!("workit server listens at {}", socket.display());
+
     let (started, start) = mpsc::channel();
     thread::spawn(move || event_loop(home, programs, run, started));
     let (inbox, terminals) = start.recv().expect("the event loop thread reports how it started")?;
-
-    if socket.exists() {
-        std::fs::remove_file(&socket)?;
-    }
     let build = workit_protocol::build()?;
     let runtime = tokio::runtime::Builder::new_current_thread().enable_io().build()?;
     runtime.block_on(async {
-        let listener = UnixListener::bind(&socket)?;
+        listener.set_nonblocking(true)?;
+        let listener = UnixListener::from_std(listener)?;
         loop {
             let (stream, _) = listener.accept().await?;
             let (inbox, terminals) = (inbox.clone(), terminals.clone());
@@ -88,6 +79,22 @@ pub fn serve(
             });
         }
     })
+}
+
+/// Takes the home for this server and binds its socket, both while holding
+/// the starting lock: a server that finds the home taken finds its socket
+/// already bound.
+fn claim(home: &Path, socket: &Path) -> Result<(File, std::os::unix::net::UnixListener), Error> {
+    let starting = File::options().create(true).truncate(false).write(true).open(home.join(STARTING))?;
+    starting.lock()?;
+    let mut lock = File::options().create(true).truncate(false).write(true).open(home.join(LOCK))?;
+    lock.try_lock().map_err(|_| Error::Running)?;
+    lock.set_len(0)?;
+    write!(lock, "{}", std::process::id())?;
+    if socket.exists() {
+        std::fs::remove_file(socket)?;
+    }
+    Ok((lock, std::os::unix::net::UnixListener::bind(socket)?))
 }
 
 /// Starts the `Workit`, hands its inbox to the connections, and takes one

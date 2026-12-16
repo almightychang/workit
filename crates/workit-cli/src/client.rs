@@ -3,18 +3,15 @@
 
 use std::env;
 use std::fs::File;
-use std::io::{self, IsTerminal, Read, Write};
+use std::io::{self, BufRead, BufReader, IsTerminal, Read, Write};
 use std::os::fd::AsFd;
 use std::os::unix::fs::FileTypeExt;
 use std::os::unix::net::UnixStream;
 use std::os::unix::process::CommandExt;
 use std::path::Path;
 use std::process::{Command, Stdio};
-use std::time::{Duration, Instant};
 
 use workit_protocol::{Ask, Reply, Request, receive, send};
-
-const STARTING: Duration = Duration::from_secs(5);
 
 pub fn run(home: &Path, args: Vec<String>) -> io::Result<u8> {
     let command = workit_protocol::Command { args, dir: env::current_dir()?, stdin: piped()? };
@@ -82,19 +79,15 @@ fn connect(home: &Path, in_sandbox: bool) -> io::Result<UnixStream> {
         Err(_) => {}
     }
     std::fs::create_dir_all(home)?;
-    Command::new(env::current_exe()?)
+    let log = home.join("server.log");
+    let mut server = Command::new(env::current_exe()?)
         .arg("server")
         .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(File::options().create(true).append(true).open(home.join("server.log"))?)
+        .stdout(Stdio::piped())
+        .stderr(File::options().create(true).append(true).open(&log)?)
         .process_group(0)
         .spawn()?;
-    let deadline = Instant::now() + STARTING;
-    loop {
-        match UnixStream::connect(&socket) {
-            Ok(server) => return Ok(server),
-            Err(error) if Instant::now() > deadline => return Err(error),
-            Err(_) => std::thread::sleep(Duration::from_millis(20)),
-        }
-    }
+    let listening = server.stdout.take().expect("the server's stdout is piped");
+    BufReader::new(listening).read_line(&mut String::new())?;
+    UnixStream::connect(&socket).map_err(|error| io::Error::new(error.kind(), format!("no server started; see {}", log.display())))
 }
