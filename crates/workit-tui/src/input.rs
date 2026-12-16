@@ -70,8 +70,17 @@ pub fn input(app: &App, event: Event, area: Rect, now: Instant) -> Option<Input>
             KeyCode::Char(' ') if key.modifiers.is_empty() => Some(Input::Desk),
             _ => None,
         }),
-        Event::Mouse(mouse) if mouse.kind == MouseEventKind::Down(MouseButton::Left) => {
-            view::work_at(app, area, mouse.column, mouse.row).map(|work| Input::Click { work, at: now })
+        Event::Mouse(mouse) => {
+            let (column, row) = (mouse.column, mouse.row);
+            match mouse.kind {
+                MouseEventKind::Down(MouseButton::Left) => match view::row_at(app, area, column, row) {
+                    Some(work) => Some(Input::Click { work, at: now, on_row: true }),
+                    None => view::work_at(app, area, column, row).map(|work| Input::Click { work, at: now, on_row: false }),
+                },
+                MouseEventKind::Drag(MouseButton::Left) => Some(Input::Hover(view::status_at(app, area, column, row))),
+                MouseEventKind::Up(MouseButton::Left) => Some(Input::Drop(view::status_at(app, area, column, row))),
+                _ => None,
+            }
         }
         _ => None,
     }

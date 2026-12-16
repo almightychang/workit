@@ -5,6 +5,7 @@
 //! on the server.
 
 use std::collections::BTreeMap;
+use std::env;
 use std::io::{self, Write};
 use std::iter;
 use std::path::{Path, PathBuf};
@@ -19,7 +20,7 @@ use tokio::sync::{mpsc, watch};
 use tokio::task::AbortHandle;
 use tokio::time::{MissedTickBehavior, interval};
 use workit_core::Agent;
-use workit_protocol::{Ask, Reply};
+use workit_protocol::{Ask, Command, Reply};
 use workit_tui::{App, Effect, Response, Subscription, view};
 
 use crate::client::{Link, Server, unexpected};
@@ -176,6 +177,10 @@ impl Shell {
             Effect::Stop(work) => self.ask(Ask::Stop { agent: work }, done),
             Effect::Release(work) => self.ask(Ask::Release { work }, done),
             Effect::Dismiss(work) => self.ask(Ask::Dismiss { work }, done),
+            Effect::Move { work, to } => {
+                let args = ["edit", &work, "--status", &to.to_string()].map(String::from).to_vec();
+                self.ask(Ask::Run(Command { args, dir: env::current_dir()?, stdin: None }), ran);
+            }
         }
         Ok(false)
     }
@@ -251,6 +256,15 @@ async fn follow(
 fn opened(reply: Reply, work: Option<String>) -> io::Result<Option<Response>> {
     match reply {
         Reply::Opened { sandbox } => Ok(Some(Response::Opened { sandbox, work })),
+        reply => done(reply),
+    }
+}
+
+/// A command a person could have typed: what it said went wrong, if it failed.
+fn ran(reply: Reply) -> io::Result<Option<Response>> {
+    match reply {
+        Reply::Output(output) if output.code == 0 => Ok(None),
+        Reply::Output(output) => Ok(Some(Response::Refused(String::from_utf8_lossy(&output.stderr).trim().to_owned()))),
         reply => done(reply),
     }
 }

@@ -19,6 +19,8 @@ const WAITING: Color = Color::Yellow;
 const WORKING: Color = Color::Green;
 const BLOCKED: Color = Color::Red;
 const DIM: Color = Color::DarkGray;
+/// The Works column a dragged Work would move to.
+const TARGET: Color = Color::Yellow;
 /// Fainter than dim, for the rules between rows.
 const RULE: Color = Color::Indexed(237);
 /// A key a person presses, drawn like a keycap.
@@ -56,6 +58,8 @@ struct Panel<'a> {
     heights: Vec<u16>,
     /// Whether a thin rule parts each row from the next.
     ruled: bool,
+    /// The status a Works column holds.
+    status: Option<Status>,
 }
 
 /// A folded Works column: its status icon and how many Works it holds.
@@ -82,8 +86,10 @@ pub fn draw(screen: &mut Screen, app: &App, tick: usize) {
     for panel in &layout.panels {
         draw_panel(screen, app, panel, tick);
     }
+    let target = app.moving().map(|(_, to)| to);
     for fold in &layout.folds {
-        let block = Block::bordered().border_type(BorderType::Rounded).border_style(DIM);
+        let border = if target == Some(fold.status) { TARGET } else { DIM };
+        let block = Block::bordered().border_type(BorderType::Rounded).border_style(border);
         let text = vec![Text::from(progress(fold.status)), Text::raw(fold.count.to_string())];
         screen.render_widget(Paragraph::new(text).centered().block(block), fold.area);
     }
@@ -218,6 +224,21 @@ pub fn work_at(app: &App, area: Rect, column: u16, row: u16) -> Option<String> {
     in_panel.or_else(in_fold).map(|line| line.id.clone())
 }
 
+/// The status of the Works column under the pointer.
+pub fn status_at(app: &App, area: Rect, column: u16, row: u16) -> Option<Status> {
+    let [_, body, _] = areas(area);
+    let at = Position { x: column, y: row };
+    let layout = layout(app, body);
+    let open = layout.panels.iter().filter(|panel| panel.area.contains(at)).find_map(|panel| panel.status);
+    open.or_else(|| layout.folds.iter().find(|fold| fold.area.contains(at)).map(|fold| fold.status))
+}
+
+/// The Work whose own row is under the pointer, in an open list.
+pub fn row_at(app: &App, area: Rect, column: u16, row: u16) -> Option<String> {
+    let [_, body, _] = areas(area);
+    layout(app, body).panels.iter().find_map(|panel| panel.line_at(Position { x: column, y: row })).map(|line| line.id.clone())
+}
+
 /// The header, the list and the footer, with room around and between them.
 fn areas(screen: Rect) -> [Rect; 3] {
     let inside = screen.inner(Margin { horizontal: 1, vertical: 0 });
@@ -273,7 +294,8 @@ fn layout<'a>(app: &'a App, body: Rect) -> Layout<'a> {
             let mut layout = Layout { panels: Vec::new(), folds: Vec::new() };
             for (at, ((lines, status), area)) in app.columns().into_iter().zip(COLUMNS).zip(areas.iter()).enumerate() {
                 if wide(at) {
-                    layout.panels.push(panel(&status.to_string(), Some(progress(status)), lines, *area));
+                    let column = Panel { status: Some(status), ..panel(&status.to_string(), Some(progress(status)), lines, *area) };
+                    layout.panels.push(column);
                 } else {
                     layout.folds.push(Fold { area: *area, status, count: lines.len(), first: lines.first().copied() });
                 }
@@ -291,7 +313,7 @@ impl<'a> Panel<'a> {
         title.extend(icon.map(|icon| [icon, Span::raw(" ")]).into_iter().flatten());
         title.push(Span::styled(format!("{name} ({}) ", lines.len()), heading));
         let heights = vec![1; lines.len()];
-        Panel { area, title: Text::from(title), labels: labelled && !lines.is_empty(), lines, selected, heights, ruled: false }
+        Panel { area, title: Text::from(title), labels: labelled && !lines.is_empty(), lines, selected, heights, ruled: false, status: None }
     }
 
     /// Where the rows go: inside the border, under the labels.
@@ -340,7 +362,12 @@ impl<'a> Panel<'a> {
 /// A panel's box and its table, the view's columns, the selected row lit.
 fn draw_panel(screen: &mut Screen, app: &App, panel: &Panel, tick: usize) {
     let tab = app.tab;
-    let border = if panel.selected.is_some() { Color::Cyan } else { DIM };
+    let moving = app.moving();
+    let border = match moving {
+        Some((_, to)) if panel.status == Some(to) => TARGET,
+        _ if panel.selected.is_some() => Color::Cyan,
+        _ => DIM,
+    };
     let block = Block::bordered().border_type(BorderType::Rounded).border_style(border).title(panel.title.clone());
     let fields = fields(tab);
     let rows = panel.lines.iter().enumerate().map(|(at, line)| {
@@ -349,7 +376,10 @@ fn draw_panel(screen: &mut Screen, app: &App, panel: &Panel, tick: usize) {
     });
     let mut table = Table::new(rows, fields.iter().map(|field| field.0))
         .block(block)
-        .row_highlight_style(Style::new().fg(Color::Black).bg(Color::Cyan).add_modifier(Modifier::BOLD));
+        .row_highlight_style(match moving {
+            Some(_) => Style::new().fg(DIM),
+            None => Style::new().fg(Color::Black).bg(Color::Cyan).add_modifier(Modifier::BOLD),
+        });
     if panel.labels {
         table = table.header(Row::new(fields.iter().map(|(_, label)| Cell::from(label.clone()))).style(DIM));
     }
@@ -865,5 +895,36 @@ mod tests {
         assert!(find(&buffer, "w39").is_some(), "the selected Work is in sight");
         assert!(find(&buffer, "w10").is_none());
         assert!(find(&buffer, "█").is_some(), "a scrollbar shows where the list is");
+    }
+
+    #[test]
+    fn a_works_column_open_or_folded_holds_its_status() {
+        let mut app = app();
+        app.update(Input::Tab(Tab::Works));
+        let buffer = drawn(&app);
+        let (x, y) = find(&buffer, "p todo").unwrap();
+        let todo = app.lines.iter().find(|line| line.id == "todo").unwrap().status;
+        assert_eq!(status_at(&app, SCREEN, x, y), Some(todo));
+        let (x, y) = find(&buffer, "◕").unwrap();
+        assert_eq!(status_at(&app, SCREEN, x, y), Some(Status::Outbound), "a folded column");
+        app.update(Input::Tab(Tab::Inbox));
+        assert_eq!(status_at(&app, SCREEN, x, y), None, "only the Works tab has columns");
+    }
+
+    #[test]
+    fn the_column_a_dragged_work_would_move_to_is_lit() {
+        let mut app = app();
+        app.update(Input::Tab(Tab::Works));
+        let corner = |app: &App, name: &str| {
+            let buffer = drawn(app);
+            let (x, y) = find(&buffer, name).unwrap();
+            let left = (0..x).rev().find(|&x| buffer[(x, y)].symbol() == "╭").unwrap();
+            buffer[(left, y)].fg
+        };
+        app.update(Input::Click { work: "todo".into(), at: std::time::Instant::now(), on_row: true });
+        app.update(Input::Hover(Some(Status::Processing)));
+        assert_eq!(corner(&app, "processing"), TARGET);
+        app.update(Input::Drop(None));
+        assert_ne!(corner(&app, "processing"), TARGET, "let go, nothing is lit");
     }
 }

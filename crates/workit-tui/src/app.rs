@@ -45,7 +45,15 @@ pub enum Input {
     /// The answer to a question the app asked.
     Answer(bool),
     Quit,
-    Click { work: String, at: Instant },
+    /// A press on a Work: on its own row it may be dragged, on its folded
+    /// column it is only picked.
+    Click { work: String, at: Instant, on_row: bool },
+    /// The pointer moved with the left button held, over a Works column or
+    /// elsewhere.
+    Hover(Option<Status>),
+    /// The left button let go: a Work dragged over another column moves
+    /// there.
+    Drop(Option<Status>),
     /// A key or paste for the sandbox a person interacts with, already encoded.
     Type(Vec<u8>),
     /// The mouse on the screen of the sandbox a person interacts with.
@@ -100,9 +108,19 @@ pub enum Effect {
     OpenShell(String),
     /// Puts the text on the clipboard of the terminal the TUI runs in.
     Copy(String),
+    /// Sets the Work's status, as a person would from the command line.
+    Move { work: String, to: Status },
     Type { sandbox: String, bytes: Vec<u8> },
     Mouse { sandbox: String, mouse: Mouse },
     Quit,
+}
+
+/// A Work pressed on its row and not yet let go, and the Works column under
+/// the pointer.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Drag {
+    pub work: String,
+    pub over: Option<Status>,
 }
 
 /// A Work's ticket, and how far down its details are scrolled.
@@ -144,6 +162,7 @@ pub struct App {
     /// without counting as seen.
     pub said: BTreeMap<String, Vec<String>>,
     last_click: Option<(String, Instant)>,
+    pub dragging: Option<Drag>,
 }
 
 /// How many lines of what an agent last said the Inbox shows.
@@ -238,6 +257,20 @@ impl App {
         self.said.insert(sandbox, said);
     }
 
+    fn hover(&mut self, over: Option<Status>) {
+        if let Some(drag) = &mut self.dragging {
+            drag.over = over;
+        }
+    }
+
+    /// The Work being dragged and the other column it would move to, while
+    /// it is over one.
+    pub fn moving(&self) -> Option<(&str, Status)> {
+        let drag = self.dragging.as_ref()?;
+        let line = self.lines.iter().find(|line| line.id == drag.work)?;
+        drag.over.filter(|to| *to != line.status).map(|to| (line.id.as_str(), to))
+    }
+
     pub fn selected_line(&self) -> Option<&Line> {
         self.selected.as_ref().and_then(|id| self.lines.iter().find(|line| &line.id == id))
     }
@@ -267,13 +300,21 @@ impl App {
                 return pausing.filter(|_| yes).map(Effect::Stop).into_iter().collect();
             }
             Input::Quit => return vec![Effect::Quit],
-            Input::Click { work, at } => {
+            Input::Click { work, at, on_row } => {
                 let twice = self.last_click.as_ref().is_some_and(|(last, then)| last == &work && at - *then < DOUBLE_CLICK);
                 self.select(Some(work.clone()));
+                self.dragging = on_row.then(|| Drag { work: work.clone(), over: None });
                 self.last_click = if twice { None } else { Some((work, at)) };
                 if let Some(act) = self.act_for(KeyCode::Enter).filter(|_| twice) {
                     return self.act(act);
                 }
+            }
+            Input::Hover(over) => self.hover(over),
+            Input::Drop(over) => {
+                self.hover(over);
+                let moved = self.moving().map(|(work, to)| Effect::Move { work: work.to_owned(), to });
+                self.dragging = None;
+                return moved.into_iter().collect();
             }
             Input::Type(bytes) => {
                 self.selection = None;
@@ -681,10 +722,10 @@ pub(crate) mod tests {
         let mut app = app();
         app.update(Input::Tab(Tab::Works));
         let at = Instant::now();
-        assert_eq!(app.update(Input::Click { work: "todo".into(), at }), []);
-        assert_eq!(app.update(Input::Click { work: "todo".into(), at: at + Duration::from_millis(200) }), [Effect::Launch("todo".into())]);
-        app.update(Input::Click { work: "todo".into(), at: at + Duration::from_secs(5) });
-        assert_eq!(app.update(Input::Click { work: "short".into(), at: at + Duration::from_millis(5100) }), []);
+        assert_eq!(app.update(Input::Click { work: "todo".into(), at, on_row: true }), []);
+        assert_eq!(app.update(Input::Click { work: "todo".into(), at: at + Duration::from_millis(200), on_row: true }), [Effect::Launch("todo".into())]);
+        app.update(Input::Click { work: "todo".into(), at: at + Duration::from_secs(5), on_row: true });
+        assert_eq!(app.update(Input::Click { work: "short".into(), at: at + Duration::from_millis(5100), on_row: true }), []);
     }
 
     #[test]
@@ -728,5 +769,28 @@ pub(crate) mod tests {
         app.receive(Response::Refused("refused".into()));
         app.receive(Response::Overview(Overview { desk: None, works: app.lines.clone() }));
         assert_eq!(app.notice.as_deref(), Some("refused"), "only a person's input clears it");
+    }
+
+    #[test]
+    fn a_work_let_go_over_another_column_moves_there() {
+        let mut app = app();
+        let todo = app.lines.iter().find(|line| line.id == "todo").unwrap().status;
+        let press = |app: &mut App| app.update(Input::Click { work: "todo".into(), at: Instant::now(), on_row: true });
+
+        press(&mut app);
+        assert_eq!(app.moving(), None, "not yet over another column");
+        app.update(Input::Hover(Some(Status::Processing)));
+        assert_eq!(app.moving(), Some(("todo", Status::Processing)));
+        app.update(Input::Hover(Some(todo)));
+        assert_eq!(app.moving(), None, "back over its own column");
+        assert_eq!(app.update(Input::Drop(Some(Status::Processing))), [Effect::Move { work: "todo".into(), to: Status::Processing }]);
+        assert_eq!(app.dragging, None);
+        press(&mut app);
+        assert_eq!(app.update(Input::Drop(Some(todo))), [], "let go where it is, a click");
+        press(&mut app);
+        assert_eq!(app.update(Input::Drop(None)), [], "let go outside the columns");
+        assert_eq!(app.update(Input::Drop(Some(Status::Processing))), [], "nothing pressed");
+        app.update(Input::Click { work: "todo".into(), at: Instant::now(), on_row: false });
+        assert_eq!(app.update(Input::Drop(Some(Status::Processing))), [], "a folded column picks its Work, it does not drag it");
     }
 }
