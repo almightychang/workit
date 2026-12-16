@@ -32,7 +32,7 @@ A Work moves through five statuses: inbound, queued, processing, outbound, done.
 - **PR**: once its change is ready, the agent opens a pull request from `workit/<id>`
   and sets the Work outbound. workit watches that pull request without being asked.
 
-What workit does on its own, looking at the forge every five minutes:
+What workit does on its own, looking at the forge every minute:
 
 - an **update** on a watched pull request or issue, such as a comment, a failed CI, or
   a close or reopen, is told to the Work's agent, which looks into it and reports to

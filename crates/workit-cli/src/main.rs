@@ -90,8 +90,8 @@ enum Command {
     Release { id: WorkId },
     /// Watch an issue or a pull request on GitHub or GitLab for a Work, and print its thread;
     /// with no URL, print what the Work watches: thread, state, checks, title. A pull request
-    /// made from the Work's branch is watched without asking. The server looks every few
-    /// minutes while the Work is unfinished
+    /// made from the Work's branch, or from a fork's branch of that name, is watched without
+    /// asking. The server looks every minute while the Work is unfinished
     Watch { id: WorkId, url: Option<String> },
     /// Stop watching an issue or a pull request for a Work
     Unwatch { id: WorkId, url: String },

@@ -1,16 +1,17 @@
 //! What GitHub and GitLab share over HTTP: a token in a header, an ETag
-//! that answers 304 while nothing changed, rate limits, and lists paged by
-//! `Link: <...>; rel="next"`.
+//! that answers 304 while nothing changed, rate limits, lists paged by
+//! `Link: <...>; rel="next"`, and queries sent as JSON.
 
 use std::time::Duration;
 
 use jiff::Timestamp;
+use serde::Serialize;
 use serde::de::DeserializeOwned;
 use ureq::http::{HeaderMap, Response, StatusCode};
 use ureq::tls::{RootCerts, TlsConfig, TlsProvider};
-use ureq::{Agent, Body};
+use ureq::{Agent, Body, RequestBuilder};
 
-use crate::Error;
+use crate::{Error, Left};
 
 const TIMEOUT: Duration = Duration::from_secs(30);
 const PAGE: &str = "100";
@@ -91,25 +92,39 @@ impl Http {
         }
     }
 
-    fn request(&self, url: &str, auth: Option<&Auth>) -> ureq::RequestBuilder<ureq::typestate::WithoutBody> {
-        let request = self.agent.get(url).header("Accept", "application/json");
-        match auth {
-            Some(auth) => request.header(auth.header, &auth.value),
-            None => request,
-        }
+    /// The answer to a query sent as JSON, and how much of the limit it
+    /// left.
+    pub fn post<T: DeserializeOwned>(&self, url: &str, query: &impl Serialize, auth: Option<&Auth>) -> Result<(T, Option<Left>), Error> {
+        let request = authorized(self.agent.post(url).header("Accept", "application/json"), auth);
+        let mut response = answered(url, request.send_json(query)?)?;
+        let left = left(response.headers());
+        Ok((response.body_mut().read_json()?, left))
+    }
+
+    fn request(&self, url: &str, auth: Option<&Auth>) -> RequestBuilder<ureq::typestate::WithoutBody> {
+        authorized(self.agent.get(url).header("Accept", "application/json"), auth)
+    }
+}
+
+fn authorized<B>(request: RequestBuilder<B>, auth: Option<&Auth>) -> RequestBuilder<B> {
+    match auth {
+        Some(auth) => request.header(auth.header, &auth.value),
+        None => request,
     }
 }
 
 /// The response, if the forge answered the request rather than refused it.
+/// One that leaves none of the limit is a refusal too: GitHub answers a
+/// GraphQL query past its limit with 200.
 fn answered(url: &str, response: Response<Body>) -> Result<Response<Body>, Error> {
     let status = response.status();
-    if status.is_success() || status == StatusCode::NOT_MODIFIED {
-        return Ok(response);
-    }
     let headers = response.headers();
     let exhausted = ["x-ratelimit-remaining", "ratelimit-remaining"].iter().any(|name| header(headers, name) == Some("0"));
-    if status == StatusCode::TOO_MANY_REQUESTS || (status == StatusCode::FORBIDDEN && (exhausted || header(headers, "retry-after").is_some())) {
+    if exhausted || status == StatusCode::TOO_MANY_REQUESTS || (status == StatusCode::FORBIDDEN && header(headers, "retry-after").is_some()) {
         return Err(Error::Limited { url: url.to_owned(), retry_after: retry_after(headers) });
+    }
+    if status.is_success() || status == StatusCode::NOT_MODIFIED {
+        return Ok(response);
     }
     let message = response.into_body().read_to_string().unwrap_or_default();
     Err(Error::Status { url: url.to_owned(), status: status.as_u16(), message })
@@ -123,6 +138,12 @@ fn retry_after(headers: &HeaderMap) -> Option<Duration> {
     }
     let reset: i64 = ["x-ratelimit-reset", "ratelimit-reset"].iter().find_map(|name| header(headers, name)?.parse().ok())?;
     Some(Duration::from_secs(reset.saturating_sub(Timestamp::now().as_second()).max(0) as u64))
+}
+
+fn left(headers: &HeaderMap) -> Option<Left> {
+    let remaining = header(headers, "x-ratelimit-remaining")?.parse().ok()?;
+    let reset = Timestamp::from_second(header(headers, "x-ratelimit-reset")?.parse().ok()?).ok()?;
+    Some(Left { remaining, reset })
 }
 
 fn header<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {

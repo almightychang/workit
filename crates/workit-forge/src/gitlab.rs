@@ -10,11 +10,36 @@ use jiff::Timestamp;
 use serde::Deserialize;
 use workit_core::watch::{Checks, Snapshot, State};
 
-use crate::{Error, Memo, by_others, unchanged};
+use crate::{Asked, Error, Memo, by_others, unchanged};
 use crate::address::{Kind, Repository, Thread};
 use crate::http::{Auth, Http};
 
-pub fn get(http: &Http, thread: &Thread, auth: Option<&Auth>, last: Option<&Memo>) -> Result<Memo, Error> {
+/// Asks thread by thread, then branch by branch, until the host asks to
+/// wait.
+pub fn look<T, B>(http: &Http, auth: Option<&Auth>, asked: Asked<T, B>, found: &mut crate::Found<T, B>) {
+    for (key, thread, last) in asked.threads {
+        match get(http, &thread, auth, last.as_ref()) {
+            Ok(memo) => found.threads.push((key, memo)),
+            Err(error) => {
+                if found.note(error) {
+                    return;
+                }
+            }
+        }
+    }
+    for (key, repository, branch) in asked.branches {
+        match pull_requests(http, &repository, &branch, auth) {
+            Ok(pulls) => found.branches.push((key, pulls)),
+            Err(error) => {
+                if found.note(error) {
+                    return;
+                }
+            }
+        }
+    }
+}
+
+fn get(http: &Http, thread: &Thread, auth: Option<&Auth>, last: Option<&Memo>) -> Result<Memo, Error> {
     let url = format!("{}/{}/{}", project(&thread.repository), collection(thread.kind), thread.number);
     match http.get::<Found>(&url, auth, last)? {
         Some((found, etag)) => {
@@ -24,14 +49,14 @@ pub fn get(http: &Http, thread: &Thread, auth: Option<&Auth>, last: Option<&Memo
                 let people = notes.iter().filter(|note| !note.system);
                 snapshot.comments = by_others(auth, people.map(|note| Some(note.author.username.as_str())));
             }
-            Ok(Memo { snapshot, etag, ci: None })
+            Ok(Memo { snapshot, etag })
         }
         None => unchanged(last, &url),
     }
 }
 
 /// The merge requests made from the branch.
-pub fn pull_requests(http: &Http, repository: &Repository, branch: &str, auth: Option<&Auth>) -> Result<Vec<Thread>, Error> {
+fn pull_requests(http: &Http, repository: &Repository, branch: &str, auth: Option<&Auth>) -> Result<Vec<Thread>, Error> {
     let url = format!("{}/merge_requests", project(repository));
     let listed: Vec<Listed> = http.list(&url, &[("source_branch", branch), ("state", "all")], auth)?;
     Ok(listed.into_iter().map(|listed| Thread { repository: repository.clone(), kind: Kind::PullRequest, number: listed.iid }).collect())
