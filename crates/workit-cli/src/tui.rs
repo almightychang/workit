@@ -1,5 +1,5 @@
 //! The TUI's shell, `workit` with no arguments: it keeps asking the server
-//! for the Works and, while attached, for the sandbox's screen, feeds the
+//! for the Works and, while a person interacts with a sandbox, for its screen, feeds the
 //! terminal's events to `workit_tui`, and carries out the `Effect`s it
 //! returns.
 
@@ -48,12 +48,12 @@ fn drive(terminal: &mut DefaultTerminal, server: &mut Server) -> io::Result<()> 
             }
             overview_at = Instant::now();
         }
-        if let Some(sandbox) = app.attached.clone() {
+        if let Some(sandbox) = app.interacting.clone() {
             let area = view::sandbox_area(&app, terminal.size()?.into());
             match server.ask(Ask::Screen { sandbox, cols: area.width, rows: area.height })? {
                 Reply::Screen(frame) => app.screen = Some(frame),
                 Reply::Refused(_) => {
-                    app.update(Input::Detach);
+                    app.update(Input::Leave);
                     app.notice = Some("the sandbox closed".into());
                 }
                 other => return Err(unexpected(other)),
@@ -62,7 +62,7 @@ fn drive(terminal: &mut DefaultTerminal, server: &mut Server) -> io::Result<()> 
         let tick = (started.elapsed().as_millis() / DRAW_EVERY.as_millis()) as usize;
         terminal.draw(|screen| view::draw(screen, &app, tick))?;
 
-        let wait = if app.attached.is_some() { SCREEN_EVERY } else { DRAW_EVERY };
+        let wait = if app.interacting.is_some() { SCREEN_EVERY } else { DRAW_EVERY };
         if !event::poll(wait)? {
             continue;
         }
@@ -82,7 +82,7 @@ fn perform(app: &mut App, server: &mut Server, effect: Effect) -> io::Result<boo
     match effect {
         Effect::Quit => return Ok(true),
         Effect::Launch(work) => match server.ask(Ask::Launch { agent: work })? {
-            Reply::Opened { sandbox } => app.attached = Some(sandbox),
+            Reply::Opened { sandbox } => app.interacting = Some(sandbox),
             Reply::Refused(reason) => app.notice = Some(reason),
             other => return Err(unexpected(other)),
         },

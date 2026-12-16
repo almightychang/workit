@@ -81,7 +81,7 @@ enum Command {
         body: Option<String>,
     },
     /// Delegate a Work: run its agent in a sandbox of its own, resuming its conversation.
-    /// The agent keeps running; attach to it from the TUI
+    /// The agent keeps running; interact with it from the TUI
     Launch { id: WorkId },
     /// Free the disk of a Work that is not finished: its folder is deleted and opening it
     /// again resumes from its branch, and a person's shell in it ends. Refused while its agent

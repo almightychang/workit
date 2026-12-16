@@ -1,5 +1,5 @@
 //! What a terminal event asks of the app: keys and clicks become `Input`s,
-//! and while a screen is attached its keys become the bytes a terminal
+//! and while a person interacts with a sandbox its keys become the bytes a terminal
 //! would send and its mouse a cell of the sandbox's screen.
 
 use std::time::Instant;
@@ -12,12 +12,12 @@ use workit_protocol::{Mouse, MouseAction, MouseButton as Button};
 use crate::app::{App, Input, Tab};
 use crate::view;
 
-/// What a terminal event asks of the app: while attached, everything but
+/// What a terminal event asks of the app: while a person interacts with a sandbox, everything but
 /// Ctrl-Space goes to the sandbox.
 pub fn input(app: &App, event: Event, area: Rect, now: Instant) -> Option<Input> {
-    if app.attached.is_some() {
+    if app.interacting.is_some() {
         return match event {
-            Event::Key(key) if is_leave(key) => Some(Input::Detach),
+            Event::Key(key) if is_leave(key) => Some(Input::Leave),
             Event::Key(key) if key.kind == KeyEventKind::Release => None,
             Event::Paste(text) => Some(Input::Type(text.into_bytes())),
             Event::Key(_) => encode(event).map(Input::Type),
@@ -99,7 +99,7 @@ fn on_screen(mouse: MouseEvent, screen: Rect) -> Option<Mouse> {
     Some(Mouse { action, button, col: mouse.column - screen.x, row: mouse.row - screen.y })
 }
 
-/// Ctrl-Space, which leaves an attached screen, the Desk's or an agent's.
+/// Ctrl-Space, which leaves the sandbox a person interacts with, the Desk or an agent.
 fn is_leave(key: KeyEvent) -> bool {
     key.kind == KeyEventKind::Press && key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char(' ')
 }
@@ -124,7 +124,7 @@ mod tests {
     fn the_mouse_over_the_desk_reaches_it_at_its_own_cell_and_not_elsewhere() {
         let mut app = app();
         app.desk = Some(Agent { sandbox: "desk".into(), program: "claude".into(), running: 0, status: None });
-        app.attached = Some("desk".into());
+        app.interacting = Some("desk".into());
         let area = Rect::new(0, 0, 100, 40);
         let inside = view::sandbox_area(&app, area);
         let click = |column, row| Event::Mouse(MouseEvent { kind: MouseEventKind::Down(MouseButton::Left), column, row, modifiers: KeyModifiers::NONE });

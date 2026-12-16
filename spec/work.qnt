@@ -18,7 +18,7 @@
 //              Active when it starts and before it makes a new one
 //   Sandbox    confinement that runs one program, an agent or a person's
 //              shell, and closes when that program ends. Only the server
-//              opens and closes sandboxes; people attach to one to watch
+//              opens and closes sandboxes; people interact with one to watch
 //              and type, as to a herdr pane
 //   Agent      a Work's agent or the Desk. Each has one conversation: the
 //              first launch starts it, later ones resume it. It runs in a

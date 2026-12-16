@@ -10,7 +10,7 @@ the disk holds only the work that is active. The formal model is in `spec/work.q
 - A person works in the TUI:
   - **Delegate**: pick a Work and start its agent.
   - **Monitor**: see which agents wait for them.
-  - **Interact**: attach to an agent to talk or steer, then leave.
+  - **Interact**: talk to an agent or steer it, then leave.
   - **Ask the Desk**: talk to the one agent that belongs to no Work. It creates
     Works, keeps their status, body and relations, and delegates them.
 - Agents do the rest through the CLI: they add Works and relations, keep a Work's status
@@ -206,7 +206,7 @@ the disk holds only the work that is active. The formal model is in `spec/work.q
 - One workit server per home owns all state and handles one request at a time.
 - The server owns the sandboxes. They are its child processes, and only it opens,
   closes and restarts them.
-  - Clients only ask. Attaching only watches and types, and a client leaving changes
+  - Clients only ask. Interacting only watches and types, and a client leaving changes
     nothing.
   - When the server dies, its sandboxes end with it.
 - The CLI and the TUI are both clients of the server over one socket, `run/workit.sock`,
@@ -297,13 +297,13 @@ the disk holds only the work that is active. The formal model is in `spec/work.q
   keeps this beside the status, in memory; both end with the sandbox.
 - Outside Works, a row shows the Work's status as a clock face, filling up and ripening
   from grey to green: ◌ backlog, ○ to-do, ◔ in-progress, ◕ in-review, ● done, ⊘ closed.
-- Enter or a double-click attaches to the Work's agent. If no agent runs, it delegates
-  the Work. Attached, the sandbox's screen fills the TUI and every key goes to it except
+- Enter or a double-click interacts with the Work's agent. If no agent runs, it delegates
+  the Work. While a person interacts, the sandbox's screen fills the TUI and every key goes to it except
   Ctrl-Space, which leaves it. The bottom line names the Work and the sandbox's id, so a
   person can name it to an agent.
 - The TUI does not open shells yet. The server can, as OpenShell, but how a person
   enters one is not designed.
-- The mouse over an attached screen goes to its program as in any terminal: the server
+- The mouse over the screen a person interacts with goes to its program as in any terminal: the server
   encodes it with libghostty's encoder from the program's own mouse modes, so a
   program that never asked for the mouse gets nothing. Selecting and copying are left
   to the program.
@@ -339,7 +339,7 @@ the disk holds only the work that is active. The formal model is in `spec/work.q
 - The server owns each sandbox's screen: a PTY feeding a libghostty-vt terminal
   (crates.io `libghostty-vt`, built with Zig).
 - Clients are thin. They draw the screen frames the server sends and forward keys,
-  encoded as a terminal would send them. Several clients may attach.
+  encoded as a terminal would send them. Several clients may interact with one at once.
 - Colors follow the user's terminal. The client asks the terminal for its colors (OSC
   10, 11, 4), and the server sets them as the terminal defaults. Replies are
   recognized whenever they arrive, since late replies over SSH would otherwise reach

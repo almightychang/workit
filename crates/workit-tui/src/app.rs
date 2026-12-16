@@ -42,11 +42,11 @@ pub enum Input {
     Answer(bool),
     Quit,
     Click { work: String, at: Instant },
-    /// A key or paste for the attached sandbox, already encoded.
+    /// A key or paste for the sandbox a person interacts with, already encoded.
     Type(Vec<u8>),
-    /// The mouse on the attached sandbox's screen.
+    /// The mouse on the screen of the sandbox a person interacts with.
     Mouse(Mouse),
-    Detach,
+    Leave,
 }
 
 /// What the TUI asks the server for, or does, after an input.
@@ -82,9 +82,9 @@ pub struct App {
     desk_asked: bool,
     pub tab: Tab,
     pub selected: Option<String>,
-    /// The sandbox whose screen fills the TUI, a Work's agent or the Desk,
-    /// and its last frame.
-    pub attached: Option<String>,
+    /// The sandbox a person interacts with, a Work's agent or the Desk, and
+    /// its last frame.
+    pub interacting: Option<String>,
     pub screen: Option<Frame>,
     pub notice: Option<String>,
     /// The Work whose working agent waits for a yes before it is paused.
@@ -185,7 +185,7 @@ impl App {
             Input::Close => self.details = None,
             Input::Open => return self.open(),
             Input::Desk => match &self.desk {
-                Some(desk) => self.attached = Some(desk.sandbox.clone()),
+                Some(desk) => self.interacting = Some(desk.sandbox.clone()),
                 None => self.notice = Some("the Desk is starting".into()),
             },
             Input::Release => match self.selected_line().filter(|line| line.workspace.is_some()) {
@@ -214,12 +214,12 @@ impl App {
                 }
             }
             Input::Type(bytes) => {
-                return self.attached.clone().map(|sandbox| Effect::Type { sandbox, bytes }).into_iter().collect();
+                return self.interacting.clone().map(|sandbox| Effect::Type { sandbox, bytes }).into_iter().collect();
             }
             Input::Mouse(mouse) => {
-                return self.attached.clone().map(|sandbox| Effect::Mouse { sandbox, mouse }).into_iter().collect();
+                return self.interacting.clone().map(|sandbox| Effect::Mouse { sandbox, mouse }).into_iter().collect();
             }
-            Input::Detach => (self.attached, self.screen) = (None, None),
+            Input::Leave => (self.interacting, self.screen) = (None, None),
         }
         Vec::new()
     }
@@ -235,7 +235,7 @@ impl App {
     }
 
     pub fn desk_focused(&self) -> bool {
-        self.desk.as_ref().is_some_and(|desk| self.attached.as_ref() == Some(&desk.sandbox))
+        self.desk.as_ref().is_some_and(|desk| self.interacting.as_ref() == Some(&desk.sandbox))
     }
 
     fn show_tab(&mut self, tab: Tab) {
@@ -243,7 +243,7 @@ impl App {
         self.step_vertical(0);
     }
 
-    /// Acknowledges a Work the forge finished; otherwise attaches to the
+    /// Dismisses a Work the forge finished; otherwise interacts with the
     /// selected Work's agent, or starts it: resuming its conversation if it
     /// has one, or delegating the Work.
     fn open(&mut self) -> Vec<Effect> {
@@ -253,7 +253,7 @@ impl App {
         }
         match &line.agent {
             Some(agent) => {
-                self.attached = Some(agent.sandbox.clone());
+                self.interacting = Some(agent.sandbox.clone());
                 Vec::new()
             }
             None => vec![Effect::Launch(line.id.clone())],
@@ -456,13 +456,13 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn opening_attaches_to_an_agent_and_delegates_a_work_without_one() {
+    fn opening_interacts_with_an_agent_and_delegates_a_work_without_one() {
         let mut app = app();
         app.selected = Some("todo".into());
         assert_eq!(app.update(Input::Open), [Effect::Launch("todo".into())]);
         app.selected = Some("long".into());
         assert_eq!(app.update(Input::Open), []);
-        assert_eq!(app.attached.as_deref(), Some("x-long"));
+        assert_eq!(app.interacting.as_deref(), Some("x-long"));
     }
 
     #[test]
@@ -518,7 +518,7 @@ pub(crate) mod tests {
         assert_eq!(app.show(running()), []);
         app.update(Input::Desk);
         assert!(app.desk_focused());
-        app.update(Input::Detach);
+        app.update(Input::Leave);
         assert_eq!(app.show(stopped()), [Effect::LaunchDesk], "the Desk ended, so it starts again");
     }
 }

@@ -55,8 +55,8 @@ struct Fold<'a> {
 
 /// Draws the app; `tick` counts tenths of a second and moves the icons.
 pub fn draw(screen: &mut Screen, app: &App, tick: usize) {
-    if app.attached.is_some() && !app.desk_focused() {
-        draw_attached(screen, app);
+    if app.interacting.is_some() && !app.desk_focused() {
+        draw_interacting(screen, app);
         return;
     }
     let [head, body, foot] = areas(screen.area());
@@ -175,7 +175,7 @@ fn areas(screen: Rect) -> [Rect; 3] {
     [head, body, foot]
 }
 
-/// Where the attached sandbox's screen is drawn: inside the Desk's box, or
+/// Where the screen of the sandbox a person interacts with is drawn: inside the Desk's box, or
 /// all but the bottom line for a Work's agent.
 pub fn sandbox_area(app: &App, screen: Rect) -> Rect {
     if app.desk_focused() {
@@ -386,8 +386,8 @@ fn footer(app: &App) -> Text<'static> {
         return Text::styled(notice.clone(), BLOCKED);
     }
     let keys = match app.selected_line() {
-        Some(line) if line.inbox.as_ref().is_some_and(|waiting| waiting.action == RequiredAction::Ack) => "[Enter] acknowledge",
-        Some(line) if line.agent.is_some() => "[Enter] attach  [d] pause",
+        Some(line) if line.inbox.as_ref().is_some_and(|waiting| waiting.action == RequiredAction::Ack) => "[Enter] dismiss",
+        Some(line) if line.agent.is_some() => "[Enter] interact  [d] pause",
         Some(line) if line.workspace.is_some() && line.conversation => "[Enter] resume  [x] release",
         Some(line) if line.workspace.is_some() => "[Enter] delegate  [x] release",
         _ => "[Enter] delegate",
@@ -395,15 +395,15 @@ fn footer(app: &App) -> Text<'static> {
     Text::styled(format!("{keys}  [Tab] details  [q] quit"), DIM)
 }
 
-fn draw_attached(screen: &mut Screen, app: &App) {
+fn draw_interacting(screen: &mut Screen, app: &App) {
     let body = sandbox_area(app, screen.area());
     let foot = Rect { y: body.bottom(), height: 1, ..screen.area() };
     if let Some(frame) = &app.screen {
         paint(screen, frame, body);
     }
-    let attached = app.attached.as_ref();
-    let sandbox = attached.cloned().unwrap_or_default();
-    let title = match app.lines.iter().find(|line| line.agent.as_ref().map(|agent| &agent.sandbox) == attached) {
+    let interacting = app.interacting.as_ref();
+    let sandbox = interacting.cloned().unwrap_or_default();
+    let title = match app.lines.iter().find(|line| line.agent.as_ref().map(|agent| &agent.sandbox) == interacting) {
         Some(line) => format!("{}  {}  {sandbox}", line.id, line.title),
         None => sandbox,
     };
