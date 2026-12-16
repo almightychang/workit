@@ -385,14 +385,9 @@ fn footer(app: &App) -> Text<'static> {
     if let Some(notice) = &app.notice {
         return Text::styled(notice.clone(), BLOCKED);
     }
-    let keys = match app.selected_line() {
-        Some(line) if line.inbox.as_ref().is_some_and(|waiting| waiting.action == RequiredAction::Ack) => "[Enter] dismiss",
-        Some(line) if line.agent.is_some() => "[Enter] interact  [d] pause",
-        Some(line) if line.workspace.is_some() && line.conversation => "[Enter] resume  [x] release",
-        Some(line) if line.workspace.is_some() => "[Enter] delegate  [x] release",
-        _ => "[Enter] delegate",
-    };
-    Text::styled(format!("{keys}  [Tab] details  [q] quit"), DIM)
+    let acts = app.acts().into_iter().map(|act| format!("[{}] {}", act.key(), act.name()));
+    let keys: Vec<String> = acts.chain(["[Tab] details".into(), "[q] quit".into()]).collect();
+    Text::styled(keys.join("  "), DIM)
 }
 
 fn draw_interacting(screen: &mut Screen, app: &App) {

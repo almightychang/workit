@@ -6,6 +6,10 @@ use std::time::{Duration, Instant};
 use workit_core::work::Status;
 use workit_protocol::{Agent, Frame, Line, Mouse, Overview, ProgramStatus, Report, RequiredAction};
 
+use ratatui::crossterm::event::KeyCode;
+
+use crate::item::{Act, AgentItem, InboxItem, WorkItem};
+
 /// Two clicks on one Work this close together open it.
 const DOUBLE_CLICK: Duration = Duration::from_millis(400);
 /// The statuses the Works view shows; the rest are agents' business, through the CLI.
@@ -33,11 +37,10 @@ pub enum Input {
     /// Moves the ticket up or down by lines.
     Scroll(i16),
     Close,
-    Open,
-    Pause,
+    /// What a person does with the selected item, one it offers.
+    Act(Act),
     /// Brings up the Desk over the TUI.
     Desk,
-    Release,
     /// The answer to a question the app asked.
     Answer(bool),
     Quit,
@@ -183,22 +186,10 @@ impl App {
                 }
             }
             Input::Close => self.details = None,
-            Input::Open => return self.open(),
+            Input::Act(act) => return self.act(act),
             Input::Desk => match &self.desk {
                 Some(desk) => self.interacting = Some(desk.sandbox.clone()),
                 None => self.notice = Some("the Desk is starting".into()),
-            },
-            Input::Release => match self.selected_line().filter(|line| line.workspace.is_some()) {
-                Some(line) if line.agent.is_some() => self.notice = Some("pause it first with d".into()),
-                Some(line) => return vec![Effect::Release(line.id.clone())],
-                None => {}
-            },
-            Input::Pause => match self.selected_line().filter(|line| line.agent.is_some()) {
-                Some(line) if report(line).is_some_and(|report| report.status == ProgramStatus::Working) => {
-                    self.pausing = Some(line.id.clone());
-                }
-                Some(line) => return vec![Effect::Stop(line.id.clone())],
-                None => {}
             },
             Input::Answer(yes) => {
                 let pausing = self.pausing.take();
@@ -209,8 +200,8 @@ impl App {
                 let twice = self.last_click.as_ref().is_some_and(|(last, then)| last == &work && at - *then < DOUBLE_CLICK);
                 self.select(Some(work.clone()));
                 self.last_click = if twice { None } else { Some((work, at)) };
-                if twice {
-                    return self.open();
+                if let Some(act) = self.act_for(KeyCode::Enter).filter(|_| twice) {
+                    return self.act(act);
                 }
             }
             Input::Type(bytes) => {
@@ -243,21 +234,33 @@ impl App {
         self.step_vertical(0);
     }
 
-    /// Dismisses a Work the forge finished; otherwise interacts with the
-    /// selected Work's agent, or starts it: resuming its conversation if it
-    /// has one, or delegating the Work.
-    fn open(&mut self) -> Vec<Effect> {
+    /// What a person may do with the selected Work, as the tab shows it.
+    pub fn acts(&self) -> Vec<Act> {
         let Some(line) = self.selected_line() else { return Vec::new() };
-        if line.inbox.as_ref().is_some_and(|waiting| waiting.action == RequiredAction::Ack) {
-            return vec![Effect::Dismiss(line.id.clone())];
+        match self.tab {
+            Tab::Inbox => InboxItem::of(line).map_or(Vec::new(), |item| item.acts()),
+            Tab::Works => WorkItem::from(line).acts(),
+            Tab::Agents => AgentItem::from(line).acts(),
         }
-        match &line.agent {
-            Some(agent) => {
-                self.interacting = Some(agent.sandbox.clone());
-                Vec::new()
-            }
-            None => vec![Effect::Launch(line.id.clone())],
+    }
+
+    /// The act the key does on the selected Work, if it offers one.
+    pub fn act_for(&self, key: KeyCode) -> Option<Act> {
+        self.acts().into_iter().find(|act| act.key() == key)
+    }
+
+    fn act(&mut self, act: Act) -> Vec<Effect> {
+        let Some(line) = self.selected_line() else { return Vec::new() };
+        let id = line.id.clone();
+        match act {
+            Act::Dismiss => return vec![Effect::Dismiss(id)],
+            Act::Interact => self.interacting = line.agent.as_ref().map(|agent| agent.sandbox.clone()),
+            Act::Resume | Act::Delegate => return vec![Effect::Launch(id)],
+            Act::Pause { working: true } => self.pausing = Some(id),
+            Act::Pause { working: false } => return vec![Effect::Stop(id)],
+            Act::Release => return vec![Effect::Release(id)],
         }
+        Vec::new()
     }
 
     fn step_vertical(&mut self, by: isize) {
@@ -425,7 +428,12 @@ pub(crate) mod tests {
         assert_eq!(app.unblocked_by("todo").iter().map(|line| line.id.as_str()).collect::<Vec<_>>(), ["later"]);
 
         app.selected = Some("todo".into());
-        assert_eq!(app.update(Input::Open), [Effect::Dismiss("todo".into())]);
+        assert_eq!(press(&mut app, KeyCode::Enter), [Effect::Dismiss("todo".into())]);
+    }
+
+    /// What the key does on the selected Work, routed as a terminal's would be.
+    fn press(app: &mut App, key: KeyCode) -> Vec<Effect> {
+        app.act_for(key).map(|act| app.update(Input::Act(act))).unwrap_or_default()
     }
 
     #[test]
@@ -456,13 +464,24 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn opening_interacts_with_an_agent_and_delegates_a_work_without_one() {
+    fn enter_on_the_board_interacts_with_an_agent_and_delegates_a_work_without_one() {
         let mut app = app();
+        app.update(Input::Tab(Tab::Works));
         app.selected = Some("todo".into());
-        assert_eq!(app.update(Input::Open), [Effect::Launch("todo".into())]);
+        assert_eq!(press(&mut app, KeyCode::Enter), [Effect::Launch("todo".into())]);
         app.selected = Some("long".into());
-        assert_eq!(app.update(Input::Open), []);
+        assert_eq!(press(&mut app, KeyCode::Enter), []);
         assert_eq!(app.interacting.as_deref(), Some("x-long"));
+    }
+
+    #[test]
+    fn a_finished_work_without_an_agent_offers_nothing() {
+        let mut app = app();
+        app.update(Input::Tab(Tab::Works));
+        app.lines.push(line("old", Status::Done, None));
+        app.selected = Some("old".into());
+        assert_eq!(app.acts(), []);
+        assert_eq!(press(&mut app, KeyCode::Enter), []);
     }
 
     #[test]
@@ -483,15 +502,16 @@ pub(crate) mod tests {
     #[test]
     fn pausing_asks_first_only_while_the_agent_works() {
         let mut app = app();
+        app.update(Input::Tab(Tab::Works));
         app.selected = Some("short".into());
-        assert_eq!(app.update(Input::Pause), [Effect::Stop("short".into())]);
+        assert_eq!(press(&mut app, KeyCode::Char('d')), [Effect::Stop("short".into())]);
         app.selected = Some("todo".into());
-        assert_eq!(app.update(Input::Pause), []);
+        assert_eq!(press(&mut app, KeyCode::Char('d')), []);
 
         app.selected = Some("work".into());
-        assert_eq!(app.update(Input::Pause), []);
+        assert_eq!(press(&mut app, KeyCode::Char('d')), []);
         assert_eq!(app.update(Input::Answer(false)), []);
-        assert_eq!(app.update(Input::Pause), []);
+        assert_eq!(press(&mut app, KeyCode::Char('d')), []);
         assert_eq!(app.update(Input::Answer(true)), [Effect::Stop("work".into())]);
         assert_eq!(app.pausing, None);
     }
@@ -499,6 +519,7 @@ pub(crate) mod tests {
     #[test]
     fn a_second_click_on_the_same_work_soon_after_opens_it() {
         let mut app = app();
+        app.update(Input::Tab(Tab::Works));
         let at = Instant::now();
         assert_eq!(app.update(Input::Click { work: "todo".into(), at }), []);
         assert_eq!(app.update(Input::Click { work: "todo".into(), at: at + Duration::from_millis(200) }), [Effect::Launch("todo".into())]);

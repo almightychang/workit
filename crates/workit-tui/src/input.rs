@@ -52,7 +52,7 @@ pub fn input(app: &App, event: Event, area: Rect, now: Instant) -> Option<Input>
         };
     }
     match event {
-        Event::Key(key) if key.kind != KeyEventKind::Release => match key.code {
+        Event::Key(key) if key.kind != KeyEventKind::Release => app.act_for(key.code).map(Input::Act).or(match key.code {
             KeyCode::Char('q') => Some(Input::Quit),
             KeyCode::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => Some(Input::Quit),
             KeyCode::Char('1') => Some(Input::Tab(Tab::Inbox)),
@@ -63,12 +63,9 @@ pub fn input(app: &App, event: Event, area: Rect, now: Instant) -> Option<Input>
             KeyCode::Down => Some(Input::Down),
             KeyCode::Left => Some(Input::Left),
             KeyCode::Right => Some(Input::Right),
-            KeyCode::Enter => Some(Input::Open),
-            KeyCode::Char('d') => Some(Input::Pause),
-            KeyCode::Char('x') => Some(Input::Release),
             KeyCode::Char(' ') if key.modifiers.is_empty() => Some(Input::Desk),
             _ => None,
-        },
+        }),
         Event::Mouse(mouse) if mouse.kind == MouseEventKind::Down(MouseButton::Left) => {
             view::work_at(app, area, mouse.column, mouse.row).map(|work| Input::Click { work, at: now })
         }

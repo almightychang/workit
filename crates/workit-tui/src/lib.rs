@@ -4,6 +4,7 @@
 
 pub mod app;
 mod input;
+pub mod item;
 mod tree;
 pub mod view;
 
