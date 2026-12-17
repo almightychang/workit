@@ -70,6 +70,8 @@ pub enum Input {
     Details,
     /// Moves the details' cursor up or down its graph.
     Pick(isize),
+    /// Centres the details on the picked Work.
+    Go,
     /// Moves the brief up or down by lines.
     Scroll(i16),
     /// Moves the details' keys across them: from the graph to the brief,
@@ -166,7 +168,7 @@ pub struct Drag {
     pub over: Option<Status>,
 }
 
-/// A Work's details: the graph around the Work they opened on, the row
+/// A Work's details: the graph around the Work they are centred on, the row
 /// picked on it, whose Work's facts and pages show, the briefs fetched so
 /// far, and the column the keys go to.
 #[derive(Debug, PartialEq)]
@@ -382,6 +384,7 @@ impl App {
             Input::Tab(tab) => self.show_tab(tab),
             Input::Details => return self.open_details(),
             Input::Pick(by) => return self.pick(by),
+            Input::Go => return self.go(),
             Input::Scroll(by) => {
                 if let Some(details) = &mut self.details {
                     details.scroll = details.scroll.saturating_add_signed(by);
@@ -434,13 +437,26 @@ impl App {
     /// Opens the selected Work's details, its own row picked on its graph.
     fn open_details(&mut self) -> Vec<Effect> {
         let Some(root) = self.selected_line().map(|line| line.id.clone()) else { return Vec::new() };
+        self.centre(root, BTreeMap::new())
+    }
+
+    /// Centres the details on the Work picked on their graph, keeping the
+    /// briefs fetched so far.
+    fn go(&mut self) -> Vec<Effect> {
+        let Some(picked) = self.picked().map(|line| line.id.clone()) else { return Vec::new() };
+        let Some(details) = self.details.take_if(|details| details.root != picked) else { return Vec::new() };
+        self.centre(picked, details.briefs)
+    }
+
+    /// Shows the details centred on `root`, its own row picked on its graph.
+    fn centre(&mut self, root: String, briefs: BTreeMap<String, Brief>) -> Vec<Effect> {
         let row = self.graph_rows(&root).iter().position(|line| line.id == root).unwrap_or(0);
-        self.details = Some(Details { root: root.clone(), row, briefs: BTreeMap::new(), column: 0, scroll: 0 });
+        self.details = Some(Details { root: root.clone(), row, briefs, column: 0, scroll: 0 });
         vec![Effect::Show(root)]
     }
 
-    /// The Works down the graph around `root`, one a row, so a Work met
-    /// twice is there twice.
+    /// The Works down the graph around `root`, one a row, so a Work in
+    /// both its history and its dependencies is there twice.
     fn graph_rows(&self, root: &str) -> Vec<&Line> {
         graph(&self.lines, root).into_iter().flat_map(|(_, nodes)| nodes).map(|node| node.line).collect()
     }
@@ -867,6 +883,22 @@ pub(crate) mod tests {
         overview.works.iter_mut().for_each(|line| line.blocked_by.clear());
         app.receive(Response::Overview(overview));
         assert_eq!(picked(&app).as_deref(), Some("later"), "the graph shrank under the cursor");
+    }
+
+    #[test]
+    fn going_to_a_picked_work_centres_the_details_on_it_and_keeps_the_briefs_fetched() {
+        let mut app = related();
+        showing(&mut app, "todo", brief(&[]));
+        assert_eq!(app.update(Input::Go), [], "the Work they are centred on already");
+
+        app.update(Input::Pick(-1));
+        app.receive(Response::Brief { work: "work".into(), brief: brief(&[]) });
+        assert_eq!(app.update(Input::Go), [Effect::Show("work".into())]);
+        let details = app.details.as_ref().unwrap();
+        assert_eq!((details.root.as_str(), details.column, details.scroll), ("work", 0, 0));
+        assert_eq!(app.picked().map(|line| line.id.as_str()), Some("work"), "its own row picked");
+        assert_eq!(details.briefs.keys().collect::<Vec<_>>(), ["todo", "work"]);
+        assert_eq!(app.selected.as_deref(), Some("todo"), "the list keeps its selection");
     }
 
     #[test]

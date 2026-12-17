@@ -133,7 +133,7 @@ fn desk_area(screen: Rect) -> Rect {
 fn show_details(screen: &mut Screen, app: &App, details: &Details) {
     let Some(picked) = app.picked() else { return };
     let brief = app.picked_brief();
-    let keys = if details.on_graph() { " [↑↓] pick  [→] brief  [Tab] close " } else { " [↑↓] scroll  [←→] turn  [Tab] close " };
+    let keys = if details.on_graph() { " [↑↓] pick  [Enter] go  [→] brief  [Tab] close " } else { " [↑↓] scroll  [←→] turn  [Tab] close " };
     let block = Block::bordered().border_type(BorderType::Rounded).border_style(Style::new().fg(Color::Blue)).title(named(picked));
     let area = screen.area().centered(Constraint::Percentage(85), Constraint::Percentage(85));
     let inner = block.inner(area);
@@ -163,8 +163,8 @@ fn facts(line: &Line, brief: Option<&workit_protocol::Brief>) -> Vec<Text<'stati
     [status].into_iter().chain(dim).chain(line.threads.iter().map(thread_line)).collect()
 }
 
-/// The graph around the Work the details opened on, its history and
-/// dependencies as trees, that Work marked and the picked row lit; scrolled
+/// The graph around the Work the details are centred on, its history and
+/// its dependencies, that Work marked and the picked row lit; scrolled
 /// to keep the picked row near the middle.
 fn draw_graph(screen: &mut Screen, app: &App, details: &Details, area: Rect) {
     let block = pane(details.on_graph());
@@ -179,15 +179,13 @@ fn draw_graph(screen: &mut Screen, app: &App, details: &Details, area: Rect) {
             if lit {
                 picked = lines.len();
             }
-            let title = if node.again { format!("{} ↑", node.line.title) } else { node.line.title.clone() };
             let text = Text::from(vec![
-                Span::styled(node.branches, DIM),
+                Span::styled(node.branches, if here { bold(Color::Cyan) } else { DIM.into() }),
                 progress(node.line.status),
                 Span::raw(" "),
-                Span::styled(if here { "▶ " } else { "" }, bold(Color::Cyan)),
                 work_id(node.line),
                 Span::raw(" "),
-                Span::styled(title, if here { bold(Color::Cyan) } else { Style::new() }),
+                Span::styled(node.line.title.clone(), if here { bold(Color::Cyan) } else { Style::new() }),
             ]);
             lines.push(if lit { text.patch_style(Modifier::REVERSED) } else { text });
             row += 1;
@@ -948,13 +946,13 @@ mod tests {
         let (right, page) = find(&buffer, "todo's brief").unwrap();
         assert!(facts < history && history < dependencies, "facts above the graph, History before Dependencies");
         assert!(right > left && page < history, "the brief beside them");
-        assert!(find(&buffer, "[↑↓] pick  [→] brief").is_some());
+        assert!(find(&buffer, "[↑↓] pick  [Enter] go  [→] brief").is_some());
 
         app.update(Input::Pick(1));
         let buffer = drawn(&app);
         assert!(find(&buffer, "later later ").is_some(), "the box is titled with the picked Work");
         assert!(find(&buffer, "todo's brief").is_none(), "another Work's brief waits for its own");
-        assert!(find(&buffer, "▶ todo todo").is_some(), "the Work the details opened on stays marked");
+        assert!(find(&buffer, "└▶○ todo todo").is_some(), "the Work the details are centred on stays marked");
     }
 
     #[test]
@@ -1049,8 +1047,8 @@ mod tests {
         showing(&mut app, "l0ng42", brief);
         shows(&app, "details");
         let buffer = drawn_in(&app, NARROW);
-        assert!(find(&buffer, "▶ l0ng42 a title").is_some(), "its node in the History tree");
-        assert!(find(&buffer, "work work").is_some(), "the Work it derives from");
+        assert!(find(&buffer, "└▶◔ l0ng42 a title").is_some(), "the Work it derives from gathered into it");
+        assert!(find(&buffer, "┌ ◔ work work").is_some(), "the Work it derives from");
     }
 
     #[test]

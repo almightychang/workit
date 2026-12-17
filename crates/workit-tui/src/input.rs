@@ -37,6 +37,7 @@ pub fn input(app: &App, event: Event, area: Rect, now: Instant) -> Option<Input>
                 KeyCode::Down => Some(along(1)),
                 KeyCode::PageUp => Some(Input::Scroll(-10)),
                 KeyCode::PageDown | KeyCode::Char(' ') => Some(Input::Scroll(10)),
+                KeyCode::Enter if details.on_graph() => Some(Input::Go),
                 KeyCode::Left => Some(Input::Turn(-1)),
                 KeyCode::Right => Some(Input::Turn(1)),
                 KeyCode::Tab | KeyCode::Esc | KeyCode::Char('q') => Some(Input::Close),
@@ -179,5 +180,16 @@ mod tests {
         press(&mut app, KeyCode::Left);
         press(&mut app, KeyCode::Up);
         assert_eq!(app.picked().map(|line| line.id.as_str()), Some("todo"));
+    }
+
+    #[test]
+    fn in_the_details_enter_goes_to_the_work_picked_on_the_graph() {
+        let mut app = related();
+        showing(&mut app, "todo", brief(&[]));
+        let area = Rect::new(0, 0, 100, 40);
+        let enter = |app: &App| input(app, Event::Key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE)), area, Instant::now());
+        assert_eq!(enter(&app), Some(Input::Go));
+        app.update(Input::Turn(1));
+        assert_eq!(enter(&app), None, "not beside the graph");
     }
 }
