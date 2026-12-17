@@ -107,7 +107,7 @@ impl Action {
                 }
             }
             Action::ThreadsChanged { work, updates, at } => {
-                watch::told(state, &work)?;
+                watch::answered(state, &work)?;
                 inbox::post(&mut state.inbox, work, News::ThreadsChanged(updates), at);
             }
             Action::Attend(sandbox) => {

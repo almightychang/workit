@@ -151,9 +151,9 @@ pub fn finish(state: &mut Workit, id: WorkId) -> Result<Vec<(Url, Change)>, Refu
     Ok(merged.map(|(_, thread)| (thread.clone(), Change::State { from: State::Open, to: State::Merged })).collect())
 }
 
-/// The Work's agent is told what changed on its threads: an answer to what
-/// the Work sent out puts it back in processing.
-pub fn told(state: &mut Workit, work: &WorkId) -> Result<(), Refused> {
+/// What the Work sent out was answered on its threads: it is back in
+/// processing.
+pub fn answered(state: &mut Workit, work: &WorkId) -> Result<(), Refused> {
     work::move_on(state, work, &[Status::Outbound], Status::Processing)
 }
 
