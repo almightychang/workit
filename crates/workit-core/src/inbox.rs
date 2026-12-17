@@ -24,20 +24,20 @@ pub struct Notice {
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum News {
-    /// Its agent ended a turn, so it has something to say.
-    TurnEnded,
-    Changed(Vec<(Url, Change)>),
-    Finished(Vec<(Url, Change)>),
+    /// Its agent has something to say.
+    Replied,
+    ThreadsChanged(Vec<(Url, Change)>),
+    WorkFinished(Vec<(Url, Change)>),
 }
 
 /// The Work has news for a person, beside what they have not checked yet.
-pub fn notify(inbox: &mut Inbox, work: WorkId, news: News, now: Timestamp) {
+pub fn post(inbox: &mut Inbox, work: WorkId, news: News, now: Timestamp) {
     let notice = inbox.entry(work).or_default();
     notice.updated = now;
     match news {
-        News::TurnEnded => {}
-        News::Changed(updates) => notice.updates.extend(updates),
-        News::Finished(updates) => {
+        News::Replied => {}
+        News::ThreadsChanged(updates) => notice.updates.extend(updates),
+        News::WorkFinished(updates) => {
             notice.finished = true;
             notice.updates.extend(updates);
         }
@@ -71,14 +71,14 @@ mod tests {
     #[test]
     fn news_gathers_on_a_work_until_a_person_dismisses_it() {
         let mut inbox = Inbox::new();
-        notify(&mut inbox, "a".into(), News::TurnEnded, at(1));
-        notify(&mut inbox, "a".into(), News::Changed(vec![failed()]), at(2));
-        notify(&mut inbox, "a".into(), News::Finished(vec![merged()]), at(3));
+        post(&mut inbox, "a".into(), News::Replied, at(1));
+        post(&mut inbox, "a".into(), News::ThreadsChanged(vec![failed()]), at(2));
+        post(&mut inbox, "a".into(), News::WorkFinished(vec![merged()]), at(3));
         assert_eq!(inbox[&WorkId::from("a")], Notice { updated: at(3), finished: true, updates: vec![failed(), merged()] }, "a finish keeps what came before it");
 
         assert!(dismiss(&mut inbox, &"a".into()));
         assert!(!dismiss(&mut inbox, &"a".into()));
-        notify(&mut inbox, "a".into(), News::TurnEnded, at(4));
+        post(&mut inbox, "a".into(), News::Replied, at(4));
         assert_eq!(inbox[&WorkId::from("a")], Notice { updated: at(4), ..Notice::default() }, "news after a dismissal comes in alone");
     }
 }

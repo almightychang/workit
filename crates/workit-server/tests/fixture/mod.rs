@@ -81,7 +81,7 @@ pub fn active_work_with(dir: &TempDir, claude: Option<Claude>) -> (Workit, WorkI
     let work = Work::new(project(dir, &mut workit));
     workit.request(Action::CreateWork { id: id.clone(), work, text: text("") }).unwrap();
     workit.request(Action::OpenShell { sandbox: "x0".into(), work: id.clone() }).unwrap();
-    workit.request(Action::Close("x0".into())).unwrap();
+    workit.request(Action::SandboxExited("x0".into())).unwrap();
     assert_eq!(close_exited(&mut workit, Duration::from_secs(10)), Some("x0".into()), "the first shell ends");
     (workit, id)
 }
@@ -107,7 +107,7 @@ pub fn until_ended<T>(workit: &mut Workit, patience: Duration, wanted: impl Fn(&
                 continue;
             }
             Event::Seen(sandbox) => {
-                workit.seen(&sandbox).unwrap();
+                workit.attend(&sandbox).unwrap();
                 continue;
             }
             Event::Asked { .. } => unreachable!("no client asks in a test"),

@@ -27,7 +27,7 @@ fn with_work(dir: &TempDir, workit: &mut Workit) -> WorkId {
 
 fn seen(workit: &mut Workit, state: State, comments: u32) {
     let snapshot = Snapshot { title: "fix".into(), state, updated: Timestamp::UNIX_EPOCH, comments, checks: None };
-    workit.request(Action::Observe { thread: THREAD.into(), snapshot }).unwrap();
+    workit.request(Action::ThreadObserved { thread: THREAD.into(), snapshot }).unwrap();
 }
 
 #[test]

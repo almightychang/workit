@@ -137,7 +137,7 @@ impl Workit {
         let watcher = Watcher::new(inbox.clone());
         let mut workit = Workit { store, disk, workspaces, sandboxes, programs, meter: Meter::default(), watcher, inbox, events };
         let sandboxes = state.running.into_keys().map(|agent| (agent, SandboxId::new())).collect();
-        workit.request(Action::Restart { sandboxes })?;
+        workit.request(Action::ServerRestarted { sandboxes })?;
         Ok(workit)
     }
 
@@ -365,14 +365,14 @@ impl Workit {
         let terminal = self.terminal(sandbox).ok_or(refused!("sandbox {sandbox} is not open"))?;
         terminal.handle.resize(cols, rows);
         let frame = terminal.handle.frame()?;
-        self.seen(sandbox)?;
+        self.attend(sandbox)?;
         Ok(frame)
     }
 
-    /// A person saw the sandbox's screen: its Work's news is checked.
-    pub fn seen(&mut self, sandbox: &SandboxId) -> Result<(), Error> {
+    /// A person attends to the sandbox's agent: its Work's news is checked.
+    pub fn attend(&mut self, sandbox: &SandboxId) -> Result<(), Error> {
         if self.store.has_news(sandbox)? {
-            self.request(Action::See(sandbox.clone()))?;
+            self.request(Action::Attend(sandbox.clone()))?;
         }
         Ok(())
     }
@@ -451,7 +451,7 @@ impl Workit {
     /// whose program ended closes, unless the server already closed it.
     pub fn handle(&mut self, ended: Ended) -> Result<(), Error> {
         match ended {
-            Ended::Program(exit) if self.sandboxes.is_current(&exit) => self.request(Action::Close(exit.sandbox)),
+            Ended::Program(exit) if self.sandboxes.is_current(&exit) => self.request(Action::SandboxExited(exit.sandbox)),
             Ended::Program(_) => Ok(()),
             Ended::Deleted(work) => {
                 self.workspaces.deleted(&work);
@@ -477,7 +477,7 @@ impl Workit {
         }
         let before = self.load()?;
         for (thread, snapshot) in seen.snapshots {
-            self.request(Action::Observe { thread, snapshot })?;
+            self.request(Action::ThreadObserved { thread, snapshot })?;
         }
         let after = self.load()?;
         let mut analyses: BTreeMap<WorkId, Vec<(Url, Change)>> = BTreeMap::new();
@@ -493,7 +493,7 @@ impl Workit {
         }
         for (work, updates) in analyses {
             let message = forge::message(&self.load()?, &work, &updates);
-            self.request(Action::Tell { work: work.clone(), updates, at: Timestamp::now() })?;
+            self.request(Action::ThreadsChanged { work: work.clone(), updates, at: Timestamp::now() })?;
             self.tell(work.clone(), &message).unwrap_or_else(|error| crate::log!("telling {work}'s agent: {error}"));
         }
         Ok(())

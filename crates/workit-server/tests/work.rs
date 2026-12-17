@@ -236,11 +236,11 @@ impl Driver for WorkDriver {
             },
             closeSandbox(x) => {
                 let sandbox = sandbox(&x);
-                self.request(Action::Close(sandbox))?
+                self.request(Action::SandboxExited(sandbox))?
             },
             restart => {
                 let sandboxes = self.state()?.running;
-                self.request(Action::Restart { sandboxes })?
+                self.request(Action::ServerRestarted { sandboxes })?
             },
         })
     }

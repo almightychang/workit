@@ -122,7 +122,7 @@ fn event_loop(home: PathBuf, programs: Programs, mut run: impl Run, started: Sen
                 }
             }
             Event::Seen(sandbox) => {
-                if let Err(error) = workit.seen(&sandbox) {
+                if let Err(error) = workit.attend(&sandbox) {
                     crate::log!("{error}");
                 }
             }

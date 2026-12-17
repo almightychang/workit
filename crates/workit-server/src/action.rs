@@ -4,8 +4,8 @@
 //! changed on it; a document written carries its text.
 //!
 //! Here agents and forges meet the Inbox: a Work's agent that ends a turn,
-//! news told to it and a finish bring news in; a person who sees its agent
-//! or stops it checks it.
+//! changes on its threads and a finish bring news in; a person who attends
+//! to its agent or stops it checks it.
 
 use std::collections::BTreeMap;
 
@@ -26,24 +26,24 @@ pub enum Action {
     Launch { agent: Agent, sandbox: SandboxId, fresh: SessionId },
     Stop(Agent),
     /// The sandbox's program ended.
-    Close(SandboxId),
+    SandboxExited(SandboxId),
     /// The server came back: every agent that was running runs again, each
     /// in the new sandbox given for it.
-    Restart { sandboxes: BTreeMap<Agent, SandboxId> },
+    ServerRestarted { sandboxes: BTreeMap<Agent, SandboxId> },
     Link { work: WorkId, thread: Url },
     Unlink { work: WorkId, thread: Url },
     /// What a watched thread was found to be.
-    Observe { thread: Url, snapshot: Snapshot },
+    ThreadObserved { thread: Url, snapshot: Snapshot },
     /// The Work is through with its threads; it keeps its text.
     Finish { id: WorkId, at: Timestamp },
     /// A person sets the Work's news aside.
     Dismiss(WorkId),
     /// The agent in the sandbox ended a turn.
     TurnEnded { sandbox: SandboxId, at: Timestamp },
-    /// The Work's agent is told what changed on its threads.
-    Tell { work: WorkId, updates: Vec<(Url, Change)>, at: Timestamp },
-    /// A person sees the sandbox's agent.
-    See(SandboxId),
+    /// What changed on the Work's threads, for its agent to hear.
+    ThreadsChanged { work: WorkId, updates: Vec<(Url, Change)>, at: Timestamp },
+    /// A person attends to the sandbox's agent.
+    Attend(SandboxId),
     /// The document holds this text from now on, or is removed with none.
     Document { actor: Actor, document: Reference, text: Option<String> },
 }
@@ -71,14 +71,14 @@ impl Action {
             }
             Action::Finish { id, at } => {
                 let merged = watch::finish(state, id.clone())?;
-                inbox::notify(&mut state.inbox, id, News::Finished(merged), at);
+                inbox::post(&mut state.inbox, id, News::WorkFinished(merged), at);
             }
             Action::Document { actor, document, text: Some(text) } => {
                 document::write(state, &actor, document.clone())?;
                 return Ok(Record::Document(document, text));
             }
             Action::Document { actor, document, text: None } => document::delete(state, &actor, &document)?,
-            Action::Observe { thread, snapshot } => {
+            Action::ThreadObserved { thread, snapshot } => {
                 let changes = watch::observe(state, thread.clone(), snapshot);
                 return Ok(Record::Changes(thread, changes));
             }
@@ -92,8 +92,8 @@ impl Action {
                     inbox::dismiss(&mut state.inbox, &work);
                 }
             }
-            Action::Close(sandbox) => workspace::close(state, sandbox)?,
-            Action::Restart { sandboxes } => workspace::restart(state, sandboxes)?,
+            Action::SandboxExited(sandbox) => workspace::close(state, sandbox)?,
+            Action::ServerRestarted { sandboxes } => workspace::restart(state, sandboxes)?,
             Action::Link { work, thread } => watch::link(state, work, thread)?,
             Action::Unlink { work, thread } => watch::unlink(state, work, thread)?,
             Action::Dismiss(id) => {
@@ -103,14 +103,14 @@ impl Action {
             }
             Action::TurnEnded { sandbox, at } => {
                 if let Some(work) = work_of(state, &sandbox) {
-                    inbox::notify(&mut state.inbox, work, News::TurnEnded, at);
+                    inbox::post(&mut state.inbox, work, News::Replied, at);
                 }
             }
-            Action::Tell { work, updates, at } => {
+            Action::ThreadsChanged { work, updates, at } => {
                 watch::told(state, &work)?;
-                inbox::notify(&mut state.inbox, work, News::Changed(updates), at);
+                inbox::post(&mut state.inbox, work, News::ThreadsChanged(updates), at);
             }
-            Action::See(sandbox) => {
+            Action::Attend(sandbox) => {
                 if let Some(work) = work_of(state, &sandbox) {
                     inbox::dismiss(&mut state.inbox, &work);
                 }
