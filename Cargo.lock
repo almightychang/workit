@@ -173,6 +173,9 @@ name = "bitflags"
 version = "2.13.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3ded4057c258ba199e2d26386d3af3780957ecaee6c4ef4041c6b4b8b97c0b06"
+dependencies = [
+ "serde_core",
+]
 
 [[package]]
 name = "block-buffer"
@@ -2749,6 +2752,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f9ad7c04223a82546b9da235674218677e22712bd75e9592a3257db592ab4e2e"
 dependencies = [
  "bitflags 2.13.2",
+ "serde",
 ]
 
 [[package]]
@@ -3401,6 +3405,7 @@ version = "0.1.0"
 dependencies = [
  "postcard",
  "serde",
+ "terminput",
  "workit-core",
 ]
 
@@ -3419,6 +3424,7 @@ dependencies = [
  "serde",
  "serde_json",
  "tempfile",
+ "terminput",
  "thiserror 2.0.21",
  "tokio",
  "workit-core",

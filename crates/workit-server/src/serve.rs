@@ -18,7 +18,7 @@ use rustix::process::{Pid, Signal, kill_process};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{UnixListener, UnixStream};
 use tokio::sync::oneshot;
-use workit_protocol::{Ask, Command, Mouse, Output, Reply, Request, decode, encode};
+use workit_protocol::{Ask, Command, Input, Output, Reply, Request, decode, encode};
 
 use workit_core::SandboxId;
 
@@ -164,9 +164,8 @@ fn answer_ask(workit: &mut Workit, run: &mut impl Run, caller: Option<SandboxId>
         Ask::OpenShell { work } => workit.open_shell(work.as_str().into()).map(opened),
         Ask::Brief { work } => workit.brief(&work.as_str().into()).map(Reply::Brief),
         Ask::Peek { sandbox } => workit.peek(&sandbox.as_str().into()).map(Reply::Screen),
-        Ask::Screen { sandbox, cols, rows } => workit.screen(&sandbox.as_str().into(), cols, rows).map(Reply::Screen),
-        Ask::Input { sandbox, bytes } => workit.input(&sandbox.as_str().into(), bytes).map(|()| Reply::Done),
-        Ask::Mouse { sandbox, mouse } => workit.mouse(&sandbox.as_str().into(), mouse).map(|()| Reply::Done),
+        Ask::Screen { sandbox, cols, rows, since } => workit.screen(&sandbox.as_str().into(), cols, rows, since).map(Reply::View),
+        Ask::Send { sandbox, input } => workit.send(&sandbox.as_str().into(), input).map(|()| Reply::Done),
     };
     replied.unwrap_or_else(|error| Reply::Refused(error.to_string()))
 }
@@ -206,10 +205,9 @@ async fn answer(mut stream: UnixStream, inbox: Sender<Event>, terminals: Termina
 
 /// What a request asks of a sandbox's terminal alone.
 enum Reach {
-    Screen { cols: u16, rows: u16 },
+    Screen { cols: u16, rows: u16, since: Option<u64> },
     Peek,
-    Input(Vec<u8>),
-    Mouse(Mouse),
+    Send(Input),
 }
 
 /// Answers what only reads or types into a sandbox's terminal, off the
@@ -217,10 +215,9 @@ enum Reach {
 /// told to the event loop afterwards, so its Work's wait counts as seen.
 async fn at_terminal(terminals: &Terminals, inbox: &Sender<Event>, ask: Ask) -> Result<Reply, Ask> {
     let (sandbox, reach) = match ask {
-        Ask::Screen { sandbox, cols, rows } => (sandbox, Reach::Screen { cols, rows }),
+        Ask::Screen { sandbox, cols, rows, since } => (sandbox, Reach::Screen { cols, rows, since }),
         Ask::Peek { sandbox } => (sandbox, Reach::Peek),
-        Ask::Input { sandbox, bytes } => (sandbox, Reach::Input(bytes)),
-        Ask::Mouse { sandbox, mouse } => (sandbox, Reach::Mouse(mouse)),
+        Ask::Send { sandbox, input } => (sandbox, Reach::Send(input)),
         ask => return Err(ask),
     };
     let sandbox = SandboxId::from(sandbox.as_str());
@@ -229,19 +226,15 @@ async fn at_terminal(terminals: &Terminals, inbox: &Sender<Event>, ask: Ask) -> 
     };
     let inbox = inbox.clone();
     let reached = tokio::task::spawn_blocking(move || match reach {
-        Reach::Screen { cols, rows } => {
+        Reach::Screen { cols, rows, since } => {
             terminal.resize(cols, rows);
-            let frame = terminal.frame()?;
+            let view = terminal.view(since)?;
             inbox.send(Event::Seen(sandbox)).unwrap_or(());
-            Ok(Reply::Screen(frame))
+            Ok(Reply::View(view))
         }
         Reach::Peek => terminal.peek().map(Reply::Screen),
-        Reach::Input(bytes) => {
-            terminal.input(bytes);
-            Ok(Reply::Done)
-        }
-        Reach::Mouse(mouse) => {
-            terminal.mouse(mouse);
+        Reach::Send(input) => {
+            terminal.send(input);
             Ok(Reply::Done)
         }
     });

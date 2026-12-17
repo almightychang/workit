@@ -1,6 +1,8 @@
 //! A sandbox is the server's child: its program, a person's shell or the
 //! agent on a session, writes only to the Work's workspace, its screen is
 //! the server's, and it is closed when the program ends or the server does.
+//! What the program writes reaches the person who watches, and what the
+//! person does reaches the program the way the program asked for it.
 
 mod fixture;
 
@@ -8,7 +10,7 @@ use std::time::{Duration, Instant};
 
 use fixture::{active_work, active_work_with, close_exited, start, start_at};
 use tempfile::TempDir;
-use workit_protocol::{Line, Mouse, MouseAction, MouseButton};
+use workit_protocol::{Event, ImageKind, Input, Key, KeyCode, KeyModifiers, Line, Mouse, MouseAction, MouseButton, View};
 use workit_server::Workit;
 use workit_server::claude::Claude;
 use workit_server::status::Status;
@@ -102,12 +104,12 @@ fn the_screens_see_every_work_and_drive_its_sandboxes() {
     let agent = workit.launch(Agent::Work(id.clone())).unwrap();
     workit.input(&agent, b"echo hi-$((40 + 2))\r".to_vec()).unwrap();
     let wide = |frame: &workit_protocol::Frame| frame.cols == 100 && frame.cells.iter().map(|cell| cell.text.as_str()).collect::<String>().contains("hi-42");
-    assert!(eventually(|| wide(&workit.screen(&agent, 100, 30).unwrap())));
+    assert!(eventually(|| wide(&workit.screen(&agent, 100, 30, None).unwrap().frame)));
     workit.input(&agent, b"printf '\\033]7501;state=blocked\\007'\r".to_vec()).unwrap();
     let report = |line: Line| line.agent.and_then(|agent| agent.status);
     assert!(eventually(|| report(line_of(&mut workit)).is_some_and(|report| report.status == Status::Blocked)));
     assert!(!report(line_of(&mut workit)).unwrap().seen, "no one has looked since it asked");
-    workit.screen(&agent, 100, 30).unwrap();
+    workit.screen(&agent, 100, 30, None).unwrap();
     assert!(report(line_of(&mut workit)).unwrap().seen, "showing its screen is looking at it");
 
     let line = line_of(&mut workit);
@@ -291,16 +293,16 @@ fn the_mouse_reaches_a_program_only_once_it_asks_for_the_mouse() {
     let sandbox = workit.launch(Agent::Desk).unwrap();
     wait_for_screen(&workit, &sandbox, "You are the Desk");
     let click = Mouse { action: MouseAction::Press, button: Some(MouseButton::Left), col: 2, row: 3 };
-    workit.mouse(&sandbox, click).unwrap();
-    assert!(!workit.screen(&sandbox, 80, 24).unwrap().mouse, "a screen says the mouse is free for a person's selection");
+    workit.send(&sandbox, Input::Mouse(click)).unwrap();
+    assert!(!workit.screen(&sandbox, 80, 24, None).unwrap().frame.mouse, "a screen says the mouse is free for a person's selection");
     let asks_and_reads = "stty raw -echo; printf '\\033[?1000h\\033[?1006h'; dd bs=1 count=9 of=heard 2>/dev/null\n";
     workit.input(&sandbox, asks_and_reads.as_bytes().to_vec()).unwrap();
 
     let heard = dir.path().join("home/desk/heard");
     let read = || std::fs::read(&heard).unwrap_or_default();
-    assert!(eventually(|| workit.mouse(&sandbox, click).is_ok() && read().len() == 9), "{}", screen_text(&workit, &sandbox));
+    assert!(eventually(|| workit.send(&sandbox, Input::Mouse(click)).is_ok() && read().len() == 9), "{}", screen_text(&workit, &sandbox));
     assert_eq!(read(), b"\x1b[<0;3;4M", "a left press at the third column of the fourth row, in SGR");
-    assert!(workit.screen(&sandbox, 80, 24).unwrap().mouse, "and then that the program reads it");
+    assert!(workit.screen(&sandbox, 80, 24, None).unwrap().frame.mouse, "and then that the program reads it");
 }
 
 /// Every process the one at `root` started, and theirs, in the order /proc lists them.
@@ -345,4 +347,138 @@ fn a_poke_is_pasted_whole_and_sent_only_to_a_program_that_takes_pastes() {
     assert!(eventually(|| workit.poke(&sandbox, "a\n\x1b[201~b").is_ok()), "{}", screen_text(&workit, &sandbox));
     assert!(eventually(|| read().len() == 22));
     assert_eq!(read(), b"\x1b[200~a\n [201~b\x1b[201~\r", "one paste, its escape blanked so it cannot end the paste early, then Enter");
+}
+
+/// The Desk's shell, ready for commands, in the folder it works in.
+fn shell(dir: &TempDir) -> (Workit, SandboxId) {
+    let mut workit = start(dir);
+    let sandbox = workit.launch(Agent::Desk).unwrap();
+    assert!(eventually(|| text(&view(&mut workit, &sandbox, None)).contains("You are the Desk")));
+    (workit, sandbox)
+}
+
+fn view(workit: &mut Workit, sandbox: &SandboxId, since: Option<u64>) -> View {
+    workit.screen(sandbox, 80, 24, since).unwrap()
+}
+
+fn text(view: &View) -> String {
+    view.frame.lines().join("\n")
+}
+
+fn run(workit: &Workit, sandbox: &SandboxId, command: &str) {
+    workit.input(sandbox, format!("{command}\n").into_bytes()).unwrap();
+}
+
+/// What a person watching gets from what the program prints, read once the
+/// program says it printed it.
+fn events_after(workit: &mut Workit, sandbox: &SandboxId, printed: &str, at: usize) -> Vec<Event> {
+    let next = view(workit, sandbox, None).next;
+    run(workit, sandbox, &format!("printf '{printed}'; echo; echo printed-{at}"));
+    let mut events = Vec::new();
+    let mut since = Some(next);
+    eventually(|| {
+        let seen = view(workit, sandbox, since);
+        let printed = text(&seen).lines().any(|line| line == format!("printed-{at}"));
+        events.extend(seen.events);
+        since = Some(seen.next);
+        printed
+    });
+    events
+}
+
+#[test]
+fn what_a_program_writes_reaches_the_person_watching_as_it_meant_it() {
+    let dir = workdir();
+    let (mut workit, sandbox) = shell(&dir);
+    let cases: [(&str, &[Event]); 4] = [
+        ("\\033]52;c;aGk=\\007", &[Event::Clipboard("hi".into())]),
+        ("\\033]52;c;?\\007", &[]),
+        ("\\033]52;p;b3RoZXI=\\033\\\\", &[Event::Clipboard("other".into())]),
+        ("\\007", &[]),
+    ];
+    for (at, (printed, expected)) in cases.into_iter().enumerate() {
+        assert_eq!(events_after(&mut workit, &sandbox, printed, at), expected, "{printed}");
+    }
+}
+
+#[test]
+fn what_a_program_did_while_no_one_watched_reaches_no_one() {
+    let dir = workdir();
+    let (mut workit, sandbox) = shell(&dir);
+    run(&workit, &sandbox, "printf '\\033]52;c;aGk=\\007'; echo copied");
+    assert!(eventually(|| workit.peek(&sandbox).unwrap().lines().iter().any(|line| line == "copied")));
+    let first = view(&mut workit, &sandbox, None);
+    assert!(first.events.is_empty(), "a first look sees nothing from before");
+    assert!(view(&mut workit, &sandbox, Some(first.next)).events.is_empty(), "nor does the look after it");
+}
+
+#[test]
+fn a_link_a_program_prints_stays_on_its_cells() {
+    let dir = workdir();
+    let (mut workit, sandbox) = shell(&dir);
+    run(&workit, &sandbox, "printf 'see \\033]8;;https://example.com/a\\033\\\\here\\033]8;;\\033\\\\ now\\n'");
+    let row = |view: &View| view.frame.lines().iter().position(|line| line == "see here now");
+    assert!(eventually(|| row(&view(&mut workit, &sandbox, None)).is_some()));
+    let seen = view(&mut workit, &sandbox, None);
+    let cells = &seen.frame.cells[row(&seen).unwrap() * 80..][..12];
+    let linked: Vec<Option<&str>> = cells.iter().map(|cell| cell.link.map(|at| seen.frame.links[usize::from(at)].as_str())).collect();
+    let here = Some("https://example.com/a");
+    assert_eq!(linked, [None, None, None, None, here, here, here, here, None, None, None, None]);
+}
+
+#[test]
+fn the_wheel_scrolls_back_through_what_left_the_screen_and_typing_returns() {
+    let dir = workdir();
+    let (mut workit, sandbox) = shell(&dir);
+    run(&workit, &sandbox, "seq 1 100");
+    assert!(eventually(|| text(&view(&mut workit, &sandbox, None)).contains("\n100\n")));
+    workit.send(&sandbox, Input::Scroll(-30)).unwrap();
+    let back = view(&mut workit, &sandbox, None);
+    assert_eq!(back.frame.scrolled, 30);
+    assert!(!text(&back).contains("\n100\n"), "the latest output is below");
+    workit.send(&sandbox, Input::Key(Key::new(KeyCode::Char('x')))).unwrap();
+    assert!(eventually(|| view(&mut workit, &sandbox, None).frame.scrolled == 0));
+}
+
+/// The bytes the program reads for what a person does, once it turned on
+/// `modes`.
+fn heard(dir: &TempDir, workit: &Workit, sandbox: &SandboxId, modes: &str, input: Input, count: usize) -> Vec<u8> {
+    let heard = dir.path().join("home/desk/heard");
+    let _ = std::fs::remove_file(&heard);
+    run(workit, sandbox, &format!("stty raw -echo; printf '{modes}'; dd bs=1 count={count} of=heard 2>/dev/null; stty sane"));
+    std::thread::sleep(Duration::from_millis(300));
+    workit.send(sandbox, input).unwrap();
+    let read = || std::fs::read(&heard).unwrap_or_default();
+    eventually(|| read().len() == count);
+    read()
+}
+
+#[test]
+fn what_a_person_does_reaches_the_program_as_it_asked_for_it() {
+    let dir = workdir();
+    let (workit, sandbox) = shell(&dir);
+    let shift_enter = || Input::Key(Key::new(KeyCode::Enter).modifiers(KeyModifiers::SHIFT));
+    let cases: [(&str, &str, Input, &[u8]); 5] = [
+        ("legacy keys", "", shift_enter(), b"\r"),
+        ("kitty keys", "\\033[>1u", shift_enter(), b"\x1b[13;2u"),
+        ("a paste to a program that takes none", "", Input::Paste("a\nb".into()), b"a\rb"),
+        ("a paste", "\\033[?2004h", Input::Paste("a\nb".into()), b"\x1b[200~a\nb\x1b[201~"),
+        ("an image", "\\033[?2004h", Input::Image { bytes: b"png".to_vec(), kind: ImageKind::Png }, b"\x1b[200~/tmp/workit-paste-1.png\x1b[201~"),
+    ];
+    for (what, modes, input, expected) in cases {
+        assert_eq!(heard(&dir, &workit, &sandbox, modes, input, expected.len()), expected, "{what}");
+        run(&workit, &sandbox, "printf '\\033[<u\\033[?2004l'");
+    }
+    run(&workit, &sandbox, "cp /tmp/workit-paste-1.png pasted");
+    let pasted = dir.path().join("home/desk/pasted");
+    assert!(eventually(|| std::fs::read(&pasted).is_ok_and(|bytes| bytes == b"png")), "the image is a file the program can read");
+}
+
+#[test]
+fn a_sandbox_names_its_terminal_so_programs_turn_on_what_it_does() {
+    let dir = workdir();
+    let (workit, sandbox) = shell(&dir);
+    run(&workit, &sandbox, "echo $TERM_PROGRAM > terminal");
+    let terminal = dir.path().join("home/desk/terminal");
+    assert!(eventually(|| std::fs::read_to_string(&terminal).is_ok_and(|text| text == "ghostty\n")));
 }

@@ -176,6 +176,7 @@ fn bwrap(sandbox: &SandboxId, mounts: &Mounts, program: &[String]) -> CommandBui
     command.args(["--setenv", "CARGO_TARGET_DIR", &format!("{workspace}/target")]);
     command.args(["--setenv", "DISABLE_AUTOUPDATER", "1"]);
     command.args(["--setenv", "CLAUDE_CODE_NO_FLICKER", "1"]);
+    command.args(["--setenv", "TERM_PROGRAM", "ghostty"]);
     command.args(["--setenv", "TERM", "xterm-256color", "--"]);
     command.args(program);
     command

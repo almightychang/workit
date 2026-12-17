@@ -13,7 +13,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use workit_protocol::{Ask, Command as Line, Reply, Request};
+use workit_protocol::{Ask, Command as Line, Input, Key, KeyCode, Reply, Request};
 
 const SAMPLE: Duration = Duration::from_secs(8);
 const FRAME_EVERY: Duration = Duration::from_millis(33);
@@ -150,10 +150,10 @@ fn how_long_interacting_waits_under_load() {
         let started = Instant::now();
         while started.elapsed() < SAMPLE {
             let asked = Instant::now();
-            client.ask(Ask::Screen { sandbox: sandbox.clone(), cols: 120, rows: 40 });
+            client.ask(Ask::Screen { sandbox: sandbox.clone(), cols: 120, rows: 40, since: None });
             screens.push(asked.elapsed());
             let asked = Instant::now();
-            client.ask(Ask::Input { sandbox: sandbox.clone(), bytes: b" \x7f".to_vec() });
+            client.ask(Ask::Send { sandbox: sandbox.clone(), input: Input::Key(Key::new(KeyCode::Char(' '))) });
             keys.push(asked.elapsed());
             thread::sleep(FRAME_EVERY.saturating_sub(asked.elapsed()));
         }

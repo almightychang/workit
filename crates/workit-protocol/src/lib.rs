@@ -73,13 +73,78 @@ pub enum Ask {
     /// A sandbox's screen as it is, read without a person seeing it:
     /// `Reply::Screen`.
     Peek { sandbox: String },
-    /// A sandbox's screen at this size: `Reply::Screen`.
-    Screen { sandbox: String, cols: u16, rows: u16 },
-    /// Bytes typed into a sandbox: `Reply::Done`.
-    Input { sandbox: String, bytes: Vec<u8> },
-    /// The mouse on a sandbox's screen. It reaches the program only if the
-    /// program asked for the mouse, as in any terminal: `Reply::Done`.
-    Mouse { sandbox: String, mouse: Mouse },
+    /// A sandbox's screen at this size as a person sees it, and what its
+    /// program did after `since`; nothing of that on a first look:
+    /// `Reply::View`.
+    Screen { sandbox: String, cols: u16, rows: u16, since: Option<u64> },
+    /// What a person does to a sandbox: `Reply::Done`.
+    Send { sandbox: String, input: Input },
+}
+
+/// What a person does to a sandbox, which the server writes to its program
+/// the way the program asked for it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum Input {
+    Key(Key),
+    Paste(String),
+    /// An image from the person's clipboard: the program gets a file
+    /// holding it, pasted as its path.
+    Image { bytes: Vec<u8>, kind: ImageKind },
+    /// It reaches the program only if the program asked for the mouse, as
+    /// in any terminal.
+    Mouse(Mouse),
+    /// Moves the screen through the lines that scrolled off it, up by a
+    /// negative count.
+    Scroll(i16),
+}
+
+pub use terminput::{KeyCode, KeyEvent as Key, KeyModifiers};
+
+/// The images a person may paste, and the file extension each is kept as.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ImageKind {
+    Png,
+    Jpeg,
+    Gif,
+    Webp,
+}
+
+impl ImageKind {
+    pub const ALL: [ImageKind; 4] = [ImageKind::Png, ImageKind::Jpeg, ImageKind::Gif, ImageKind::Webp];
+
+    pub fn mime(self) -> &'static str {
+        match self {
+            ImageKind::Png => "image/png",
+            ImageKind::Jpeg => "image/jpeg",
+            ImageKind::Gif => "image/gif",
+            ImageKind::Webp => "image/webp",
+        }
+    }
+
+    pub fn extension(self) -> &'static str {
+        match self {
+            ImageKind::Png => "png",
+            ImageKind::Jpeg => "jpg",
+            ImageKind::Gif => "gif",
+            ImageKind::Webp => "webp",
+        }
+    }
+}
+
+/// What a sandbox's program did that its screen does not show.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Event {
+    /// It put text on the clipboard.
+    Clipboard(String),
+}
+
+/// A sandbox's screen as a person sees it, what its program did since they
+/// last looked, and where to look from next time.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct View {
+    pub frame: Frame,
+    pub events: Vec<Event>,
+    pub next: u64,
 }
 
 impl Ask {
@@ -96,8 +161,7 @@ impl Ask {
             Ask::Brief { .. } => "brief",
             Ask::Peek { .. } => "peek",
             Ask::Screen { .. } => "screen",
-            Ask::Input { .. } => "input",
-            Ask::Mouse { .. } => "mouse",
+            Ask::Send { .. } => "send",
         }
     }
 }
@@ -133,6 +197,7 @@ pub enum Reply {
     Overview(Overview),
     Opened { sandbox: String },
     Screen(Frame),
+    View(View),
     Brief(Brief),
     Done,
     Refused(String),
@@ -285,6 +350,11 @@ pub struct Frame {
     pub cursor: Option<(u16, u16)>,
     /// The program asked for the mouse, so a drag is its own to read.
     pub mouse: bool,
+    /// The links cells point into.
+    pub links: Vec<String>,
+    /// How many lines the screen is moved up from the program's latest
+    /// output; 0 shows it.
+    pub scrolled: u32,
 }
 
 impl Frame {
@@ -335,6 +405,8 @@ pub struct Cell {
     pub inverse: bool,
     /// The right half of a wide character, drawn by its left half.
     pub spacer: bool,
+    /// Where the cell links to, among its frame's `links`.
+    pub link: Option<u16>,
 }
 
 pub fn encode(message: &impl Serialize) -> Vec<u8> {
@@ -367,7 +439,7 @@ mod tests {
         let cols = rows.iter().map(|row| row.chars().count()).max().unwrap_or(0) as u16;
         let cell = |text: char| Cell { text: if text == ' ' { String::new() } else { text.into() }, ..Cell::default() };
         let cells = rows.iter().flat_map(|row| row.chars().chain(std::iter::repeat(' ')).take(usize::from(cols)).map(cell)).collect();
-        Frame { cols, rows: rows.len() as u16, cells, cursor: None, mouse: false }
+        Frame { cols, rows: rows.len() as u16, cells, cursor: None, mouse: false, links: Vec::new(), scrolled: 0 }
     }
 
     #[test]
