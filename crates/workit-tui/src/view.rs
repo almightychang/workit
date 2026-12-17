@@ -14,9 +14,9 @@ use ratatui::widgets::{
 };
 use workit_core::WorkId;
 use workit_core::work::Status;
-use workit_protocol::{Change, Checks, Frame, Line, RequiredAction, Thread, ThreadState, Workspace, ordered};
+use workit_protocol::{Change, Checks, Frame, Line, Notice, Thread, ThreadState, Workspace, ordered};
 
-use crate::app::{App, Attention, COLUMNS, Details, OPEN, Tab, attention, attention_of};
+use crate::app::{App, Attention, COLUMNS, Details, OPEN, Tab, attention};
 use crate::landing;
 use crate::tree::graph;
 
@@ -470,25 +470,23 @@ fn fields(tab: Tab) -> Vec<(Constraint, Text<'static>)> {
 /// threads it watches under its project, no wider than `marks_width`, and
 /// in the Inbox what a person needs to act under its title.
 fn cells(app: &App, tab: Tab, line: &Line, tick: usize, marks_width: u16) -> Vec<Lines<'static>> {
-    let agent = icon(attention(line), tick);
+    let attention = attention(line.agent.as_ref());
+    let agent = icon(attention, tick);
     let project = Span::styled(line.project.clone(), Color::Magenta);
     let under = |head: Text<'static>| Lines::from([vec![head], marks(line, marks_width)].concat());
     let title = Text::raw(line.title.clone());
     match tab {
         Tab::Works => vec![agent.into(), work_id(line).into(), under(Text::from(vec![project, Span::raw(format!(" {}", line.title))]))],
         Tab::Inbox => {
-            let waiting = line.inbox.as_ref();
-            let action = waiting.map_or("", |waiting| asks(waiting.action));
-            let unseen = waiting.is_some_and(|waiting| !waiting.seen);
-            let title = if unseen { title.patch_style(Modifier::BOLD) } else { title };
-            let working = attention(line) == Some(Attention::Leave);
+            let notice = line.inbox.as_ref();
+            let working = attention == Some(Attention::Leave);
             vec![
                 if working { agent.into() } else { Lines::default() },
-                Lines::raw(action),
+                Lines::raw(notice.map_or("", about)),
                 work_id(line).into(),
                 under(project.into()),
                 Lines::from([vec![title], details(app, line)].concat()),
-                Lines::styled(waiting.map_or(String::new(), |waiting| ago(waiting.ago)), DIM).right_aligned(),
+                Lines::styled(notice.map_or(String::new(), |notice| ago(notice.ago)), DIM).right_aligned(),
             ]
         }
         Tab::Agents => {
@@ -573,7 +571,7 @@ fn draw_header(screen: &mut Screen, app: &App, tick: usize, area: Rect) {
     let total = |of: fn(&Workspace) -> Option<u64>| bytes(workspaces.iter().filter_map(|workspace| of(workspace)).reduce(|a, b| a + b));
     let sandboxes: u16 = workspaces.iter().map(|workspace| workspace.sandboxes).sum();
     let status = Text::styled(format!("workspaces {}  sandboxes {sandboxes}  mem {}  disk {}", workspaces.len(), total(|w| w.memory), total(|w| w.disk)), DIM);
-    let desk = Text::from(vec![icon(attention_of(app.desk.as_ref()), tick), Span::raw(" [Space] Desk")]);
+    let desk = Text::from(vec![icon(attention(app.desk.as_ref()), tick), Span::raw(" [Space] Desk")]);
     let inbox = Text::from(vec![Span::raw("[1] Inbox "), Span::styled(app.inbox().len().to_string(), WAITING)]);
     let titles = [desk, inbox, Text::raw("[2] Works"), Text::raw("[3] Agents")];
     let tabs_width = titles.iter().map(|title| title.width() as u16 + 4).sum();
@@ -663,7 +661,7 @@ fn draw_sidebar(screen: &mut Screen, app: &App, line: &Line, tick: usize) {
     for (row, spot) in rows {
         let here = matches!(&spot, Spot::Sandbox(sandbox) if Some(sandbox) == app.interacting.as_ref());
         let text = match &spot {
-            Spot::Sandbox(sandbox) if Some(sandbox.as_str()) == agent => Text::from(vec![icon(attention(line), tick), Span::raw(format!(" agent  {sandbox}"))]),
+            Spot::Sandbox(sandbox) if Some(sandbox.as_str()) == agent => Text::from(vec![icon(attention(line.agent.as_ref()), tick), Span::raw(format!(" agent  {sandbox}"))]),
             Spot::Sandbox(sandbox) => Text::raw(format!("$ shell  {sandbox}")),
             Spot::NewShell => Text::styled("+ shell", DIM),
         };
@@ -736,36 +734,33 @@ fn progress(status: Status) -> Span<'static> {
     Span::styled(symbol, color)
 }
 
-/// What a person needs, under each Work in the Inbox, to do what it waits
-/// for: what changed on its threads, then what its agent last said or the
-/// Works its finish unblocked.
+/// What a person needs, under each Work in the Inbox, to check its news:
+/// what changed on its threads, then what its agent last said or the Works
+/// its finish unblocked.
 fn details(app: &App, line: &Line) -> Vec<Text<'static>> {
-    let Some(waiting) = &line.inbox else { return Vec::new() };
-    let done = (waiting.action == RequiredAction::Ack).then(|| Span::raw(" → done"));
-    let updates = threads(&waiting.updates).into_iter().map(|(thread, changes)| {
+    let Some(notice) = &line.inbox else { return Vec::new() };
+    let done = notice.finished.then(|| Span::raw(" → done"));
+    let updates = threads(&notice.updates).into_iter().map(|(thread, changes)| {
         let reference = line.threads.iter().find(|watched| watched.url == thread).map_or(thread, |watched| &watched.reference);
         Text::from([vec![Span::styled(format!("{reference}  "), Color::Cyan)], news(&changes), done.clone().into_iter().collect()].concat())
     });
-    let middle: Vec<Text<'static>> = match (waiting.action, &line.agent) {
-        (RequiredAction::Ack, _) => app
+    let middle: Vec<Text<'static>> = match (notice.finished, &line.agent) {
+        (true, _) => app
             .unblocked_by(&line.id)
             .into_iter()
             .map(|freed| Text::from(vec![Span::styled("unblocked  ", DIM), work_id(freed), Span::raw(format!(" {}", freed.title))]))
             .collect(),
-        (RequiredAction::Respond, None) => vec![Text::styled("its agent stopped", DIM)],
-        (RequiredAction::Respond, Some(agent)) => {
+        (false, None) => vec![Text::styled("its agent stopped", DIM)],
+        (false, Some(agent)) => {
             app.said.get(&agent.sandbox).into_iter().flatten().map(|said| Text::styled(format!("│ {said}"), DIM)).collect()
         }
     };
     updates.chain(middle).collect()
 }
 
-/// What a person is to do: answer the agent, or see what the forge finished.
-fn asks(action: RequiredAction) -> &'static str {
-    match action {
-        RequiredAction::Respond => "🤖",
-        RequiredAction::Ack => "🔔",
-    }
+/// What the news is about: the agent's work, or the forge's finish.
+fn about(notice: &Notice) -> &'static str {
+    if notice.finished { "🔔" } else { "🤖" }
 }
 
 /// Each thread's address and what changed on it, in the order they came.
@@ -996,9 +991,9 @@ mod tests {
         let mut app = inbox();
         let short = app.lines.iter_mut().find(|line| line.id == "short").unwrap();
         short.agent = None;
-        let waiting = short.inbox.as_mut().unwrap();
-        waiting.action = RequiredAction::Ack;
-        waiting.updates = vec![("https://github.com/o/r/pull/3".into(), Change::State { from: ThreadState::Open, to: ThreadState::Merged })];
+        let notice = short.inbox.as_mut().unwrap();
+        notice.finished = true;
+        notice.updates = vec![("https://github.com/o/r/pull/3".into(), Change::State { from: ThreadState::Open, to: ThreadState::Merged })];
         app.lines.iter_mut().find(|line| line.id == "todo").unwrap().blocked_by = vec!["short".into()];
         let buffer = drawn(&app);
         let (x, y) = find(&buffer, "o/r#3  ⇡ merged → done").unwrap();
@@ -1009,7 +1004,7 @@ mod tests {
     fn each_row_shows_what_its_agent_asks_and_how_far_its_work_has_come() {
         let mut app = app();
         let long = app.lines.iter_mut().find(|line| line.id == "long").unwrap();
-        long.inbox.as_mut().unwrap().seen = true;
+        long.agent.as_mut().and_then(|agent| agent.status.as_mut()).unwrap().seen = true;
         app.update(Input::Tab(Tab::Agents));
         app.selected = Some("todo".into());
         let buffer = drawn(&app);
@@ -1027,23 +1022,24 @@ mod tests {
     }
 
     #[test]
-    fn an_inbox_row_is_bold_until_seen_and_marks_only_a_working_agent() {
+    fn an_inbox_row_marks_only_a_working_agent() {
         let mut app = app();
         for line in &mut app.lines {
             line.title = format!("{} title", line.id);
         }
-        let long = app.lines.iter_mut().find(|line| line.id == "long").unwrap();
-        long.inbox.as_mut().unwrap().seen = true;
+        let work = app.lines.iter_mut().find(|line| line.id == "work").unwrap();
+        work.inbox = Some(Notice { ago: 0, finished: false, updates: Vec::new() });
         app.update(Input::Tab(Tab::Inbox));
         app.selected = None;
         let buffer = drawn(&app);
         let row = |title: &str| {
-            let (x, y) = find(&buffer, title).unwrap();
+            let (_, y) = find(&buffer, title).unwrap();
             let first = find(&buffer, "│").unwrap().0 + 1;
-            (buffer[(first, y)].symbol().to_owned(), buffer[(x, y)].modifier.contains(Modifier::BOLD))
+            buffer[(first, y)].symbol().to_owned()
         };
-        assert_eq!(row("short title"), (" ".into(), true), "unseen: bold, no mark");
-        assert_eq!(row("long title"), (" ".into(), false), "seen: plain");
+        assert_eq!(row("work title"), "⠋", "news on a Work whose agent works on it");
+        assert_eq!(row("short title"), " ");
+        assert_eq!(row("long title"), " ");
     }
 
     #[test]

@@ -44,8 +44,10 @@ outlives the workspace; the branch, the brief and the documents stay.
 
 ## The Inbox
 
-What needs you waits in the Inbox, and only that: an agent that waits for your word, and
-a Work the forge finished, for you to acknowledge.
+What you are to check waits in the Inbox, and only that: an agent that ended a turn,
+what changed on a Work's threads, and a Work the forge finished. It leaves once you look
+at the Work's agent, stop it, or press `Esc`, and comes back with the next news. What
+each agent does now shows in Works and Agents.
 
 ## The Desk
 
@@ -59,8 +61,8 @@ want done, and it adds projects, writes Works and their Goals, and launches them
 - `Space` opens the Desk from anywhere; `Ctrl-Space` or `Ctrl-]` comes back from the Desk or an agent.
 - `1` Inbox, `2` Works (a column per status), `3` Agents.
 - `↑ ↓ ← →` pick a Work; `Tab` shows its brief, and `← →` there turn to its documents.
-- `Enter` on a Work talks to its agent inside it, launches it, or resumes it; on a Work
-  the forge finished, it acknowledges it.
+- `Enter` on a Work talks to its agent inside it, launches it, or resumes it.
+- `Esc` in the Inbox dismisses the picked Work.
 - `d` pauses a Work's agent; `x` drops a Work's workspace, keeping its branch.
 - Drag a Work to another column to move it there.
 - `q` quits; the agents keep running.

@@ -3,7 +3,7 @@
 //! thread.
 
 use tokio::sync::oneshot;
-use workit_protocol::{Ask, ProgramStatus, Reply};
+use workit_protocol::{Ask, Reply};
 
 use workit_core::{SandboxId, WorkId};
 
@@ -14,8 +14,8 @@ pub enum Event {
     /// A client's request: the process that sent it, and where the answer
     /// goes.
     Asked { peer: Option<u32>, ask: Ask, reply: oneshot::Sender<Reply> },
-    /// A sandbox's program reported a new status.
-    Reported { sandbox: SandboxId, status: ProgramStatus },
+    /// A sandbox's program ended a turn.
+    TurnEnded(SandboxId),
     /// A person was shown a sandbox's screen.
     Seen(SandboxId),
     Ended(Ended),

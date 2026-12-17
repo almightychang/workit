@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
 
 use workit_core::work::Status;
-use workit_protocol::{Agent, Brief, Document, Event, Frame, Key, KeyModifiers, Line, Mouse, MouseAction, MouseButton, Overview, ProgramStatus, Report, RequiredAction};
+use workit_protocol::{Agent, Brief, Document, Event, Frame, Key, KeyModifiers, Line, Mouse, MouseAction, MouseButton, Overview, ProgramStatus, Report};
 
 use ratatui::crossterm::event::KeyCode;
 
@@ -299,10 +299,10 @@ impl App {
         self.column_of_selected(&self.columns())
     }
 
-    /// The sandboxes of the agents the Inbox waits on, while it shows.
+    /// The sandboxes of the agents of the Works in the Inbox, while it shows.
     fn waited_on(&self) -> Vec<String> {
-        let responding = self.inbox().into_iter().filter(|line| line.inbox.as_ref().is_some_and(|waiting| waiting.action == RequiredAction::Respond));
-        responding.filter_map(|line| Some(line.agent.as_ref()?.sandbox.clone())).filter(|_| self.tab == Tab::Inbox).collect()
+        let agents = self.inbox().into_iter().filter_map(|line| Some(line.agent.as_ref()?.sandbox.clone()));
+        agents.filter(|_| self.tab == Tab::Inbox).collect()
     }
 
     /// What the server is to keep showing: the Works, what the agents the
@@ -698,20 +698,8 @@ fn is_box(line: &str) -> bool {
     line.starts_with('╭') || (line.chars().count() > 10 && line.chars().all(|char| char == '─'))
 }
 
-/// None for a Work that neither waits nor has an agent. A working agent is
-/// left to work, though news waits for a person.
-pub fn attention(line: &Line) -> Option<Attention> {
-    let working = report(line).is_some_and(|report| report.status == ProgramStatus::Working);
-    match &line.inbox {
-        _ if working => Some(Attention::Leave),
-        Some(waiting) if waiting.seen => Some(Attention::Later),
-        Some(_) => Some(Attention::Look),
-        None => line.agent.as_ref().map(|_| Attention::Leave),
-    }
-}
-
 /// What an agent asks of a person; none without one.
-pub fn attention_of(agent: Option<&Agent>) -> Option<Attention> {
+pub fn attention(agent: Option<&Agent>) -> Option<Attention> {
     Some(match agent?.status {
         None => Attention::Leave,
         Some(report) if report.status == ProgramStatus::Working => Attention::Leave,
@@ -737,13 +725,13 @@ fn step(list: &[&Line], from: Option<&str>, by: isize) -> Option<String> {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
-    use workit_protocol::{Agent, Waiting, Workspace};
+    use workit_protocol::{Agent, Notice, Workspace};
 
     pub(crate) fn line(id: &str, status: Status, agent: Option<(ProgramStatus, u64)>) -> Line {
         let workspace = agent.map(|_| Workspace { sandboxes: 1, cpu: None, memory: None, disk: None });
         let conversation = agent.is_some();
         let waits = agent.filter(|(status, _)| *status != ProgramStatus::Working);
-        let inbox = waits.map(|(_, ago)| Waiting { action: RequiredAction::Respond, ago, seen: false, updates: Vec::new() });
+        let inbox = waits.map(|(_, ago)| Notice { ago, finished: false, updates: Vec::new() });
         let agent = agent.map(|status| Agent { sandbox: format!("x-{id}"), program: "claude".into(), running: 0, status: Some(Report { status: status.0, ago: status.1, seen: false }) });
         Line { id: id.into(), project: "p".into(), status, title: id.into(), blocked: false, blocked_by: Vec::new(), derives_from: Vec::new(), workspace, conversation, agent, shells: Vec::new(), inbox, threads: Vec::new() }
 
@@ -761,14 +749,13 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn the_inbox_holds_only_works_waiting_for_a_person_the_latest_first() {
+    fn the_inbox_holds_only_works_with_news_the_latest_first_and_agents_say_what_they_ask() {
         let mut app = app();
         let ids = |app: &App| app.inbox().iter().map(|line| line.id.clone()).collect::<Vec<_>>();
         assert_eq!(ids(&app), ["short", "long"]);
         let long = app.lines.iter_mut().find(|line| line.id == "long").unwrap();
-        long.inbox.as_mut().unwrap().seen = true;
-        assert_eq!(ids(&app), ["short", "long"], "seeing it keeps its place");
-        assert_eq!(app.lines.iter().map(attention).collect::<Vec<_>>(), [
+        long.agent.as_mut().and_then(|agent| agent.status.as_mut()).unwrap().seen = true;
+        assert_eq!(app.lines.iter().map(|line| attention(line.agent.as_ref())).collect::<Vec<_>>(), [
             Some(Attention::Leave),
             Some(Attention::Look),
             Some(Attention::Later),
@@ -793,17 +780,21 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn enter_on_a_work_the_forge_finished_acknowledges_it() {
+    fn esc_dismisses_whatever_news_waits_in_the_inbox() {
         let mut app = app();
         let todo = app.lines.iter_mut().find(|line| line.id == "todo").unwrap();
         todo.status = Status::Done;
-        todo.inbox = Some(Waiting { action: RequiredAction::Ack, ago: 0, seen: false, updates: Vec::new() });
+        todo.inbox = Some(Notice { ago: 0, finished: true, updates: Vec::new() });
         let later = app.lines.iter_mut().find(|line| line.id == "later").unwrap();
         later.blocked_by = vec!["todo".into()];
         assert_eq!(app.unblocked_by("todo").iter().map(|line| line.id.as_str()).collect::<Vec<_>>(), ["later"]);
 
         app.selected = Some("todo".into());
-        assert_eq!(press(&mut app, KeyCode::Enter), [Effect::Dismiss("todo".into())]);
+        assert_eq!(press(&mut app, KeyCode::Esc), [Effect::Dismiss("todo".into())]);
+        assert_eq!(press(&mut app, KeyCode::Enter), [], "Enter goes into a Work, and a finished one has nowhere to go");
+
+        app.selected = Some("long".into());
+        assert_eq!(press(&mut app, KeyCode::Esc), [Effect::Dismiss("long".into())], "what an agent said is dismissed too");
     }
 
     /// What the key does on the selected Work, routed as a terminal's would be.

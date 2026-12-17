@@ -36,7 +36,7 @@ use workit_core::{Agent, Refused, SandboxId, SessionId, State, Url, WorkId, refu
 use usage::Meter;
 use workit_core::{Relation, RelationKind, Work};
 use jiff::Timestamp;
-use workit_protocol::{Frame, Input, Line, Overview, ProgramStatus, View, Waiting, Workspace};
+use workit_protocol::{Frame, Input, Line, Notice, Overview, View, Workspace};
 use sandbox::{Programs, Sandboxes};
 use store::{Document, Latest, Seen, Store, Text, Version, changed};
 use terminal::Terminal;
@@ -137,7 +137,7 @@ impl Workit {
         let watcher = Watcher::new(inbox.clone());
         let mut workit = Workit { store, disk, workspaces, sandboxes, programs, meter: Meter::default(), watcher, inbox, events };
         let sandboxes = state.running.into_keys().map(|agent| (agent, SandboxId::new())).collect();
-        workit.request(Action::Restart { sandboxes })?;
+        workit.request(Action::ServerRestarted { sandboxes })?;
         Ok(workit)
     }
 
@@ -269,11 +269,10 @@ impl Workit {
                 conversation: state.sessions.contains_key(&Agent::Work(id.clone())),
                 agent,
                 shells: state.shells_of(id).map(ToString::to_string).collect(),
-                inbox: state.inbox.get(id).map(|waiting| Waiting {
-                    action: waiting.action,
-                    ago: Timestamp::now().duration_since(waiting.since).as_secs().max(0).unsigned_abs(),
-                    seen: waiting.seen,
-                    updates: waiting.updates.iter().map(|(thread, change)| (thread.to_string(), change.clone())).collect(),
+                inbox: state.inbox.get(id).map(|notice| Notice {
+                    ago: Timestamp::now().duration_since(notice.updated).as_secs().max(0).unsigned_abs(),
+                    finished: notice.finished,
+                    updates: notice.updates.iter().map(|(thread, change)| (thread.to_string(), change.clone())).collect(),
                 }),
                 threads: threads(&state, id),
             });
@@ -366,22 +365,21 @@ impl Workit {
         let terminal = self.terminal(sandbox).ok_or(refused!("sandbox {sandbox} is not open"))?;
         terminal.handle.resize(cols, rows);
         let view = terminal.handle.view(since)?;
-        self.seen(sandbox)?;
+        self.attend(sandbox)?;
         Ok(view)
     }
 
-    /// A person saw the sandbox's screen: what its Work waits for is seen.
-    pub fn seen(&mut self, sandbox: &SandboxId) -> Result<(), Error> {
-        if self.store.is_unseen(sandbox)? {
-            self.request(Action::See(sandbox.clone()))?;
+    /// A person attends to the sandbox's agent: its Work's news is checked.
+    pub fn attend(&mut self, sandbox: &SandboxId) -> Result<(), Error> {
+        if self.store.has_news(sandbox)? {
+            self.request(Action::Attend(sandbox.clone()))?;
         }
         Ok(())
     }
 
-    /// The sandbox's program reported a new status: its Work waits for a
-    /// person unless it works.
-    pub fn reported(&mut self, sandbox: SandboxId, status: ProgramStatus) -> Result<(), Error> {
-        self.request(Action::Report { sandbox, works: status == ProgramStatus::Working, at: Timestamp::now() })
+    /// The sandbox's program ended a turn.
+    pub fn turn_ended(&mut self, sandbox: SandboxId) -> Result<(), Error> {
+        self.request(Action::TurnEnded { sandbox, at: Timestamp::now() })
     }
 
     /// The sandbox a process runs in; none for a process outside them all,
@@ -453,7 +451,7 @@ impl Workit {
     /// whose program ended closes, unless the server already closed it.
     pub fn handle(&mut self, ended: Ended) -> Result<(), Error> {
         match ended {
-            Ended::Program(exit) if self.sandboxes.is_current(&exit) => self.request(Action::Close(exit.sandbox)),
+            Ended::Program(exit) if self.sandboxes.is_current(&exit) => self.request(Action::SandboxExited(exit.sandbox)),
             Ended::Program(_) => Ok(()),
             Ended::Deleted(work) => {
                 self.workspaces.deleted(&work);
@@ -479,7 +477,7 @@ impl Workit {
         }
         let before = self.load()?;
         for (thread, snapshot) in seen.snapshots {
-            self.request(Action::Observe { thread, snapshot })?;
+            self.request(Action::ThreadObserved { thread, snapshot })?;
         }
         let after = self.load()?;
         let mut analyses: BTreeMap<WorkId, Vec<(Url, Change)>> = BTreeMap::new();
@@ -495,7 +493,7 @@ impl Workit {
         }
         for (work, updates) in analyses {
             let message = forge::message(&self.load()?, &work, &updates);
-            self.request(Action::Tell { work: work.clone(), updates, at: Timestamp::now() })?;
+            self.request(Action::ThreadsChanged { work: work.clone(), updates, at: Timestamp::now() })?;
             self.tell(work.clone(), &message).unwrap_or_else(|error| crate::log!("telling {work}'s agent: {error}"));
         }
         Ok(())
@@ -508,7 +506,7 @@ impl Workit {
         self.request(Action::Finish { id: id.clone(), at: Timestamp::now() })
     }
 
-    /// A person saw that the Work was done for its merge.
+    /// A person took the Work out of the Inbox.
     pub fn dismiss(&mut self, work: WorkId) -> Result<(), Error> {
         self.request(Action::Dismiss(work))
     }

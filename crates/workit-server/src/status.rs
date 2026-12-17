@@ -36,6 +36,12 @@ impl Report {
     }
 }
 
+/// Whether the program's status going from `last` to `now` ends a turn: it
+/// worked, and no longer does.
+pub fn ends_turn(last: Option<Status>, now: Option<Status>) -> bool {
+    last == Some(Status::Working) && now != Some(Status::Working)
+}
+
 /// Finds the protocol's sequences in a program's output, which may split
 /// one across reads.
 #[derive(Default)]
@@ -124,6 +130,16 @@ mod tests {
             let (first, second) = output.split_at(split);
             assert_eq!(statuses(&[first, second]), [Some(Status::Working), Some(Status::Blocked)], "split at {split}");
         }
+    }
+
+    #[test]
+    fn a_turn_ends_when_the_program_stops_working_and_only_then() {
+        assert!(ends_turn(Some(Status::Working), Some(Status::Done)));
+        assert!(ends_turn(Some(Status::Working), Some(Status::Blocked)), "it asks in the middle of its work");
+        assert!(ends_turn(Some(Status::Working), None));
+        assert!(!ends_turn(None, Some(Status::Idle)), "a program that starts, or starts again, has said nothing yet");
+        assert!(!ends_turn(Some(Status::Done), Some(Status::Blocked)));
+        assert!(!ends_turn(Some(Status::Idle), Some(Status::Working)));
     }
 
     #[test]

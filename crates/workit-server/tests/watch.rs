@@ -11,7 +11,6 @@ use std::time::{Duration, Instant};
 use fixture::{active_work, project, start, text};
 use jiff::Timestamp;
 use workit_core::watch::{Change, Checks, Snapshot, State};
-use workit_core::inbox::RequiredAction;
 use tempfile::TempDir;
 use workit_core::{Actor, Agent, Status, Url, Work, WorkId};
 use workit_server::watch::Seen;
@@ -28,7 +27,7 @@ fn with_work(dir: &TempDir, workit: &mut Workit) -> WorkId {
 
 fn seen(workit: &mut Workit, state: State, comments: u32) {
     let snapshot = Snapshot { title: "fix".into(), state, updated: Timestamp::UNIX_EPOCH, comments, checks: None };
-    workit.request(Action::Observe { thread: THREAD.into(), snapshot }).unwrap();
+    workit.request(Action::ThreadObserved { thread: THREAD.into(), snapshot }).unwrap();
 }
 
 #[test]
@@ -112,7 +111,7 @@ fn an_outbound_work_finishes_when_its_pull_request_merges_until_dismissed() {
 
     let state = workit.load().unwrap();
     assert_eq!(state.works[&id].status, Status::Done);
-    assert_eq!(state.inbox[&id].action, RequiredAction::Ack);
+    assert!(state.inbox[&id].finished);
     let versions = workit.versions(&id).unwrap();
     let [.., sent, done] = versions.as_slice() else { panic!("finishing is a revision") };
     assert_eq!((sent.work.status, done.work.status), (Status::Outbound, Status::Done));

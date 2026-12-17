@@ -116,13 +116,13 @@ fn event_loop(home: PathBuf, programs: Programs, mut run: impl Run, started: Sen
                 let caller = peer.and_then(|pid| workit.sandbox_of(pid));
                 reply.send(answer_ask(&mut workit, &mut run, caller, ask)).unwrap_or(())
             }
-            Event::Reported { sandbox, status } => {
-                if let Err(error) = workit.reported(sandbox, status) {
+            Event::TurnEnded(sandbox) => {
+                if let Err(error) = workit.turn_ended(sandbox) {
                     crate::log!("{error}");
                 }
             }
             Event::Seen(sandbox) => {
-                if let Err(error) = workit.seen(&sandbox) {
+                if let Err(error) = workit.attend(&sandbox) {
                     crate::log!("{error}");
                 }
             }
@@ -144,7 +144,7 @@ fn what(event: &Event) -> String {
     match event {
         Event::Asked { ask: Ask::Run(command), .. } => format!("run {}", command.args.first().map_or("", String::as_str)),
         Event::Asked { ask, .. } => ask.name().into(),
-        Event::Reported { .. } => "reported".into(),
+        Event::TurnEnded(_) => "turn ended".into(),
         Event::Seen(_) => "seen".into(),
         Event::Ended(Ended::Program(_)) => "program ended".into(),
         Event::Ended(Ended::Deleted(_)) => "deleted".into(),
