@@ -4,10 +4,8 @@
 //! request is a pull request here.
 //!
 //! A Work under way whose threads are all through is done without asking
-//! anyone, and a person is shown it until they dismiss it. CI that runs or
-//! passes is only kept. Any other change goes to the Work's agent, which
-//! looks into it and waits for a person; an outbound Work is back in
-//! processing.
+//! anyone. CI that runs or passes is only kept. Any other change goes to the
+//! Work's agent, which looks into it; an outbound Work is back in processing.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -17,7 +15,7 @@ use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 
 use crate::work::{self, Actor, Status};
-use crate::{Refused, inbox, State as Workit, Url, WorkId, refused};
+use crate::{Refused, State as Workit, Url, WorkId, refused};
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Snapshot {
@@ -141,9 +139,8 @@ pub fn finishes(state: &Workit, work: &WorkId) -> bool {
     through && state.works.get(work).is_some_and(|work| matches!(work.status, Status::Processing | Status::Outbound))
 }
 
-/// Marks the Work done for its threads, and has it wait for a person to
-/// see the pull requests that merged.
-pub fn finish(state: &mut Workit, id: WorkId, now: Timestamp) -> Result<(), Refused> {
+/// Marks the Work done for its threads, and says which pull requests merged.
+pub fn finish(state: &mut Workit, id: WorkId) -> Result<Vec<(Url, Change)>, Refused> {
     if !finishes(state, &id) {
         return Err(refused!("{id} is not under way with every thread through"));
     }
@@ -151,17 +148,13 @@ pub fn finish(state: &mut Workit, id: WorkId, now: Timestamp) -> Result<(), Refu
     done.status = Status::Done;
     work::apply(state, &Actor::System, id.clone(), done)?;
     let merged = state.links.iter().filter(|(work, thread)| *work == id && state.snapshots[thread].state == State::Merged);
-    let updates = merged.map(|(_, thread)| (thread.clone(), Change::State { from: State::Open, to: State::Merged })).collect();
-    inbox::finished(state, id, updates, now);
-    Ok(())
+    Ok(merged.map(|(_, thread)| (thread.clone(), Change::State { from: State::Open, to: State::Merged })).collect())
 }
 
 /// The Work's agent is told what changed on its threads: an answer to what
 /// the Work sent out puts it back in processing.
-pub fn told(state: &mut Workit, work: WorkId, updates: Vec<(Url, Change)>, now: Timestamp) -> Result<(), Refused> {
-    work::move_on(state, &work, &[Status::Outbound], Status::Processing)?;
-    inbox::told(state, work, updates, now);
-    Ok(())
+pub fn told(state: &mut Workit, work: &WorkId) -> Result<(), Refused> {
+    work::move_on(state, work, &[Status::Outbound], Status::Processing)
 }
 
 /// What the Work's agent is told of the changes on the threads it watches,
@@ -370,10 +363,8 @@ mod tests {
         let finishing = Effect::Finish { work: "a".into(), updates: vec![(THREAD.into(), MERGED)] };
         assert_eq!(seen(&mut state, THREAD, snapshot(State::Merged, 0, None)), [finishing]);
 
-        finish(&mut state, "a".into(), Timestamp::UNIX_EPOCH).unwrap();
+        assert_eq!(finish(&mut state, "a".into()).unwrap(), [(THREAD.into(), MERGED)]);
         assert_eq!(state.works[&WorkId::from("a")].status, Status::Done);
-        let waiting = &state.inbox[&WorkId::from("a")];
-        assert_eq!((waiting.action, waiting.updates.clone()), (inbox::RequiredAction::Ack, vec![(THREAD.into(), MERGED)]));
         assert_eq!(seen(&mut state, THREAD, snapshot(State::Merged, 1, None)), [], "a done Work is left alone");
     }
 
@@ -398,7 +389,7 @@ mod tests {
         link(&mut state, "a".into(), other.into()).unwrap();
         observe(&mut state, other.into(), snapshot(State::Open, 0, None));
         assert_eq!(seen(&mut state, THREAD, snapshot(State::Merged, 0, None)), [told(THREAD, MERGED)]);
-        assert!(finish(&mut state, "a".into(), Timestamp::UNIX_EPOCH).is_err());
+        assert!(finish(&mut state, "a".into()).is_err());
 
         let mut waiting = outbound();
         waiting.works.get_mut(&WorkId::from("a")).unwrap().status = Status::Queued;
@@ -416,7 +407,7 @@ mod tests {
         observe(&mut state, THREAD.into(), snapshot(State::Merged, 0, None));
         state.sessions.insert(crate::Agent::Work("a".into()), "s".into());
         state.running.insert(crate::Agent::Work("a".into()), "x".into());
-        finish(&mut state, "a".into(), Timestamp::UNIX_EPOCH).unwrap();
+        finish(&mut state, "a".into()).unwrap();
         assert_eq!(state.works[&WorkId::from("a")].status, Status::Done);
     }
 

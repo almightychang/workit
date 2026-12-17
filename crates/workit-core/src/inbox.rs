@@ -1,177 +1,85 @@
-//! What waits for a person, and what they are to do about it: respond to a
-//! Work's agent, or acknowledge that the forge finished a Work. A Work
-//! comes in once and goes when a person has seen it and its agent works
-//! again, or when they dismiss it; a server that restarts finds it as it
-//! was.
+//! What a person is to check on each Work: that its agent said something,
+//! what changed on its threads, that the forge finished it. News gathers on
+//! a Work until a person checks it or dismisses it. The Inbox knows nothing
+//! of agents or forges: where they meet decides what brings news in.
+
+use std::collections::BTreeMap;
 
 use jiff::Timestamp;
-use serde::{Deserialize, Serialize};
 
 use crate::watch::Change;
-use crate::{Agent, Program, Refused, SandboxId, State, Url, WorkId, refused};
+use crate::{Url, WorkId};
 
-#[derive(Debug, Clone, PartialEq)]
-pub struct Waiting {
-    pub action: RequiredAction,
-    pub since: Timestamp,
-    /// Whether a person has seen it since it came in.
-    pub seen: bool,
-    /// What changed on the Work's threads while it waits.
+pub type Inbox = BTreeMap<WorkId, Notice>;
+
+/// The news on a Work no person has checked yet.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Notice {
+    /// When the latest news came.
+    pub at: Timestamp,
+    /// Its agent ended a turn, so it has something to say.
+    pub said: bool,
+    /// The forge finished the Work.
+    pub finished: bool,
     pub updates: Vec<(Url, Change)>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum RequiredAction {
-    /// Its agent waits for a person's word.
-    Respond,
-    /// The forge finished it, and a person is to know.
-    Ack,
+#[derive(Debug, Clone, PartialEq)]
+pub enum News {
+    Said,
+    Changed(Vec<(Url, Change)>),
+    Finished(Vec<(Url, Change)>),
 }
 
-serde_plain::derive_display_from_serialize!(RequiredAction);
-serde_plain::derive_fromstr_from_deserialize!(RequiredAction);
-
-/// The agent in the sandbox reported it works, or waits. Waiting brings its
-/// Work in; working takes it out, since what the agent said is no longer its
-/// last word, unless it holds news from the forge no one has seen yet.
-pub fn report(state: &mut State, sandbox: &SandboxId, works: bool, now: Timestamp) {
-    let Some(work) = work_of(state, sandbox) else { return };
-    match state.inbox.get(&work) {
-        Some(waiting) if works && waiting.action == RequiredAction::Respond && (waiting.seen || waiting.updates.is_empty()) => {
-            state.inbox.remove(&work);
+/// The Work has news for a person, beside what they have not checked yet.
+pub fn notify(inbox: &mut Inbox, work: WorkId, news: News, now: Timestamp) {
+    let notice = inbox.entry(work).or_default();
+    notice.at = now;
+    match news {
+        News::Said => notice.said = true,
+        News::Changed(updates) => notice.updates.extend(updates),
+        News::Finished(updates) => {
+            notice.finished = true;
+            notice.updates.extend(updates);
         }
-        None if !works => {
-            state.inbox.insert(work, Waiting { action: RequiredAction::Respond, since: now, seen: false, updates: Vec::new() });
-        }
-        _ => {}
     }
 }
 
-/// The Work's agent is told what changed on its threads; a person is to
-/// see it, and what the agent makes of it.
-pub fn told(state: &mut State, work: WorkId, updates: Vec<(Url, Change)>, now: Timestamp) {
-    let earlier = state.inbox.remove(&work).map(|waiting| waiting.updates).unwrap_or_default();
-    state.inbox.insert(work, Waiting { action: RequiredAction::Respond, since: now, seen: false, updates: [earlier, updates].concat() });
-}
-
-/// A person sees the sandbox's agent.
-pub fn see(state: &mut State, sandbox: &SandboxId) {
-    let Some(work) = work_of(state, sandbox) else { return };
-    if let Some(waiting) = state.inbox.get_mut(&work) {
-        waiting.seen = true;
-    }
-}
-
-/// A person stopped the agent: nothing waits on it any more.
-pub fn stopped(state: &mut State, agent: &Agent) {
-    if let Agent::Work(work) = agent
-        && state.inbox.get(work).is_some_and(|waiting| waiting.action == RequiredAction::Respond)
-    {
-        state.inbox.remove(work);
-    }
-}
-
-/// The forge finished the Work for what changed on the thread.
-pub fn finished(state: &mut State, work: WorkId, updates: Vec<(Url, Change)>, now: Timestamp) {
-    state.inbox.insert(work, Waiting { action: RequiredAction::Ack, since: now, seen: false, updates });
-}
-
-/// A person acknowledged that the forge finished the Work.
-pub fn dismiss(state: &mut State, work: &WorkId) -> Result<(), Refused> {
-    match state.inbox.get(work) {
-        Some(waiting) if waiting.action == RequiredAction::Ack => {
-            state.inbox.remove(work);
-            Ok(())
-        }
-        _ => Err(refused!("{work} has nothing to dismiss")),
-    }
-}
-
-fn work_of(state: &State, sandbox: &SandboxId) -> Option<WorkId> {
-    match state.program_in(sandbox)? {
-        Program::Agent(Agent::Work(work)) => Some(work),
-        _ => None,
-    }
+/// A person checked the Work, or set it aside: whether it held news.
+pub fn dismiss(inbox: &mut Inbox, work: &WorkId) -> bool {
+    inbox.remove(work).is_some()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::Work;
     use crate::watch::{Checks, State as Thread};
 
     const THREAD: &str = "https://github.com/owner/name/pull/1";
 
-    fn running() -> State {
-        let mut state = State::default();
-        state.works.insert("a".into(), Work::new("p".into()));
-        state.sessions.insert(Agent::Work("a".into()), "s".into());
-        state.running.insert(Agent::Work("a".into()), "x".into());
-        state
-    }
-
     fn at(seconds: i64) -> Timestamp {
         Timestamp::from_second(seconds).unwrap()
-    }
-
-    fn waiting(state: &State) -> Option<Waiting> {
-        state.inbox.get(&WorkId::from("a")).cloned()
     }
 
     fn failed() -> (Url, Change) {
         (THREAD.into(), Change::Checks { from: Some(Checks::Pending), to: Some(Checks::Failed) })
     }
 
-    #[test]
-    fn a_work_comes_in_when_its_agent_waits_and_goes_while_it_works() {
-        let mut state = running();
-        report(&mut state, &"x".into(), false, at(1));
-        report(&mut state, &"x".into(), true, at(2));
-        assert_eq!(waiting(&state), None, "what the agent said before it went on is no longer its last word");
-        report(&mut state, &"x".into(), false, at(3));
-        assert_eq!(waiting(&state).map(|waiting| (waiting.since, waiting.seen)), Some((at(3), false)));
-
-        see(&mut state, &"x".into());
-        report(&mut state, &"x".into(), false, at(4));
-        assert_eq!(waiting(&state).map(|waiting| (waiting.since, waiting.seen)), Some((at(3), true)), "a restarted agent waits as before");
-        report(&mut state, &"x".into(), true, at(5));
-        assert_eq!(waiting(&state), None);
+    fn merged() -> (Url, Change) {
+        (THREAD.into(), Change::State { from: Thread::Open, to: Thread::Merged })
     }
 
     #[test]
-    fn updates_told_to_the_agent_waits_through_its_work_for_a_person() {
-        let mut state = running();
-        report(&mut state, &"x".into(), false, at(1));
-        see(&mut state, &"x".into());
-        told(&mut state, "a".into(), vec![failed()], at(2));
-        report(&mut state, &"x".into(), true, at(3));
-        report(&mut state, &"x".into(), false, at(4));
-        assert_eq!(waiting(&state), Some(Waiting { action: RequiredAction::Respond, since: at(2), seen: false, updates: vec![failed()] }));
-    }
+    fn news_gathers_on_a_work_until_a_person_dismisses_it() {
+        let mut inbox = Inbox::new();
+        notify(&mut inbox, "a".into(), News::Said, at(1));
+        notify(&mut inbox, "a".into(), News::Changed(vec![failed()]), at(2));
+        notify(&mut inbox, "a".into(), News::Finished(vec![merged()]), at(3));
+        assert_eq!(inbox[&WorkId::from("a")], Notice { at: at(3), said: true, finished: true, updates: vec![failed(), merged()] }, "a finish keeps what came before it");
 
-    #[test]
-    fn a_stop_takes_a_response_away_and_only_a_finish_is_dismissed() {
-        let mut state = running();
-        report(&mut state, &"x".into(), false, at(1));
-        assert!(dismiss(&mut state, &"a".into()).is_err());
-        stopped(&mut state, &Agent::Work("a".into()));
-        assert_eq!(waiting(&state), None);
-
-        let merged = (Url::from(THREAD), Change::State { from: Thread::Open, to: Thread::Merged });
-        finished(&mut state, "a".into(), vec![merged], at(2));
-        see(&mut state, &"x".into());
-        report(&mut state, &"x".into(), true, at(3));
-        assert_eq!(waiting(&state).map(|waiting| waiting.action), Some(RequiredAction::Ack), "a finish waits for a person, whatever the agent does");
-        stopped(&mut state, &Agent::Work("a".into()));
-        assert!(dismiss(&mut state, &"a".into()).is_ok());
-        assert!(dismiss(&mut state, &"a".into()).is_err());
-    }
-
-    #[test]
-    fn the_desk_and_closed_sandboxes_bring_nothing_in() {
-        let mut state = running();
-        report(&mut state, &"gone".into(), false, at(1));
-        assert!(state.inbox.is_empty());
+        assert!(dismiss(&mut inbox, &"a".into()));
+        assert!(!dismiss(&mut inbox, &"a".into()));
+        notify(&mut inbox, "a".into(), News::Said, at(4));
+        assert_eq!(inbox[&WorkId::from("a")], Notice { at: at(4), said: true, ..Notice::default() }, "news after a dismissal comes in alone");
     }
 }

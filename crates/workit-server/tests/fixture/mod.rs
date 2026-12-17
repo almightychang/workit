@@ -102,8 +102,8 @@ pub fn until_ended<T>(workit: &mut Workit, patience: Duration, wanted: impl Fn(&
     loop {
         let ended = match workit.next(Some(deadline.saturating_duration_since(Instant::now())))? {
             Event::Ended(ended) => ended,
-            Event::Reported { sandbox, status } => {
-                workit.reported(sandbox, status).unwrap();
+            Event::TurnEnded(sandbox) => {
+                workit.turn_ended(sandbox).unwrap();
                 continue;
             }
             Event::Seen(sandbox) => {

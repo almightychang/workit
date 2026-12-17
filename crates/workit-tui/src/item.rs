@@ -3,12 +3,12 @@
 //! so what the TUI offers and what it does cannot part.
 
 use ratatui::crossterm::event::KeyCode;
-use workit_protocol::{Line, ProgramStatus, RequiredAction};
+use workit_protocol::{Line, ProgramStatus};
 
 /// What a person may do with an item.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Act {
-    /// Sees that the forge finished the Work.
+    /// Takes the Work out of the Inbox until something new comes in.
     Dismiss,
     Interact,
     /// Starts the agent again on its conversation.
@@ -23,7 +23,8 @@ pub enum Act {
 impl Act {
     pub fn key(self) -> KeyCode {
         match self {
-            Act::Dismiss | Act::Interact | Act::Resume | Act::Delegate => KeyCode::Enter,
+            Act::Interact | Act::Resume | Act::Delegate => KeyCode::Enter,
+            Act::Dismiss => KeyCode::Esc,
             Act::Pause { .. } => KeyCode::Char('d'),
             Act::Release => KeyCode::Char('x'),
         }
@@ -41,19 +42,21 @@ impl Act {
     }
 }
 
-/// A Work waiting in the Inbox for a person.
+/// A Work with news in the Inbox for a person.
 pub struct InboxItem {
-    pub action: RequiredAction,
+    pub finished: bool,
     pub agent: Option<bool>,
+    pub conversation: bool,
 }
 
 impl InboxItem {
     pub fn acts(&self) -> Vec<Act> {
-        match (self.action, self.agent) {
-            (RequiredAction::Ack, _) => vec![Act::Dismiss],
-            (RequiredAction::Respond, Some(working)) => vec![Act::Interact, Act::Pause { working }],
-            (RequiredAction::Respond, None) => vec![Act::Resume],
-        }
+        let look = match (self.agent, self.finished) {
+            (Some(working), _) => vec![Act::Interact, Act::Pause { working }],
+            (None, true) => Vec::new(),
+            (None, false) => vec![start(self.conversation)],
+        };
+        [look, vec![Act::Dismiss]].concat()
     }
 }
 
@@ -114,7 +117,7 @@ impl From<&Line> for AgentItem {
 
 impl InboxItem {
     pub fn of(line: &Line) -> Option<InboxItem> {
-        line.inbox.as_ref().map(|waiting| InboxItem { action: waiting.action, agent: agent(line) })
+        line.inbox.as_ref().map(|_| InboxItem { finished: line.status.is_finished(), agent: agent(line), conversation: line.conversation })
     }
 }
 
@@ -132,17 +135,18 @@ mod tests {
         assert_eq!(work(true, None, false, true), [], "a finished Work offers nothing");
         assert_eq!(work(true, idle, true, true), [Act::Interact, Act::Pause { working: false }], "its agent may still run");
 
-        let inbox = |action, agent| InboxItem { action, agent }.acts();
-        assert_eq!(inbox(RequiredAction::Ack, idle), [Act::Dismiss]);
-        assert_eq!(inbox(RequiredAction::Respond, Some(true)), [Act::Interact, Act::Pause { working: true }]);
-        assert_eq!(inbox(RequiredAction::Respond, None), [Act::Resume]);
+        let inbox = |finished, agent| InboxItem { finished, agent, conversation: true }.acts();
+        assert_eq!(inbox(true, None), [Act::Dismiss]);
+        assert_eq!(inbox(true, idle), [Act::Interact, Act::Pause { working: false }, Act::Dismiss], "its agent may still run");
+        assert_eq!(inbox(false, Some(true)), [Act::Interact, Act::Pause { working: true }, Act::Dismiss]);
+        assert_eq!(inbox(false, None), [Act::Resume, Act::Dismiss]);
 
         assert_eq!(AgentItem { agent: None, conversation: true }.acts(), [Act::Resume, Act::Release]);
     }
 
     #[test]
     fn an_act_names_its_key_as_a_person_presses_it() {
-        assert_eq!(Act::Dismiss.key().to_string(), "Enter");
+        assert_eq!(Act::Dismiss.key().to_string(), "Esc");
         assert_eq!(Act::Pause { working: false }.key().to_string(), "d");
     }
 }

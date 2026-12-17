@@ -100,12 +100,12 @@ impl Sandboxes {
     pub fn start(&mut self, sandbox: &SandboxId, mounts: &Mounts, program: &[String]) -> Result<Started, Error> {
         self.runs += 1;
         let exit = Exit { sandbox: sandbox.clone(), run: self.runs };
-        let (inbox, reports) = (self.inbox.clone(), self.inbox.clone());
-        let reporting = sandbox.clone();
-        let reported = move |status| {
-            let _ = reports.send(Event::Reported { sandbox: reporting.clone(), status });
+        let (inbox, turns) = (self.inbox.clone(), self.inbox.clone());
+        let turning = sandbox.clone();
+        let turned = move || {
+            let _ = turns.send(Event::TurnEnded(turning.clone()));
         };
-        let terminal = Terminal::spawn(bwrap(sandbox, mounts, program), reported, move || {
+        let terminal = Terminal::spawn(bwrap(sandbox, mounts, program), turned, move || {
             let _ = inbox.send(Event::Ended(Ended::Program(exit)));
         })?;
         Ok(Started { sandbox: sandbox.clone(), run: self.runs, terminal })

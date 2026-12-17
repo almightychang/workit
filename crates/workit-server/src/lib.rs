@@ -36,7 +36,7 @@ use workit_core::{Agent, Refused, SandboxId, SessionId, State, Url, WorkId, refu
 use usage::Meter;
 use workit_core::{Relation, RelationKind, Work};
 use jiff::Timestamp;
-use workit_protocol::{Frame, Line, Mouse, Overview, ProgramStatus, Waiting, Workspace};
+use workit_protocol::{Frame, Line, Mouse, Notice, Overview, Workspace};
 use sandbox::{Programs, Sandboxes};
 use store::{Document, Latest, Seen, Store, Text, Version, changed};
 use terminal::Terminal;
@@ -269,11 +269,11 @@ impl Workit {
                 conversation: state.sessions.contains_key(&Agent::Work(id.clone())),
                 agent,
                 shells: state.shells_of(id).map(ToString::to_string).collect(),
-                inbox: state.inbox.get(id).map(|waiting| Waiting {
-                    action: waiting.action,
-                    ago: Timestamp::now().duration_since(waiting.since).as_secs().max(0).unsigned_abs(),
-                    seen: waiting.seen,
-                    updates: waiting.updates.iter().map(|(thread, change)| (thread.to_string(), change.clone())).collect(),
+                inbox: state.inbox.get(id).map(|notice| Notice {
+                    ago: Timestamp::now().duration_since(notice.at).as_secs().max(0).unsigned_abs(),
+                    said: notice.said,
+                    finished: notice.finished,
+                    updates: notice.updates.iter().map(|(thread, change)| (thread.to_string(), change.clone())).collect(),
                 }),
                 threads: threads(&state, id),
             });
@@ -370,18 +370,17 @@ impl Workit {
         Ok(frame)
     }
 
-    /// A person saw the sandbox's screen: what its Work waits for is seen.
+    /// A person saw the sandbox's screen: its Work's news is checked.
     pub fn seen(&mut self, sandbox: &SandboxId) -> Result<(), Error> {
-        if self.store.is_unseen(sandbox)? {
+        if self.store.has_news(sandbox)? {
             self.request(Action::See(sandbox.clone()))?;
         }
         Ok(())
     }
 
-    /// The sandbox's program reported a new status: its Work waits for a
-    /// person unless it works.
-    pub fn reported(&mut self, sandbox: SandboxId, status: ProgramStatus) -> Result<(), Error> {
-        self.request(Action::Report { sandbox, works: status == ProgramStatus::Working, at: Timestamp::now() })
+    /// The sandbox's program ended a turn.
+    pub fn turn_ended(&mut self, sandbox: SandboxId) -> Result<(), Error> {
+        self.request(Action::TurnEnded { sandbox, at: Timestamp::now() })
     }
 
     /// The sandbox a process runs in; none for a process outside them all,
@@ -508,7 +507,7 @@ impl Workit {
         self.request(Action::Finish { id: id.clone(), at: Timestamp::now() })
     }
 
-    /// A person saw that the Work was done for its merge.
+    /// A person took the Work out of the Inbox.
     pub fn dismiss(&mut self, work: WorkId) -> Result<(), Error> {
         self.request(Action::Dismiss(work))
     }

@@ -20,7 +20,7 @@ use jiff::civil::Date;
 use rusqlite::{Connection, OptionalExtension, Row, Transaction, TransactionBehavior, params};
 use rusqlite_migration::{M, Migrations};
 use workit_core::document::{Name, Reference};
-use workit_core::inbox::Waiting;
+use workit_core::inbox::{Inbox, Notice};
 use workit_core::watch::{Change, Snapshot};
 use workit_core::{Agent, Project, Refused, Relation, RelationKind, SandboxId, SessionId, State, Url, Work, WorkId};
 
@@ -67,8 +67,11 @@ pub struct Version {
 
 /// Each change to the schema since the first, in order. A step once
 /// released is never edited; a later one changes what it made.
-const MIGRATIONS: &[M<'static>] =
-    &[M::up(include_str!("migrations/1-schema.sql")), M::up(include_str!("migrations/2-documents.sql"))];
+const MIGRATIONS: &[M<'static>] = &[
+    M::up(include_str!("migrations/1-schema.sql")),
+    M::up(include_str!("migrations/2-documents.sql")),
+    M::up(include_str!("migrations/3-inbox-news.sql")),
+];
 
 pub struct Store {
     connection: Connection,
@@ -162,15 +165,14 @@ impl Store {
         )
     }
 
-    /// Whether the agent in the sandbox has its Work wait for a person who
-    /// has not seen it.
-    pub fn is_unseen(&self, sandbox: &SandboxId) -> Result<bool, Error> {
-        let unseen = self.connection.query_row(
-            "SELECT EXISTS (SELECT 1 FROM inbox JOIN running ON running.work = inbox.work WHERE running.sandbox = ?1 AND NOT inbox.seen)",
+    /// Whether the Work whose agent runs in the sandbox has news for a person.
+    pub fn has_news(&self, sandbox: &SandboxId) -> Result<bool, Error> {
+        let news = self.connection.query_row(
+            "SELECT EXISTS (SELECT 1 FROM inbox JOIN running ON running.work = inbox.work WHERE running.sandbox = ?1)",
             [sandbox.to_string()],
             |row| row.get(0),
         )?;
-        Ok(unseen)
+        Ok(news)
     }
 
     /// What changed on the threads the Work watches, oldest first.
@@ -280,9 +282,9 @@ fn read(connection: &Connection) -> Result<State, Error> {
     })
 }
 
-fn inbox(connection: &Connection) -> Result<BTreeMap<WorkId, Waiting>, Error> {
-    let mut inbox: BTreeMap<WorkId, Waiting> = rows(connection, "SELECT work, action, since, seen FROM inbox", |row| {
-        Ok((parsed(row, 0)?, Waiting { action: parsed(row, 1)?, since: parsed(row, 2)?, seen: row.get(3)?, updates: Vec::new() }))
+fn inbox(connection: &Connection) -> Result<Inbox, Error> {
+    let mut inbox: Inbox = rows(connection, "SELECT work, at, said, finished FROM inbox", |row| {
+        Ok((parsed(row, 0)?, Notice { at: parsed(row, 1)?, said: row.get(2)?, finished: row.get(3)?, updates: Vec::new() }))
     })?;
     let updates: Vec<(WorkId, Url, Change)> = rows(connection, "SELECT work, thread, change FROM inbox_updates ORDER BY rowid", |row| {
         Ok((parsed(row, 0)?, text(row, 1)?, parsed(row, 2)?))
@@ -411,13 +413,13 @@ fn write(transaction: &Transaction, before: &State, after: &State) -> Result<(),
     for (work, thread) in after.links.difference(&before.links) {
         execute("INSERT INTO links (work, thread) VALUES (?1, ?2)", &[&work.to_string(), &thread.to_string()])?;
     }
-    for (work, waiting) in changed(&before.inbox, &after.inbox) {
+    for (work, notice) in changed(&before.inbox, &after.inbox) {
         transaction.execute(
-            "INSERT INTO inbox (work, action, since, seen) VALUES (?1, ?2, ?3, ?4)
-             ON CONFLICT (work) DO UPDATE SET action = excluded.action, since = excluded.since, seen = excluded.seen",
-            params![work.to_string(), waiting.action.to_string(), waiting.since.to_string(), waiting.seen],
+            "INSERT INTO inbox (work, at, said, finished) VALUES (?1, ?2, ?3, ?4)
+             ON CONFLICT (work) DO UPDATE SET at = excluded.at, said = excluded.said, finished = excluded.finished",
+            params![work.to_string(), notice.at.to_string(), notice.said, notice.finished],
         )?;
-        for (thread, change) in &waiting.updates {
+        for (thread, change) in &notice.updates {
             execute("INSERT INTO inbox_updates (work, thread, change) VALUES (?1, ?2, ?3)", &[&work.to_string(), &thread.to_string(), &change.to_string()])?;
         }
     }
@@ -524,6 +526,27 @@ mod tests {
     #[test]
     fn every_migration_runs_on_an_empty_database() {
         Migrations::from_slice(MIGRATIONS).validate().unwrap();
+    }
+
+    #[test]
+    fn what_waited_before_the_inbox_held_news_comes_through_as_news() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("workit.db");
+        let mut connection = Connection::open(&path).unwrap();
+        Migrations::from_slice(&MIGRATIONS[..2]).to_latest(&mut connection).unwrap();
+        connection.pragma_update(None, "foreign_keys", false).unwrap();
+        connection
+            .execute_batch(
+                "INSERT INTO inbox VALUES ('a', 'respond', '2026-12-01T00:00:00Z', 1), ('b', 'ack', '2026-12-02T00:00:00Z', 0);
+                 INSERT INTO inbox_updates VALUES ('b', 'https://github.com/o/r/pull/1', 'state open merged');",
+            )
+            .unwrap();
+        drop(connection);
+
+        let store = Store::open(&path).unwrap();
+        let notices: Vec<(String, bool, bool, usize)> =
+            inbox(&store.connection).unwrap().into_iter().map(|(work, notice)| (work.to_string(), notice.said, notice.finished, notice.updates.len())).collect();
+        assert_eq!(notices, [("a".into(), true, false, 0), ("b".into(), false, true, 1)]);
     }
 
     #[test]

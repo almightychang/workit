@@ -41,8 +41,8 @@ pub struct State {
     pub links: BTreeSet<(WorkId, Url)>,
     /// What workit last saw of each watched thread.
     pub snapshots: BTreeMap<Url, watch::Snapshot>,
-    /// The Works waiting for a person.
-    pub inbox: BTreeMap<WorkId, inbox::Waiting>,
+    /// What a person is to check on each Work.
+    pub inbox: inbox::Inbox,
     /// The documents each Work keeps; the server keeps their text.
     pub documents: BTreeSet<document::Reference>,
 }

@@ -20,7 +20,7 @@ use libghostty_vt::terminal::{Mode, Options, Terminal as Screen};
 use portable_pty::{ChildKiller, CommandBuilder, MasterPty, PtySize, native_pty_system};
 
 use crate::Error;
-use crate::status::{Heard, Reader, Report, Status};
+use crate::status::{Heard, Reader, Report, ends_turn};
 
 const COLS: u16 = 80;
 const ROWS: u16 = 24;
@@ -54,11 +54,11 @@ enum Message {
 }
 
 impl Terminal {
-    /// Runs `command`, calls `reported` each time the program reports a
-    /// status other than its last, and `exited` once it ends.
+    /// Runs `command`, calls `turned` each time the program ends a turn, and
+    /// `exited` once it ends.
     pub fn spawn(
         command: CommandBuilder,
-        reported: impl Fn(Status) + Send + 'static,
+        turned: impl Fn() + Send + 'static,
         exited: impl FnOnce() + Send + 'static,
     ) -> Result<Terminal, Error> {
         let pair = native_pty_system().openpty(size(COLS, ROWS)).map_err(pty)?;
@@ -84,7 +84,7 @@ impl Terminal {
             exited();
         });
         let (ready, started) = mpsc::channel();
-        thread::spawn(move || own(pair.master, writer, messages, ready, reported));
+        thread::spawn(move || own(pair.master, writer, messages, ready, turned));
         let terminal = Terminal { handle: Handle { inbox }, killer, pid, started: Instant::now() };
         started.recv().map_err(|_| stopped())??;
         Ok(terminal)
@@ -157,7 +157,7 @@ fn own(
     writer: Box<dyn Write + Send>,
     messages: Receiver<Message>,
     ready: Sender<Result<(), Error>>,
-    reported: impl Fn(Status),
+    turned: impl Fn(),
 ) {
     let writer = Rc::new(RefCell::new(writer));
     let started = Screen::new(Options { cols: COLS, rows: ROWS, max_scrollback: SCROLLBACK })
@@ -192,8 +192,8 @@ fn own(
                         Heard::Report(heard) => {
                             let last = status.map(|report| report.status);
                             status = Report::heard(status, heard, Instant::now());
-                            if let Some(report) = status.filter(|report| Some(report.status) != last) {
-                                reported(report.status);
+                            if ends_turn(last, status.map(|report| report.status)) {
+                                turned();
                             }
                         }
                     }

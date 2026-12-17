@@ -3,7 +3,6 @@
 //! A connection carries requests one after another, each answered before
 //! the next: the CLI sends one, the TUI keeps asking.
 
-pub use workit_core::inbox::RequiredAction;
 pub use workit_core::watch::{Change, Checks, State as ThreadState};
 use workit_core::work::Status;
 use std::fs::File;
@@ -63,8 +62,7 @@ pub enum Ask {
     /// Ends a Work's workspace, keeping its branch; refused while the
     /// workspace holds uncommitted changes: `Reply::Done`.
     Release { work: String },
-    /// A person acknowledged that the forge finished the Work:
-    /// `Reply::Done`.
+    /// A person took the Work out of the Inbox: `Reply::Done`.
     Dismiss { work: String },
     /// Opens a person's shell in the Work's workspace: `Reply::Opened`.
     OpenShell { work: String },
@@ -199,8 +197,8 @@ pub struct Line {
     pub agent: Option<Agent>,
     /// The sandboxes of a person's shells open in its workspace.
     pub shells: Vec<String>,
-    /// Why it waits for a person, if it does.
-    pub inbox: Option<Waiting>,
+    /// What a person is to check on it, if anything.
+    pub inbox: Option<Notice>,
     /// The issues and pull requests it watches.
     pub threads: Vec<Thread>,
 }
@@ -219,14 +217,14 @@ pub struct Thread {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct Waiting {
-    pub action: RequiredAction,
-    /// Seconds since it came to wait.
+pub struct Notice {
+    /// Seconds since the latest news came.
     pub ago: u64,
-    /// Whether a person has seen it since.
-    pub seen: bool,
-    /// What changed on its threads while it waits: each thread's address,
-    /// and the change.
+    /// Its agent ended a turn, so it has something to say.
+    pub said: bool,
+    /// The forge finished the Work.
+    pub finished: bool,
+    /// What changed on its threads: each thread's address, and the change.
     pub updates: Vec<(String, Change)>,
 }
 

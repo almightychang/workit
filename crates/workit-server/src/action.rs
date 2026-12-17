@@ -2,14 +2,18 @@
 //! data. An action that changes a Work carries the text of the version it
 //! adds, so no Work changes without one; a look at a watched thread adds what
 //! changed on it; a document written carries its text.
+//!
+//! Here agents and forges meet the Inbox: a Work's agent that ends a turn,
+//! news told to it and a finish bring news in; a person who sees its agent
+//! or stops it checks it.
 
 use std::collections::BTreeMap;
 
 use jiff::Timestamp;
 use workit_core::document::{self, Reference};
-use workit_core::inbox;
+use workit_core::inbox::{self, News};
 use workit_core::watch::{self, Change, Snapshot};
-use workit_core::{Actor, Agent, Project, ProjectId, Refused, SandboxId, SessionId, State, Url, Work, WorkId, project, work, workspace};
+use workit_core::{Actor, Agent, Program, Project, ProjectId, Refused, SandboxId, SessionId, State, Url, Work, WorkId, project, refused, work, workspace};
 
 use crate::store::Text;
 
@@ -32,9 +36,10 @@ pub enum Action {
     Observe { thread: Url, snapshot: Snapshot },
     /// The Work is through with its threads; it keeps its text.
     Finish { id: WorkId, at: Timestamp },
+    /// A person sets the Work's news aside.
     Dismiss(WorkId),
-    /// The agent in the sandbox works, or waits.
-    Report { sandbox: SandboxId, works: bool, at: Timestamp },
+    /// The agent in the sandbox ended a turn.
+    TurnEnded { sandbox: SandboxId, at: Timestamp },
     /// The Work's agent is told what changed on its threads.
     Tell { work: WorkId, updates: Vec<(Url, Change)>, at: Timestamp },
     /// A person sees the sandbox's agent.
@@ -64,7 +69,10 @@ impl Action {
                 work::apply(state, &actor, id.clone(), work)?;
                 return Ok(Record::Version(id, text));
             }
-            Action::Finish { id, at } => watch::finish(state, id, at)?,
+            Action::Finish { id, at } => {
+                let merged = watch::finish(state, id.clone())?;
+                inbox::notify(&mut state.inbox, id, News::Finished(merged), at);
+            }
             Action::Document { actor, document, text: Some(text) } => {
                 document::write(state, &actor, document.clone())?;
                 return Ok(Record::Document(document, text));
@@ -80,17 +88,42 @@ impl Action {
             Action::Launch { agent, sandbox, fresh } => workspace::launch(state, agent, sandbox, fresh)?,
             Action::Stop(agent) => {
                 workspace::stop(state, agent.clone())?;
-                inbox::stopped(state, &agent);
+                if let Agent::Work(work) = agent {
+                    inbox::dismiss(&mut state.inbox, &work);
+                }
             }
             Action::Close(sandbox) => workspace::close(state, sandbox)?,
             Action::Restart { sandboxes } => workspace::restart(state, sandboxes)?,
             Action::Link { work, thread } => watch::link(state, work, thread)?,
             Action::Unlink { work, thread } => watch::unlink(state, work, thread)?,
-            Action::Dismiss(id) => inbox::dismiss(state, &id)?,
-            Action::Report { sandbox, works, at } => inbox::report(state, &sandbox, works, at),
-            Action::Tell { work, updates, at } => watch::told(state, work, updates, at)?,
-            Action::See(sandbox) => inbox::see(state, &sandbox),
+            Action::Dismiss(id) => {
+                if !inbox::dismiss(&mut state.inbox, &id) {
+                    return Err(refused!("{id} is not in the Inbox"));
+                }
+            }
+            Action::TurnEnded { sandbox, at } => {
+                if let Some(work) = work_of(state, &sandbox) {
+                    inbox::notify(&mut state.inbox, work, News::Said, at);
+                }
+            }
+            Action::Tell { work, updates, at } => {
+                watch::told(state, &work)?;
+                inbox::notify(&mut state.inbox, work, News::Changed(updates), at);
+            }
+            Action::See(sandbox) => {
+                if let Some(work) = work_of(state, &sandbox) {
+                    inbox::dismiss(&mut state.inbox, &work);
+                }
+            }
         }
         Ok(Record::Nothing)
+    }
+}
+
+/// The Work whose agent runs in the sandbox; none for the Desk or a shell.
+fn work_of(state: &State, sandbox: &SandboxId) -> Option<WorkId> {
+    match state.program_in(sandbox)? {
+        Program::Agent(Agent::Work(work)) => Some(work),
+        _ => None,
     }
 }
