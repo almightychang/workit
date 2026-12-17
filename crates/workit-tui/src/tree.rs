@@ -1,7 +1,6 @@
-//! A Work's lineage drawn as a tree: every Work that comes before it and
-//! every Work that comes after it along one kind of relation, from the
-//! earliest down. Relations can join again, so a Work met a second time is
-//! marked and not followed further.
+//! The Works around a Work along one kind of relation: those right before
+//! it gathered into it, and those after it as a tree below. Relations can
+//! join again, so each Work is drawn once, at the nearest place it is met.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -10,78 +9,73 @@ use workit_protocol::Line;
 /// Reads the Works that come right before a Work along one kind of relation.
 pub type Earlier = fn(&Line) -> &[String];
 
-/// One row of the tree.
+/// One row of the graph.
 #[derive(Debug, PartialEq)]
 pub struct Node<'a> {
-    /// The branch lines drawn before the Work, such as "│  └─ ".
+    /// The lines drawn before the Work, such as "├ " or "│  └─ ".
     pub branches: String,
     pub line: &'a Line,
-    /// Drawn already higher up, so its own branches are left out here.
-    pub again: bool,
 }
 
 /// A Work's graph: each kind of relation it is drawn along, by name, with
-/// its tree; a kind with no tree is left out.
+/// its Works; a kind with none is left out.
 pub fn graph<'a>(lines: &'a [Line], root: &str) -> Vec<(&'static str, Vec<Node<'a>>)> {
     let kinds: [(&str, Earlier); 2] = [("History", |line| &line.derives_from), ("Dependencies", |line| &line.blocked_by)];
-    let trees = kinds.into_iter().map(|(name, earlier)| (name, lineage(lines, root, earlier)));
-    trees.filter(|(_, nodes)| !nodes.is_empty()).collect()
+    let around = kinds.into_iter().map(|(name, earlier)| (name, around(lines, root, earlier)));
+    around.filter(|(_, nodes)| !nodes.is_empty()).collect()
 }
 
-/// The tree around `focus`, a Work's earlier Works read by `earlier`;
-/// empty when nothing comes before or after it.
-pub fn lineage<'a>(lines: &'a [Line], focus: &str, earlier: Earlier) -> Vec<Node<'a>> {
+/// The Works right before `root` read by `earlier`, bracketed into it, then
+/// `root`, then every Work after it as a tree; empty when there are none.
+pub fn around<'a>(lines: &'a [Line], root: &str, earlier: Earlier) -> Vec<Node<'a>> {
     let works: BTreeMap<&str, &Line> = lines.iter().map(|line| (line.id.as_str(), line)).collect();
-    let Some(focus) = works.get(focus).map(|line| line.id.as_str()) else { return Vec::new() };
-    let parents = |id: &str| -> Vec<&'a str> {
-        works.get(id).map_or(Vec::new(), |line| earlier(line).iter().filter_map(|id| Some(works.get(id.as_str())?.id.as_str())).collect())
-    };
-    let children = |id: &str| -> Vec<&'a str> {
-        lines.iter().filter(|line| earlier(line).iter().any(|parent| parent == id)).map(|line| line.id.as_str()).collect()
-    };
-    let mut kin = reachable(focus, &parents);
-    kin.extend(reachable(focus, &children));
-    if kin.len() == 1 {
-        return Vec::new();
-    }
-    let inside = |ids: Vec<&'a str>| -> Vec<&'a str> {
-        let mut ids: Vec<&str> = ids.into_iter().filter(|id| kin.contains(id)).collect();
-        ids.sort_by_key(|id| &works[id].title);
+    let Some(&here) = works.get(root) else { return Vec::new() };
+    let by_title = |mut ids: Vec<&'a Line>| {
+        ids.sort_by_key(|line| &line.title);
         ids
     };
-    let roots = inside(kin.iter().copied().filter(|id| parents(id).iter().all(|parent| !kin.contains(parent))).collect());
-
-    let mut nodes = Vec::new();
-    let mut drawn = BTreeSet::new();
-    let mut stack: Vec<(&str, String, String)> = roots.iter().rev().map(|id| (*id, String::new(), String::new())).collect();
-    while let Some((id, branches, under)) = stack.pop() {
-        let again = !drawn.insert(id);
-        nodes.push(Node { branches, line: works[id], again });
-        if again {
-            continue;
-        }
-        let below = inside(children(id));
-        for (at, child) in below.iter().enumerate().rev() {
-            let last = at + 1 == below.len();
-            let branch = format!("{under}{}", if last { "└─ " } else { "├─ " });
-            stack.push((child, branch, format!("{under}{}", if last { "   " } else { "│  " })));
-        }
+    let before = by_title(earlier(here).iter().filter_map(|id| works.get(id.as_str()).copied()).collect());
+    let after = |id: &str| by_title(lines.iter().filter(|line| earlier(line).iter().any(|parent| parent == id)).collect());
+    let below = placed(here, &before, after);
+    if before.is_empty() && below.is_empty() {
+        return Vec::new();
     }
+
+    let gathered = before.iter().enumerate().map(|(at, line)| Node { branches: (if at == 0 { "┌ " } else { "├ " }).into(), line });
+    let mut nodes: Vec<Node> = gathered.collect();
+    nodes.push(Node { branches: (if before.is_empty() { "▶ " } else { "└▶" }).into(), line: here });
+    hang(&mut nodes, &below, here, if before.is_empty() { "" } else { "  " });
     nodes
 }
 
-/// The Work and every Work `next` leads to from it, however far.
-fn reachable<'a>(from: &'a str, next: &dyn Fn(&str) -> Vec<&'a str>) -> BTreeSet<&'a str> {
-    let mut seen = BTreeSet::from([from]);
-    let mut queue = vec![from];
-    while let Some(id) = queue.pop() {
-        for found in next(id) {
-            if seen.insert(found) {
-                queue.push(found);
+/// Draws the Works placed below `parent`, and theirs under them, each line
+/// of branches starting with `under`.
+fn hang<'a>(nodes: &mut Vec<Node<'a>>, below: &BTreeMap<&str, Vec<&'a Line>>, parent: &Line, under: &str) {
+    let children = below.get(parent.id.as_str()).map_or(&[][..], Vec::as_slice);
+    for (at, child) in children.iter().enumerate() {
+        let last = at + 1 == children.len();
+        nodes.push(Node { branches: format!("{under}{}", if last { "└─ " } else { "├─ " }), line: child });
+        hang(nodes, below, child, &format!("{under}{}", if last { "   " } else { "│  " }));
+    }
+}
+
+/// Each Work after `root`, however far, placed under the Work it is first
+/// met from, nearest first; the Works before it are placed nowhere.
+fn placed<'a>(root: &'a Line, before: &[&Line], after: impl Fn(&str) -> Vec<&'a Line>) -> BTreeMap<&'a str, Vec<&'a Line>> {
+    let mut met: BTreeSet<&str> = before.iter().map(|line| line.id.as_str()).chain([root.id.as_str()]).collect();
+    let mut below: BTreeMap<&str, Vec<&Line>> = BTreeMap::new();
+    let mut reached = vec![root];
+    while !reached.is_empty() {
+        let mut next = Vec::new();
+        for parent in reached {
+            for child in after(&parent.id).into_iter().filter(|child| met.insert(child.id.as_str())) {
+                below.entry(parent.id.as_str()).or_default().push(child);
+                next.push(child);
             }
         }
+        reached = next;
     }
-    seen
+    below
 }
 
 #[cfg(test)]
@@ -107,30 +101,38 @@ mod tests {
     }
 
     fn drawn(nodes: &[Node]) -> Vec<String> {
-        nodes.iter().map(|node| format!("{}{}{}", node.branches, node.line.id, if node.again { " ↑" } else { "" })).collect()
+        nodes.iter().map(|node| format!("{}{}", node.branches, node.line.id)).collect()
     }
 
     #[test]
-    fn the_tree_holds_what_came_before_and_after_and_leaves_out_unrelated_works() {
+    fn the_works_before_gather_into_the_work_and_those_after_hang_below_it() {
         let lines = [
             work("a", &[]),
             work("b", &["a"]),
             work("sibling", &["a"]),
             work("c", &["b"]),
             work("d", &["b"]),
+            work("e", &["c"]),
             work("other", &[]),
         ];
-        assert_eq!(drawn(&lineage(&lines, "b", |line| &line.derives_from)), ["a", "└─ b", "   ├─ c", "   └─ d"]);
+        assert_eq!(drawn(&around(&lines, "b", |line| &line.derives_from)), ["┌ a", "└▶b", "  ├─ c", "  │  └─ e", "  └─ d"]);
+        assert_eq!(drawn(&around(&lines, "a", |line| &line.derives_from)), ["▶ a", "├─ b", "│  ├─ c", "│  │  └─ e", "│  └─ d", "└─ sibling"]);
     }
 
     #[test]
-    fn a_work_reached_twice_is_marked_the_second_time_and_not_followed() {
+    fn a_work_with_many_before_it_is_drawn_once() {
+        let lines = [work("a", &[]), work("b", &[]), work("c", &[]), work("d", &["a", "b", "c"])];
+        assert_eq!(drawn(&around(&lines, "d", |line| &line.derives_from)), ["┌ a", "├ b", "├ c", "└▶d"]);
+    }
+
+    #[test]
+    fn a_work_met_again_after_is_drawn_once_where_it_is_nearest() {
         let lines = [work("a", &[]), work("b", &["a"]), work("c", &["a", "b"]), work("d", &["c"])];
-        assert_eq!(drawn(&lineage(&lines, "a", |line| &line.derives_from)), ["a", "├─ b", "│  └─ c", "│     └─ d", "└─ c ↑"]);
+        assert_eq!(drawn(&around(&lines, "a", |line| &line.derives_from)), ["▶ a", "├─ b", "└─ c", "   └─ d"]);
     }
 
     #[test]
-    fn a_work_alone_has_no_tree() {
-        assert_eq!(lineage(&[work("a", &[])], "a", |line| &line.derives_from), []);
+    fn a_work_alone_has_no_graph() {
+        assert_eq!(around(&[work("a", &[])], "a", |line| &line.derives_from), []);
     }
 }

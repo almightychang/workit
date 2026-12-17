@@ -4,6 +4,7 @@
 //! dropped.
 
 use std::cell::RefCell;
+use std::collections::VecDeque;
 use std::fmt::Display;
 use std::io::{Read, Write};
 use std::rc::Rc;
@@ -13,10 +14,12 @@ use std::time::Instant;
 
 use libghostty_vt::mouse::{self, EncoderSize, Position};
 use libghostty_vt::paste;
+use libghostty_vt::key::KittyKeyFlags;
 use libghostty_vt::render::{CellIterator, RenderState, RowIterator};
 use libghostty_vt::screen::CellWide;
 use libghostty_vt::style::{RgbColor, Underline};
-use libghostty_vt::terminal::{Mode, Options, Terminal as Screen};
+use libghostty_vt::terminal::{ClipboardWrite, Mode, Options, Point, PointCoordinate, ScrollViewport, Terminal as Screen};
+use terminput::{Encoding, KittyFlags};
 use portable_pty::{ChildKiller, CommandBuilder, MasterPty, PtySize, native_pty_system};
 
 use crate::Error;
@@ -27,6 +30,10 @@ const ROWS: u16 = 24;
 const SCROLLBACK: usize = 10_000;
 /// The pixel size libghostty is told a cell has; workit draws no pixels.
 const CELL: (u32, u32) = (8, 16);
+/// How many of the program's latest events are kept for a person to see.
+const KEPT: usize = 16;
+/// The most text a program may put on a person's clipboard at once.
+const CLIPBOARD: usize = 1 << 20;
 
 pub struct Terminal {
     pub handle: Handle,
@@ -36,13 +43,15 @@ pub struct Terminal {
     pub started: Instant,
 }
 
-pub use workit_protocol::{Cell, Frame};
-use workit_protocol::{Mouse, MouseAction, MouseButton};
+pub use workit_protocol::{Cell, Frame, View};
+use workit_protocol::{Event, ImageKind, Input, Key, Mouse, MouseAction, MouseButton};
 
 enum Message {
     Output(Vec<u8>),
+    /// Bytes for the program as they are.
     Input(Vec<u8>),
-    Mouse(Mouse),
+    /// What a person does, written the way the program asked for it.
+    Send(Input),
     /// Text pasted as one piece and sent with Enter, if the program takes
     /// pastes; answers whether it did.
     Paste(Vec<u8>, Sender<bool>),
@@ -50,6 +59,8 @@ enum Message {
     /// The screen, and whether a person sees it, which marks the program's
     /// last report as seen.
     Frame { reply: Sender<Result<Frame, Error>>, seen: bool },
+    /// The screen a person sees, with what the program did after `since`.
+    View { reply: Sender<Result<View, Error>>, since: Option<u64> },
     Status(Sender<Option<Report>>),
 }
 
@@ -84,7 +95,7 @@ impl Terminal {
             exited();
         });
         let (ready, started) = mpsc::channel();
-        thread::spawn(move || own(pair.master, writer, messages, ready, turned));
+        thread::spawn(move || own(pair.master, writer, messages, ready, turned, pid));
         let terminal = Terminal { handle: Handle { inbox }, killer, pid, started: Instant::now() };
         started.recv().map_err(|_| stopped())??;
         Ok(terminal)
@@ -104,8 +115,8 @@ impl Handle {
         let _ = self.inbox.send(Message::Input(bytes));
     }
 
-    pub fn mouse(&self, mouse: Mouse) {
-        let _ = self.inbox.send(Message::Mouse(mouse));
+    pub fn send(&self, input: Input) {
+        let _ = self.inbox.send(Message::Send(input));
     }
 
     pub fn resize(&self, cols: u16, rows: u16) {
@@ -120,6 +131,15 @@ impl Handle {
     /// The screen, read without a person seeing it.
     pub fn peek(&self) -> Result<Frame, Error> {
         self.screen(false)
+    }
+
+    /// The screen as a person sees it, and what the program did after
+    /// `since`; nothing of that on a first look, so what a program did
+    /// while no one watched reaches no one.
+    pub fn view(&self, since: Option<u64>) -> Result<View, Error> {
+        let (reply, view) = mpsc::channel();
+        self.inbox.send(Message::View { reply, since }).map_err(|_| stopped())?;
+        view.recv().map_err(|_| stopped())?
     }
 
     fn screen(&self, seen: bool) -> Result<Frame, Error> {
@@ -151,21 +171,31 @@ impl Drop for Terminal {
 }
 
 /// Feeds the program's output to the screen and the person's input to the
-/// program, until the handle is dropped.
+/// program, until the handle is dropped. `pid` is the program's, whose
+/// own /tmp takes the images pasted into it.
 fn own(
     master: Box<dyn MasterPty + Send>,
     writer: Box<dyn Write + Send>,
     messages: Receiver<Message>,
     ready: Sender<Result<(), Error>>,
     turned: impl Fn(),
+    pid: Option<u32>,
 ) {
     let writer = Rc::new(RefCell::new(writer));
+    let events = Rc::new(RefCell::new(Events::default()));
     let started = Screen::new(Options { cols: COLS, rows: ROWS, max_scrollback: SCROLLBACK })
         .map_err(Error::from)
         .and_then(|mut screen| {
             let answers = writer.clone();
             screen.on_pty_write(move |_, bytes| {
                 let _ = answers.borrow_mut().write_all(bytes);
+            })?;
+            let copied = events.clone();
+            screen.on_clipboard_write(move |_, write| {
+                if let Some(text) = plain_text(&write) {
+                    copied.borrow_mut().push(Event::Clipboard(text));
+                }
+                Ok(())
             })?;
             Ok((screen, Painter::new()?, Pointer::new()?))
         });
@@ -181,6 +211,7 @@ fn own(
     };
     let (mut reader, mut status) = (Reader::default(), None::<Report>);
     let mut current = (COLS, ROWS);
+    let mut images = Images { pid, pasted: 0 };
     for message in messages {
         match message {
             Message::Output(bytes) => {
@@ -203,10 +234,22 @@ fn own(
             Message::Input(bytes) => {
                 let _ = writer.borrow_mut().write_all(&bytes);
             }
-            Message::Mouse(mouse) => {
-                if let Ok(bytes) = pointer.encode(&screen, current, mouse) {
-                    let _ = writer.borrow_mut().write_all(&bytes);
+            Message::Send(input) => {
+                let typing = matches!(input, Input::Key(_) | Input::Paste(_) | Input::Image { .. });
+                let bytes = match input {
+                    Input::Key(key) => typed(&screen, key),
+                    Input::Paste(text) => pasted(&screen, text.as_bytes()).0,
+                    Input::Image { bytes, kind } => images.keep(&bytes, kind).map_or_else(Vec::new, |path| pasted(&screen, path.as_bytes()).0),
+                    Input::Mouse(mouse) => pointer.encode(&screen, current, mouse).unwrap_or_default(),
+                    Input::Scroll(by) => {
+                        screen.scroll_viewport(ScrollViewport::Delta(by.into()));
+                        Vec::new()
+                    }
+                };
+                if typing {
+                    screen.scroll_viewport(ScrollViewport::Bottom);
                 }
+                let _ = writer.borrow_mut().write_all(&bytes);
             }
             Message::Resize { cols, rows } if (cols, rows) != current => {
                 if screen.resize(cols, rows, CELL.0, CELL.1).is_err() || master.resize(size(cols, rows)).is_err() {
@@ -221,22 +264,121 @@ fn own(
                 }
                 let _ = reply.send(painter.frame(&screen));
             }
-            Message::Paste(mut text, reply) => {
-                let takes_pastes = screen.mode(Mode::BRACKETED_PASTE).unwrap_or(false);
-                let mut pasted = vec![0; text.len() + 16];
-                let written = takes_pastes.then(|| paste::encode(&mut text, true, &mut pasted).ok()).flatten();
-                if let Some(written) = written {
-                    pasted.truncate(written);
+            Message::View { reply, since } => {
+                status = status.map(Report::viewed);
+                let events = events.borrow();
+                let view = painter.frame(&screen).map(|frame| View { frame, events: events.since(since), next: events.next });
+                let _ = reply.send(view);
+            }
+            Message::Paste(text, reply) => {
+                let (mut pasted, bracketed) = pasted(&screen, &text);
+                if bracketed {
                     pasted.push(b'\r');
                     let _ = writer.borrow_mut().write_all(&pasted);
                 }
-                let _ = reply.send(written.is_some());
+                let _ = reply.send(bracketed);
             }
             Message::Status(reply) => {
                 let _ = reply.send(status);
             }
         }
     }
+}
+
+/// What the program did lately that its screen does not show, oldest
+/// first, each counted.
+#[derive(Default)]
+struct Events {
+    next: u64,
+    kept: VecDeque<Event>,
+}
+
+impl Events {
+    fn push(&mut self, event: Event) {
+        if self.kept.len() == KEPT {
+            self.kept.pop_front();
+        }
+        self.kept.push_back(event);
+        self.next += 1;
+    }
+
+    /// What happened after `since`; nothing for a first look.
+    fn since(&self, since: Option<u64>) -> Vec<Event> {
+        let Some(since) = since else { return Vec::new() };
+        let oldest = self.next - self.kept.len() as u64;
+        let skipped = since.saturating_sub(oldest).min(self.kept.len() as u64);
+        self.kept.iter().skip(skipped as usize).cloned().collect()
+    }
+}
+
+/// The text a program put on the clipboard, if it put text there and not
+/// too much of it.
+fn plain_text(write: &ClipboardWrite) -> Option<String> {
+    let text = write.contents().find(|content| content.mime.starts_with("text/plain"))?;
+    (text.data.len() <= CLIPBOARD).then(|| text.data.to_owned())
+}
+
+/// The key as the program asked keys to come: in the kitty keyboard
+/// protocol once it turned that on, as xterm sends them before.
+fn typed(screen: &Screen<'static, 'static>, key: Key) -> Vec<u8> {
+    let flags = screen.kitty_keyboard_flags().unwrap_or(KittyKeyFlags::DISABLED);
+    let encoding = if flags.is_empty() { Encoding::Xterm } else { Encoding::Kitty(kitty(flags)) };
+    let mut buffer = [0; 64];
+    match terminput::Event::Key(key).encode(&mut buffer, encoding) {
+        Ok(written) => buffer[..written].to_vec(),
+        Err(_) => Vec::new(),
+    }
+}
+
+/// libghostty's kitty keyboard flags as terminput names them.
+fn kitty(flags: KittyKeyFlags) -> KittyFlags {
+    [
+        (KittyKeyFlags::DISAMBIGUATE, KittyFlags::DISAMBIGUATE_ESCAPE_CODES),
+        (KittyKeyFlags::REPORT_EVENTS, KittyFlags::REPORT_EVENT_TYPES),
+        (KittyKeyFlags::REPORT_ALTERNATES, KittyFlags::REPORT_ALTERNATE_KEYS),
+        (KittyKeyFlags::REPORT_ALL, KittyFlags::REPORT_ALL_KEYS_AS_ESCAPE_CODES),
+    ]
+    .into_iter()
+    .filter(|(ghostty, _)| flags.contains(*ghostty))
+    .fold(KittyFlags::empty(), |all, (_, terminput)| all | terminput)
+}
+
+/// The text as the program takes a paste, and whether it takes pastes:
+/// bracketed once it asked for that, its line ends made Enter before.
+fn pasted(screen: &Screen<'static, 'static>, text: &[u8]) -> (Vec<u8>, bool) {
+    let bracketed = screen.mode(Mode::BRACKETED_PASTE).unwrap_or(false);
+    let (mut text, mut pasted) = (text.to_vec(), vec![0; text.len() + 16]);
+    match paste::encode(&mut text, bracketed, &mut pasted) {
+        Ok(written) => {
+            pasted.truncate(written);
+            (pasted, bracketed)
+        }
+        Err(_) => (Vec::new(), false),
+    }
+}
+
+/// Images pasted into the program, each kept as a file in the sandbox's
+/// own /tmp, which goes with it.
+struct Images {
+    pid: Option<u32>,
+    pasted: u32,
+}
+
+impl Images {
+    /// Keeps the image and returns its path as the program sees it.
+    fn keep(&mut self, bytes: &[u8], kind: ImageKind) -> Option<String> {
+        self.pasted += 1;
+        let path = format!("/tmp/workit-paste-{}.{}", self.pasted, kind.extension());
+        std::fs::write(format!("/proc/{}/root{path}", inside(self.pid?)?), bytes).ok()?;
+        Some(path)
+    }
+}
+
+/// The sandbox's first process: bwrap's child, which bwrap starts in the
+/// sandbox's own mounts while bwrap itself stays outside them.
+fn inside(bwrap: u32) -> Option<u32> {
+    let children = std::fs::read_to_string(format!("/proc/{bwrap}/task/{bwrap}/children")).ok()?;
+    children.split_whitespace().next()?.parse().ok()
 }
 
 /// libghostty's render objects, kept to turn the screen into frames.
@@ -259,10 +401,13 @@ impl Painter {
             _ => None,
         };
         let mut cells = Vec::with_capacity(usize::from(cols) * usize::from(rows));
+        let mut links = Links::default();
         let mut row_it = self.rows.update(&snapshot)?;
-        while let Some(row) = row_it.next() {
+        for y in 0.. {
+            let Some(row) = row_it.next() else { break };
             let mut cell_it = self.cells.update(row)?;
-            while let Some(cell) = cell_it.next() {
+            for x in 0.. {
+                let Some(cell) = cell_it.next() else { break };
                 let mut text = String::new();
                 if cell.graphemes_len()? > 0 {
                     cell.graphemes_utf8(&mut text)?;
@@ -278,10 +423,34 @@ impl Painter {
                     underline: style.underline != Underline::None,
                     inverse: style.inverse,
                     spacer: matches!(cell.raw_cell()?.wide()?, CellWide::SpacerTail | CellWide::SpacerHead),
+                    link: if cell.raw_cell()?.has_hyperlink()? { links.at(screen, x, y) } else { None },
                 });
             }
         }
-        Ok(Frame { cols, rows, cells, cursor, mouse: screen.is_mouse_tracking()? })
+        let scrollbar = screen.scrollbar()?;
+        let scrolled = scrollbar.total.saturating_sub(scrollbar.offset + scrollbar.len);
+        Ok(Frame { cols, rows, cells, cursor, mouse: screen.is_mouse_tracking()?, links: links.uris, scrolled: u32::try_from(scrolled).unwrap_or(u32::MAX) })
+    }
+}
+
+/// The links a frame's cells point into, each once.
+#[derive(Default)]
+struct Links {
+    uris: Vec<String>,
+}
+
+impl Links {
+    /// Where the cell at a column and row of the screen as shown links to.
+    fn at(&mut self, screen: &Screen<'static, 'static>, x: u16, y: u32) -> Option<u16> {
+        let cell = screen.grid_ref(Point::Viewport(PointCoordinate { x, y })).ok()?;
+        let mut uri = vec![0; 2048];
+        let written = cell.hyperlink_uri(&mut uri).ok().filter(|written| *written > 0)?;
+        let uri = String::from_utf8(uri[..written].to_vec()).ok()?;
+        let at = self.uris.iter().position(|known| *known == uri).unwrap_or_else(|| {
+            self.uris.push(uri);
+            self.uris.len() - 1
+        });
+        u16::try_from(at).ok()
     }
 }
 

@@ -12,6 +12,7 @@ tokio.workspace = true
 jiff.workspace = true
 libghostty-vt.workspace = true
 portable-pty.workspace = true
+terminput.workspace = true
 rusqlite.workspace = true
 rusqlite_migration.workspace = true
 thiserror.workspace = true

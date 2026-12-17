@@ -36,7 +36,7 @@ use workit_core::{Agent, Refused, SandboxId, SessionId, State, Url, WorkId, refu
 use usage::Meter;
 use workit_core::{Relation, RelationKind, Work};
 use jiff::Timestamp;
-use workit_protocol::{Frame, Line, Mouse, Notice, Overview, Workspace};
+use workit_protocol::{Frame, Input, Line, Notice, Overview, View, Workspace};
 use sandbox::{Programs, Sandboxes};
 use store::{Document, Latest, Seen, Store, Text, Version, changed};
 use terminal::Terminal;
@@ -359,14 +359,14 @@ impl Workit {
         Ok(sandbox)
     }
 
-    /// The sandbox's screen, its terminal resized to the viewer's first. A
-    /// person sees its agent.
-    pub fn screen(&mut self, sandbox: &SandboxId, cols: u16, rows: u16) -> Result<Frame, Error> {
+    /// The sandbox's screen, its terminal resized to the viewer's first,
+    /// and what its program did after `since`. A person sees its agent.
+    pub fn screen(&mut self, sandbox: &SandboxId, cols: u16, rows: u16, since: Option<u64>) -> Result<View, Error> {
         let terminal = self.terminal(sandbox).ok_or(refused!("sandbox {sandbox} is not open"))?;
         terminal.handle.resize(cols, rows);
-        let frame = terminal.handle.frame()?;
+        let view = terminal.handle.view(since)?;
         self.attend(sandbox)?;
-        Ok(frame)
+        Ok(view)
     }
 
     /// A person attends to the sandbox's agent: its Work's news is checked.
@@ -408,8 +408,8 @@ impl Workit {
         Ok(())
     }
 
-    pub fn mouse(&self, sandbox: &SandboxId, mouse: Mouse) -> Result<(), Error> {
-        self.terminal(sandbox).ok_or(refused!("sandbox {sandbox} is not open"))?.handle.mouse(mouse);
+    pub fn send(&self, sandbox: &SandboxId, input: Input) -> Result<(), Error> {
+        self.terminal(sandbox).ok_or(refused!("sandbox {sandbox} is not open"))?.handle.send(input);
         Ok(())
     }
 

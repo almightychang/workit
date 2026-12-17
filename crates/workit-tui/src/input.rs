@@ -1,13 +1,12 @@
 //! What a terminal event asks of the app: keys and clicks become `Input`s,
-//! and while a person interacts with a sandbox its keys become the bytes a terminal
-//! would send and its mouse a cell of the sandbox's screen.
+//! and while a person interacts with a sandbox its keys and pastes go to the
+//! sandbox as they are and its mouse to a cell of the sandbox's screen.
 
 use std::time::Instant;
 
 use ratatui::crossterm::event::{Event, KeyCode, KeyEventKind, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 use ratatui::layout::{Position, Rect};
-use terminput::Encoding;
-use workit_protocol::{Mouse, MouseAction, MouseButton as Button};
+use workit_protocol::{Key, KeyCode as Code, KeyModifiers as Modifiers, Mouse, MouseAction, MouseButton as Button};
 
 use crate::app::{App, Input, Tab};
 use crate::view::{self, Spot};
@@ -18,8 +17,8 @@ pub fn input(app: &App, event: Event, area: Rect, now: Instant) -> Option<Input>
     if app.interacting.is_some() {
         return match event {
             Event::Key(key) if key.kind == KeyEventKind::Release => None,
-            Event::Paste(text) => Some(Input::Type(text.into_bytes())),
-            Event::Key(_) => encode(event).map(|bytes| if LEAVE.contains(&bytes.as_slice()) { Input::Leave } else { Input::Type(bytes) }),
+            Event::Paste(text) => Some(Input::Paste(text)),
+            Event::Key(_) => key(event).map(|key| if leaves(key) { Input::Leave } else { Input::Key(key) }),
             Event::Mouse(mouse) => match (mouse.kind, view::spot_at(app, area, mouse.column, mouse.row)) {
                 (MouseEventKind::Down(MouseButton::Left), Some(Spot::Sandbox(sandbox))) => Some(Input::Switch(sandbox)),
                 (MouseEventKind::Down(MouseButton::Left), Some(Spot::NewShell)) => Some(Input::OpenShell),
@@ -37,6 +36,7 @@ pub fn input(app: &App, event: Event, area: Rect, now: Instant) -> Option<Input>
                 KeyCode::Down => Some(along(1)),
                 KeyCode::PageUp => Some(Input::Scroll(-10)),
                 KeyCode::PageDown | KeyCode::Char(' ') => Some(Input::Scroll(10)),
+                KeyCode::Enter if details.on_graph() => Some(Input::Go),
                 KeyCode::Left => Some(Input::Turn(-1)),
                 KeyCode::Right => Some(Input::Turn(1)),
                 KeyCode::Tab | KeyCode::Esc | KeyCode::Char('q') => Some(Input::Close),
@@ -112,16 +112,21 @@ fn on_screen(mouse: MouseEvent, screen: Rect) -> Option<Mouse> {
     Some(Mouse { action, button, col: mouse.column - screen.x, row: mouse.row - screen.y })
 }
 
-/// What a terminal sends for Ctrl-Space and Ctrl-], which leave the sandbox a person interacts
-/// with: Ctrl-], because macOS takes Ctrl-Space to switch input sources.
-const LEAVE: [&[u8]; 2] = [b"\x00", b"\x1d"];
+/// The keys that leave the sandbox a person interacts with: Ctrl-Space,
+/// and Ctrl-] because macOS takes Ctrl-Space to switch input sources. A
+/// terminal that does not tell keys apart sends Ctrl-] as crossterm reads
+/// Ctrl-5.
+const LEAVE: [(Code, Modifiers); 3] = [(Code::Char(' '), Modifiers::CTRL), (Code::Char(']'), Modifiers::CTRL), (Code::Char('5'), Modifiers::CTRL)];
 
-/// The bytes a terminal sends for the key.
-fn encode(event: Event) -> Option<Vec<u8>> {
-    let event = terminput_crossterm::to_terminput(event).ok()?;
-    let mut buffer = [0; 32];
-    let written = event.encode(&mut buffer, Encoding::Xterm).ok()?;
-    Some(buffer[..written].to_vec())
+fn key(event: Event) -> Option<Key> {
+    match terminput_crossterm::to_terminput(event).ok()? {
+        terminput::Event::Key(key) => Some(key),
+        _ => None,
+    }
+}
+
+fn leaves(key: Key) -> bool {
+    LEAVE.contains(&(key.code, key.modifiers))
 }
 
 #[cfg(test)]
@@ -158,7 +163,8 @@ mod tests {
 
         assert!(matches!(input(&app, ctrl(' '), area, Instant::now()), Some(Input::Leave)));
         assert!(matches!(input(&app, ctrl('5'), area, Instant::now()), Some(Input::Leave)), "crossterm reads Ctrl-] as Ctrl-5");
-        assert!(matches!(input(&app, ctrl('a'), area, Instant::now()), Some(Input::Type(bytes)) if bytes == b"\x01"));
+        assert!(matches!(input(&app, ctrl(']'), area, Instant::now()), Some(Input::Leave)), "and as itself from a terminal that tells keys apart");
+        assert!(matches!(input(&app, ctrl('a'), area, Instant::now()), Some(Input::Key(key)) if key.code == workit_protocol::KeyCode::Char('a')));
     }
 
     #[test]
@@ -179,5 +185,16 @@ mod tests {
         press(&mut app, KeyCode::Left);
         press(&mut app, KeyCode::Up);
         assert_eq!(app.picked().map(|line| line.id.as_str()), Some("todo"));
+    }
+
+    #[test]
+    fn in_the_details_enter_goes_to_the_work_picked_on_the_graph() {
+        let mut app = related();
+        showing(&mut app, "todo", brief(&[]));
+        let area = Rect::new(0, 0, 100, 40);
+        let enter = |app: &App| input(app, Event::Key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE)), area, Instant::now());
+        assert_eq!(enter(&app), Some(Input::Go));
+        app.update(Input::Turn(1));
+        assert_eq!(enter(&app), None, "not beside the graph");
     }
 }

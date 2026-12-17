@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
 
 use workit_core::work::Status;
-use workit_protocol::{Agent, Brief, Document, Frame, Line, Mouse, MouseAction, MouseButton, Overview, ProgramStatus, Report};
+use workit_protocol::{Agent, Brief, Document, Event, Frame, Key, KeyModifiers, Line, Mouse, MouseAction, MouseButton, Overview, ProgramStatus, Report};
 
 use ratatui::crossterm::event::KeyCode;
 
@@ -70,6 +70,8 @@ pub enum Input {
     Details,
     /// Moves the details' cursor up or down its graph.
     Pick(isize),
+    /// Centres the details on the picked Work.
+    Go,
     /// Moves the brief up or down by lines.
     Scroll(i16),
     /// Moves the details' keys across them: from the graph to the brief,
@@ -95,8 +97,10 @@ pub enum Input {
     /// The left button let go: a Work dragged over another column moves
     /// there.
     Drop(Option<Status>),
-    /// A key or paste for the sandbox a person interacts with, already encoded.
-    Type(Vec<u8>),
+    /// A key for the sandbox a person interacts with.
+    Key(Key),
+    /// Text pasted into the sandbox a person interacts with.
+    Paste(String),
     /// The mouse on the screen of the sandbox a person interacts with.
     Mouse(Mouse),
     /// Moves to another sandbox of the Work a person interacts in.
@@ -113,8 +117,9 @@ pub enum Response {
     Overview(Overview),
     /// The screen of an agent the Inbox waits on, read without seeing it.
     Peeked { sandbox: String, screen: Frame },
-    /// The screen of a sandbox a person interacts with.
-    Screen { sandbox: String, frame: Frame },
+    /// The screen of a sandbox a person interacts with, and what its
+    /// program did since it was last shown.
+    Screen { sandbox: String, frame: Frame, events: Vec<Event> },
     /// A sandbox asked for is not open.
     Closed(String),
     /// A sandbox a request opened, in its Work; the Desk's has none.
@@ -151,10 +156,13 @@ pub enum Effect {
     OpenShell(String),
     /// Puts the text on the clipboard of the terminal the TUI runs in.
     Copy(String),
+    /// Pastes what the person's clipboard holds into the sandbox: an image
+    /// as an image, anything else as the Ctrl-V it was asked with.
+    PasteClipboard(String),
     /// Sets the Work's status, as a person would from the command line.
     Move { work: String, to: Status },
-    Type { sandbox: String, bytes: Vec<u8> },
-    Mouse { sandbox: String, mouse: Mouse },
+    /// What a person does to the sandbox they interact with.
+    Send { sandbox: String, input: workit_protocol::Input },
     Quit,
 }
 
@@ -166,7 +174,7 @@ pub struct Drag {
     pub over: Option<Status>,
 }
 
-/// A Work's details: the graph around the Work they opened on, the row
+/// A Work's details: the graph around the Work they are centred on, the row
 /// picked on it, whose Work's facts and pages show, the briefs fetched so
 /// far, and the column the keys go to.
 #[derive(Debug, PartialEq)]
@@ -238,6 +246,21 @@ pub struct App {
 
 /// How many lines of what an agent last said the Inbox shows.
 const SAID: usize = 3;
+/// How many lines a turn of the wheel scrolls.
+const WHEEL: i16 = 3;
+/// The key that pastes the person's clipboard, as Claude Code takes an image.
+const PASTE: (workit_protocol::KeyCode, KeyModifiers) = (workit_protocol::KeyCode::Char('v'), KeyModifiers::CTRL);
+
+fn send(sandbox: String, input: workit_protocol::Input) -> Effect {
+    Effect::Send { sandbox, input }
+}
+
+/// What the TUI does for what a sandbox's program did.
+fn effect(event: Event) -> Effect {
+    match event {
+        Event::Clipboard(text) => Effect::Copy(text),
+    }
+}
 /// How far up from the bottom of an agent's screen its prompt box may start.
 const PROMPT: usize = 12;
 
@@ -296,7 +319,10 @@ impl App {
         match response {
             Response::Overview(overview) => return self.show(overview),
             Response::Peeked { sandbox, screen } => self.peeked(sandbox, &screen),
-            Response::Screen { sandbox, frame } if self.interacting.as_ref() == Some(&sandbox) => self.screen = Some(frame),
+            Response::Screen { sandbox, frame, events } if self.interacting.as_ref() == Some(&sandbox) => {
+                self.screen = Some(frame);
+                return events.into_iter().map(effect).collect();
+            }
             Response::Closed(sandbox) if self.interacting.as_ref() == Some(&sandbox) => self.closed(),
             Response::Screen { .. } | Response::Closed(_) => {}
             Response::Opened { sandbox, work: Some(work) } => self.enter(sandbox, Some(work)),
@@ -382,6 +408,7 @@ impl App {
             Input::Tab(tab) => self.show_tab(tab),
             Input::Details => return self.open_details(),
             Input::Pick(by) => return self.pick(by),
+            Input::Go => return self.go(),
             Input::Scroll(by) => {
                 if let Some(details) = &mut self.details {
                     details.scroll = details.scroll.saturating_add_signed(by);
@@ -416,13 +443,18 @@ impl App {
                 self.dragging = None;
                 return moved.map(|(work, to)| self.move_to(work, to)).into_iter().collect();
             }
-            Input::Type(bytes) => {
+            Input::Key(key) => {
                 self.selection = None;
-                return self.interacting.clone().map(|sandbox| Effect::Type { sandbox, bytes }).into_iter().collect();
+                let Some(sandbox) = self.interacting.clone() else { return Vec::new() };
+                return vec![if (key.code, key.modifiers) == PASTE { Effect::PasteClipboard(sandbox) } else { send(sandbox, workit_protocol::Input::Key(key)) }];
             }
-            Input::Mouse(mouse) if self.screen.as_ref().is_some_and(|frame| !frame.mouse) => return self.select_text(mouse),
+            Input::Paste(text) => {
+                self.selection = None;
+                return self.interacting.clone().map(|sandbox| send(sandbox, workit_protocol::Input::Paste(text))).into_iter().collect();
+            }
+            Input::Mouse(mouse) if self.screen.as_ref().is_some_and(|frame| !frame.mouse) => return self.select_or_scroll(mouse),
             Input::Mouse(mouse) => {
-                return self.interacting.clone().map(|sandbox| Effect::Mouse { sandbox, mouse }).into_iter().collect();
+                return self.interacting.clone().map(|sandbox| send(sandbox, workit_protocol::Input::Mouse(mouse))).into_iter().collect();
             }
             Input::Switch(sandbox) => self.enter(sandbox, self.interacting_in.clone()),
             Input::OpenShell => return self.interacting_in.clone().map(Effect::OpenShell).into_iter().collect(),
@@ -434,13 +466,26 @@ impl App {
     /// Opens the selected Work's details, its own row picked on its graph.
     fn open_details(&mut self) -> Vec<Effect> {
         let Some(root) = self.selected_line().map(|line| line.id.clone()) else { return Vec::new() };
+        self.centre(root, BTreeMap::new())
+    }
+
+    /// Centres the details on the Work picked on their graph, keeping the
+    /// briefs fetched so far.
+    fn go(&mut self) -> Vec<Effect> {
+        let Some(picked) = self.picked().map(|line| line.id.clone()) else { return Vec::new() };
+        let Some(details) = self.details.take_if(|details| details.root != picked) else { return Vec::new() };
+        self.centre(picked, details.briefs)
+    }
+
+    /// Shows the details centred on `root`, its own row picked on its graph.
+    fn centre(&mut self, root: String, briefs: BTreeMap<String, Brief>) -> Vec<Effect> {
         let row = self.graph_rows(&root).iter().position(|line| line.id == root).unwrap_or(0);
-        self.details = Some(Details { root: root.clone(), row, briefs: BTreeMap::new(), column: 0, scroll: 0 });
+        self.details = Some(Details { root: root.clone(), row, briefs, column: 0, scroll: 0 });
         vec![Effect::Show(root)]
     }
 
-    /// The Works down the graph around `root`, one a row, so a Work met
-    /// twice is there twice.
+    /// The Works down the graph around `root`, one a row, so a Work in
+    /// both its history and its dependencies is there twice.
     fn graph_rows(&self, root: &str) -> Vec<&Line> {
         graph(&self.lines, root).into_iter().flat_map(|(_, nodes)| nodes).map(|node| node.line).collect()
     }
@@ -520,12 +565,17 @@ impl App {
         (self.interacting, self.interacting_in, self.screen, self.selection) = (Some(sandbox), work, None, None);
     }
 
-    /// The left button selects text as a terminal does, where the program
-    /// left the mouse alone: a press starts over, a drag stretches it, and
-    /// letting go copies it. A click selects nothing.
-    fn select_text(&mut self, mouse: Mouse) -> Vec<Effect> {
+    /// Where the program left the mouse alone, the wheel scrolls back
+    /// through what left its screen, and the left button selects text as a
+    /// terminal does: a press starts over, a drag stretches it, and letting
+    /// go copies it. A click selects nothing.
+    fn select_or_scroll(&mut self, mouse: Mouse) -> Vec<Effect> {
         let at = (mouse.col, mouse.row);
+        let sandbox = self.interacting.clone();
+        let scroll = |by| sandbox.map(|sandbox| send(sandbox, workit_protocol::Input::Scroll(by))).into_iter().collect();
         match (mouse.action, mouse.button) {
+            (_, Some(MouseButton::WheelUp)) => return scroll(-WHEEL),
+            (_, Some(MouseButton::WheelDown)) => return scroll(WHEEL),
             (MouseAction::Press, Some(MouseButton::Left)) => self.selection = Some((at, at)),
             (MouseAction::Motion, Some(MouseButton::Left)) => self.selection = self.selection.map(|(from, _)| (from, at)),
             (MouseAction::Release, _) => {
@@ -722,7 +772,7 @@ pub(crate) mod tests {
             row.resize(30, workit_protocol::Cell::default());
             row
         });
-        let screen = Frame { cols: 30, rows: text.len() as u16, cells: cells.collect(), cursor: None, mouse: false };
+        let screen = Frame { cols: 30, rows: text.len() as u16, cells: cells.collect(), cursor: None, mouse: false, links: Vec::new(), scrolled: 0 };
         let mut app = app();
         app.receive(Response::Peeked { sandbox: "x".into(), screen });
         let said = ["● Fixed the test.", "The store test races.", "Shall I fix it?"].map(String::from).to_vec();
@@ -861,6 +911,22 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn going_to_a_picked_work_centres_the_details_on_it_and_keeps_the_briefs_fetched() {
+        let mut app = related();
+        showing(&mut app, "todo", brief(&[]));
+        assert_eq!(app.update(Input::Go), [], "the Work they are centred on already");
+
+        app.update(Input::Pick(-1));
+        app.receive(Response::Brief { work: "work".into(), brief: brief(&[]) });
+        assert_eq!(app.update(Input::Go), [Effect::Show("work".into())]);
+        let details = app.details.as_ref().unwrap();
+        assert_eq!((details.root.as_str(), details.column, details.scroll), ("work", 0, 0));
+        assert_eq!(app.picked().map(|line| line.id.as_str()), Some("work"), "its own row picked");
+        assert_eq!(details.briefs.keys().collect::<Vec<_>>(), ["todo", "work"]);
+        assert_eq!(app.selected.as_deref(), Some("todo"), "the list keeps its selection");
+    }
+
+    #[test]
     fn details_turn_from_the_graph_through_the_brief_and_its_documents_and_stop_at_either_end() {
         let mut app = app();
         showing(&mut app, "todo", brief(&["report.md", "repro.sh"]));
@@ -938,7 +1004,7 @@ pub(crate) mod tests {
         let mut app = app();
         app.enter("x-long".into(), Some("long".into()));
         let cells = "hello world".chars().map(|text| workit_protocol::Cell { text: text.into(), ..Default::default() }).collect();
-        app.screen = Some(Frame { cols: 11, rows: 1, cells, cursor: None, mouse: false });
+        app.screen = Some(Frame { cols: 11, rows: 1, cells, cursor: None, mouse: false, links: Vec::new(), scrolled: 0 });
         let left = |action, col| Input::Mouse(Mouse { action, button: Some(MouseButton::Left), col, row: 0 });
         let release = |col| Input::Mouse(Mouse { action: MouseAction::Release, button: None, col, row: 0 });
 
@@ -946,14 +1012,38 @@ pub(crate) mod tests {
         assert_eq!(app.update(left(MouseAction::Motion, 10)), []);
         assert_eq!(app.update(release(10)), [Effect::Copy("world".into())]);
         assert_eq!(app.selection, Some(((6, 0), (10, 0))), "it stays lit");
-        app.update(Input::Type(b"x".to_vec()));
+        app.update(Input::Key(Key::new(workit_protocol::KeyCode::Char('x'))));
         assert_eq!(app.selection, None, "typing clears it");
 
         app.update(left(MouseAction::Press, 3));
         assert_eq!(app.update(release(3)), [], "a click copies nothing");
 
         app.screen.as_mut().unwrap().mouse = true;
-        assert!(matches!(app.update(left(MouseAction::Press, 3))[..], [Effect::Mouse { .. }]), "the program's own");
+        assert!(matches!(app.update(left(MouseAction::Press, 3))[..], [Effect::Send { input: workit_protocol::Input::Mouse(_), .. }]), "the program's own");
+    }
+
+    #[test]
+    fn in_a_sandbox_what_a_person_does_goes_to_it_and_what_its_program_did_comes_back() {
+        use workit_protocol::{Input as Sent, KeyCode as Code};
+        let mut app = app();
+        app.enter("x-long".into(), Some("long".into()));
+        app.screen = Some(Frame { cols: 1, rows: 1, cells: vec![workit_protocol::Cell::default()], cursor: None, mouse: false, links: Vec::new(), scrolled: 0 });
+        let sent = |input| vec![Effect::Send { sandbox: "x-long".into(), input }];
+        let wheel = |button| Input::Mouse(Mouse { action: MouseAction::Press, button: Some(button), col: 0, row: 0 });
+
+        let shift_enter = Key::new(Code::Enter).modifiers(KeyModifiers::SHIFT);
+        assert_eq!(app.update(Input::Key(shift_enter)), sent(Sent::Key(shift_enter)));
+        assert_eq!(app.update(Input::Paste("a\nb".into())), sent(Sent::Paste("a\nb".into())));
+        let ctrl_v = Key::new(Code::Char('v')).modifiers(KeyModifiers::CTRL);
+        assert_eq!(app.update(Input::Key(ctrl_v)), [Effect::PasteClipboard("x-long".into())], "the clipboard, which may hold an image");
+        assert_eq!(app.update(wheel(MouseButton::WheelUp)), sent(Sent::Scroll(-WHEEL)), "back through what left the screen");
+        assert_eq!(app.update(wheel(MouseButton::WheelDown)), sent(Sent::Scroll(WHEEL)));
+        app.screen.as_mut().unwrap().mouse = true;
+        assert!(matches!(app.update(wheel(MouseButton::WheelUp))[..], [Effect::Send { input: Sent::Mouse(_), .. }]), "the program's own");
+
+        let frame = app.screen.clone().unwrap();
+        let events = vec![Event::Clipboard("copied".into())];
+        assert_eq!(app.receive(Response::Screen { sandbox: "x-long".into(), frame, events }), [Effect::Copy("copied".into())]);
     }
 
     #[test]
@@ -1038,10 +1128,11 @@ pub(crate) mod tests {
     fn a_late_screen_is_dropped_and_the_servers_news_leaves_a_notice_alone() {
         let mut app = app();
         app.enter("x-long".into(), Some("long".into()));
-        let frame = || Frame { cols: 1, rows: 1, cells: vec![workit_protocol::Cell::default()], cursor: None, mouse: false };
-        app.receive(Response::Screen { sandbox: "x-short".into(), frame: frame() });
+        let frame = || Frame { cols: 1, rows: 1, cells: vec![workit_protocol::Cell::default()], cursor: None, mouse: false, links: Vec::new(), scrolled: 0 };
+        let copied = || vec![Event::Clipboard("late".into())];
+        assert_eq!(app.receive(Response::Screen { sandbox: "x-short".into(), frame: frame(), events: copied() }), []);
         assert_eq!(app.screen, None, "a sandbox no one interacts with");
-        app.receive(Response::Screen { sandbox: "x-long".into(), frame: frame() });
+        app.receive(Response::Screen { sandbox: "x-long".into(), frame: frame(), events: Vec::new() });
         assert!(app.screen.is_some());
 
         app.receive(Response::Refused("refused".into()));
