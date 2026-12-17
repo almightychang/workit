@@ -14,13 +14,16 @@ use std::time::{Duration, Instant};
 
 use base64::Engine;
 use ratatui::DefaultTerminal;
-use ratatui::crossterm::event::{self, DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste, EnableMouseCapture, Event};
-use ratatui::crossterm::execute;
+use ratatui::crossterm::event::{
+    self, DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste, EnableMouseCapture, Event, KeyboardEnhancementFlags, PopKeyboardEnhancementFlags,
+    PushKeyboardEnhancementFlags,
+};
+use ratatui::crossterm::{execute, terminal};
 use tokio::sync::{mpsc, watch};
 use tokio::task::AbortHandle;
 use tokio::time::{MissedTickBehavior, interval};
 use workit_core::Agent;
-use workit_protocol::{Ask, Command, Reply};
+use workit_protocol::{Ask, Command, ImageKind, Input, Key, KeyCode, KeyModifiers, Reply};
 use workit_tui::{App, Effect, Problem, Response, Subscription, view};
 
 use crate::client::{Link, Server, unexpected};
@@ -35,12 +38,20 @@ pub fn run(home: &Path) -> io::Result<u8> {
     let build = Server::connect(home, false)?.build();
     let problems = doctor::problems();
     let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build()?;
-    let mut terminal = ratatui::init();
+    let mut screen = ratatui::init();
     execute!(io::stdout(), EnableMouseCapture, EnableBracketedPaste)?;
+    // A terminal that tells keys apart, Shift-Enter from Enter, is asked to.
+    let keys_apart = terminal::supports_keyboard_enhancement().unwrap_or(false);
+    if keys_apart {
+        execute!(io::stdout(), PushKeyboardEnhancementFlags(KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES))?;
+    }
     let ran = runtime.block_on(async {
         let (shell, rx) = Shell::new(home, build);
-        drive(&mut terminal, shell, rx, problems).await
+        drive(&mut screen, shell, rx, problems).await
     });
+    if keys_apart {
+        execute!(io::stdout(), PopKeyboardEnhancementFlags)?;
+    }
     execute!(io::stdout(), DisableMouseCapture, DisableBracketedPaste)?;
     ratatui::restore();
     ran.map(|()| 0)
@@ -168,8 +179,15 @@ impl Shell {
                 write!(io::stdout(), "\x1b]52;c;{encoded}\x07")?;
                 io::stdout().flush()?;
             }
-            Effect::Type { sandbox, bytes } => self.typing.send(Ask::Input { sandbox, bytes }).map_err(|_| closed())?,
-            Effect::Mouse { sandbox, mouse } => self.typing.send(Ask::Mouse { sandbox, mouse }).map_err(|_| closed())?,
+            Effect::Send { sandbox, input } => self.typing.send(Ask::Send { sandbox, input }).map_err(|_| closed())?,
+            Effect::PasteClipboard(sandbox) => {
+                let typing = self.typing.clone();
+                self.spawn(async move {
+                    let pasted = tokio::task::spawn_blocking(clipboard_image).await.map_err(io::Error::other)?;
+                    let input = pasted.map_or(Input::Key(Key::new(KeyCode::Char('v')).modifiers(KeyModifiers::CTRL)), |(bytes, kind)| Input::Image { bytes, kind });
+                    typing.send(Ask::Send { sandbox, input }).map_err(|_| io::Error::other("the TUI stopped typing"))
+                });
+            }
             Effect::Launch(work) => self.ask(Ask::Launch { agent: work.clone() }, |reply| opened(reply, Some(work))),
             Effect::LaunchDesk => self.ask(Ask::Launch { agent: Agent::Desk.to_string() }, |reply| opened(reply, None)),
             Effect::OpenShell(work) => self.ask(Ask::OpenShell { work: work.clone() }, |reply| opened(reply, Some(work))),
@@ -223,6 +241,9 @@ async fn follow(
     size: watch::Receiver<(u16, u16)>,
 ) -> io::Result<()> {
     let mut link = link.await?;
+    // Where the screen's events are read from; none on the first look, so
+    // what a program did before the person came reaches no one.
+    let mut since = None;
     let mut every = interval(if matches!(subscription, Subscription::Screen(_)) { SCREEN_EVERY } else { OVERVIEW_EVERY });
     every.set_missed_tick_behavior(MissedTickBehavior::Delay);
     loop {
@@ -240,8 +261,11 @@ async fn follow(
             },
             Subscription::Screen(sandbox) => {
                 let (cols, rows) = *size.borrow();
-                match link.ask(Ask::Screen { sandbox: sandbox.clone(), cols, rows }).await? {
-                    Reply::Screen(frame) => Response::Screen { sandbox: sandbox.clone(), frame },
+                match link.ask(Ask::Screen { sandbox: sandbox.clone(), cols, rows, since }).await? {
+                    Reply::View(view) => {
+                        since = Some(view.next);
+                        Response::Screen { sandbox: sandbox.clone(), frame: view.frame, events: view.events }
+                    }
                     Reply::Refused(_) => {
                         let _ = tx.send(Ok(Response::Closed(sandbox.clone())));
                         return Ok(());
@@ -254,6 +278,29 @@ async fn follow(
             return Ok(());
         }
     }
+}
+
+/// The tools that read the clipboard on a Linux desktop, Wayland's then
+/// X's: how each lists what the clipboard offers, and how it reads one kind.
+const CLIPBOARDS: [(&str, &[&str], &[&str]); 2] = [
+    ("wl-paste", &["--list-types"], &["--type"]),
+    ("xclip", &["-selection", "clipboard", "-o", "-t", "TARGETS"], &["-selection", "clipboard", "-o", "-t"]),
+];
+
+/// The image on the person's clipboard, if it holds one, read by whichever
+/// tool this desktop has.
+fn clipboard_image() -> Option<(Vec<u8>, ImageKind)> {
+    CLIPBOARDS.into_iter().find_map(|(tool, list, read)| {
+        let offered = String::from_utf8(output(tool, list)?).ok()?;
+        let kind = ImageKind::ALL.into_iter().find(|kind| offered.lines().any(|offer| offer.trim() == kind.mime()))?;
+        let bytes = output(tool, &[read, &[kind.mime()]].concat())?;
+        (!bytes.is_empty()).then_some((bytes, kind))
+    })
+}
+
+fn output(tool: &str, args: &[&str]) -> Option<Vec<u8>> {
+    let ran = std::process::Command::new(tool).args(args).stdin(std::process::Stdio::null()).stderr(std::process::Stdio::null()).output().ok()?;
+    ran.status.success().then_some(ran.stdout)
 }
 
 fn opened(reply: Reply, work: Option<String>) -> io::Result<Option<Response>> {

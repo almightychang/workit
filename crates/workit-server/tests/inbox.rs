@@ -17,7 +17,7 @@ fn a_restarted_server_finds_the_inbox_as_it_was() {
     workit.reported(sandbox.clone(), ProgramStatus::Done).unwrap();
     let came = workit.load().unwrap().inbox[&id].clone();
     assert!(!came.seen);
-    workit.screen(&sandbox, 80, 24).unwrap();
+    workit.screen(&sandbox, 80, 24, None).unwrap();
     drop(workit);
 
     let mut workit = start(&dir);

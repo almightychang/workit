@@ -1,7 +1,10 @@
 //! Draws the TUI. Where each Work's row lands is worked out once, in
 //! `layout`, so drawing and clicking agree.
 
+use std::num::NonZeroU16;
+
 use ratatui::Frame as Screen;
+use ratatui::buffer::CellDiffOption;
 use ratatui::layout::{Constraint, Layout as Split, Margin, Position, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::symbols::scrollbar;
@@ -113,7 +116,7 @@ pub fn draw(screen: &mut Screen, app: &App, tick: usize) {
 /// The Desk, in place of the list, as a view of its own.
 fn draw_desk(screen: &mut Screen, app: &App) {
     let [_, _, foot] = areas(screen.area());
-    let block = Block::bordered().border_type(BorderType::Rounded).border_style(Style::new().fg(Color::Cyan)).title(" Desk ");
+    let block = Block::bordered().border_type(BorderType::Rounded).border_style(Style::new().fg(Color::Cyan)).title(" Desk ").title(scrolled(app));
     if let Some(frame) = &app.screen {
         paint(screen, frame, sandbox_area(app, screen.area()), app.selection);
     }
@@ -632,7 +635,7 @@ fn draw_interacting(screen: &mut Screen, app: &App, tick: usize) {
     let line = app.interacting_in.as_ref().and_then(|work| app.lines.iter().find(|line| &line.id == work));
     let is_agent = line.and_then(|line| line.agent.as_ref()).is_some_and(|agent| agent.sandbox == sandbox);
     let name = if is_agent { " agent " } else { " shell " };
-    let block = Block::bordered().border_type(BorderType::Rounded).title(Span::styled(name, Style::new().add_modifier(Modifier::BOLD)));
+    let block = Block::bordered().border_type(BorderType::Rounded).title(Span::styled(name, Style::new().add_modifier(Modifier::BOLD))).title(scrolled(app));
     screen.render_widget(block, frame_box);
     if let Some(line) = line {
         draw_sidebar(screen, app, line, tick);
@@ -643,6 +646,14 @@ fn draw_interacting(screen: &mut Screen, app: &App, tick: usize) {
     };
     let bar = Text::from([named, vec![Span::styled("[^Space ^]] back", DIM)]].concat());
     screen.render_widget(bar.style(Style::new().bg(Color::Rgb(22, 27, 34))), foot);
+}
+
+/// How many lines back the sandbox's screen is scrolled, for the right of
+/// its box's title; nothing at its latest output.
+fn scrolled(app: &App) -> Text<'static> {
+    let lines = app.screen.as_ref().map_or(0, |frame| frame.scrolled);
+    let back = (lines > 0).then(|| Span::styled(format!(" ↑{lines} "), bold(TARGET)));
+    Text::from(back.into_iter().collect::<Vec<_>>()).right_aligned()
 }
 
 /// The Work's sandboxes, the one a person is in lit, and a new shell.
@@ -664,7 +675,7 @@ fn draw_sidebar(screen: &mut Screen, app: &App, line: &Line, tick: usize) {
 }
 
 /// Copies a sandbox's frame into the screen, cell by cell, the cells a
-/// person selected reversed.
+/// person selected reversed and a linked cell a link the terminal opens.
 fn paint(screen: &mut Screen, frame: &Frame, area: Rect, selection: Option<((u16, u16), (u16, u16))>) {
     let selected = |x: u16, y: u16| {
         selection.is_some_and(|(from, to)| {
@@ -697,7 +708,18 @@ fn paint(screen: &mut Screen, frame: &Frame, area: Rect, selection: Option<((u16
             }
         }
         let symbol = if cell.text.is_empty() { " " } else { cell.text.as_str() };
-        buffer[(area.x + x, area.y + y)].set_symbol(symbol).set_style(style);
+        let drawn = &mut buffer[(area.x + x, area.y + y)];
+        drawn.set_style(style);
+        match cell.link.and_then(|at| frame.links.get(usize::from(at))) {
+            Some(uri) => {
+                let wide = frame.cells.get(at + 1).is_some_and(|next| next.spacer);
+                let width = NonZeroU16::MIN.saturating_add(u16::from(wide));
+                drawn.set_symbol(&format!("\x1b]8;;{uri}\x1b\\{symbol}\x1b]8;;\x1b\\")).set_diff_option(CellDiffOption::ForcedWidth(width));
+            }
+            None => {
+                drawn.set_symbol(symbol);
+            }
+        }
     }
     if let Some((x, y)) = frame.cursor.filter(|(x, y)| *x < area.width && *y < area.height) {
         screen.set_cursor_position(Position { x: area.x + x, y: area.y + y });

@@ -1,0 +1,17 @@
+id: sandbox-io-named-whole
+language: rust
+severity: error
+message: what passes between a sandbox and a person is matched variant by variant, so a new one cannot slip past either end
+rule:
+  kind: match_block
+  all:
+    - has:
+        kind: match_arm
+        has:
+          kind: match_pattern
+          regex: ^(Event::Clipboard|Input::(Image|Scroll))\b
+    - has:
+        kind: match_arm
+        has:
+          kind: match_pattern
+          regex: ^_$
