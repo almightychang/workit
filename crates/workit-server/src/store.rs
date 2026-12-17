@@ -283,8 +283,8 @@ fn read(connection: &Connection) -> Result<State, Error> {
 }
 
 fn inbox(connection: &Connection) -> Result<Inbox, Error> {
-    let mut inbox: Inbox = rows(connection, "SELECT work, at, said, finished FROM inbox", |row| {
-        Ok((parsed(row, 0)?, Notice { at: parsed(row, 1)?, said: row.get(2)?, finished: row.get(3)?, updates: Vec::new() }))
+    let mut inbox: Inbox = rows(connection, "SELECT work, updated, finished FROM inbox", |row| {
+        Ok((parsed(row, 0)?, Notice { updated: parsed(row, 1)?, finished: row.get(2)?, updates: Vec::new() }))
     })?;
     let updates: Vec<(WorkId, Url, Change)> = rows(connection, "SELECT work, thread, change FROM inbox_updates ORDER BY rowid", |row| {
         Ok((parsed(row, 0)?, text(row, 1)?, parsed(row, 2)?))
@@ -415,9 +415,9 @@ fn write(transaction: &Transaction, before: &State, after: &State) -> Result<(),
     }
     for (work, notice) in changed(&before.inbox, &after.inbox) {
         transaction.execute(
-            "INSERT INTO inbox (work, at, said, finished) VALUES (?1, ?2, ?3, ?4)
-             ON CONFLICT (work) DO UPDATE SET at = excluded.at, said = excluded.said, finished = excluded.finished",
-            params![work.to_string(), notice.at.to_string(), notice.said, notice.finished],
+            "INSERT INTO inbox (work, updated, finished) VALUES (?1, ?2, ?3)
+             ON CONFLICT (work) DO UPDATE SET updated = excluded.updated, finished = excluded.finished",
+            params![work.to_string(), notice.updated.to_string(), notice.finished],
         )?;
         for (thread, change) in &notice.updates {
             execute("INSERT INTO inbox_updates (work, thread, change) VALUES (?1, ?2, ?3)", &[&work.to_string(), &thread.to_string(), &change.to_string()])?;
@@ -544,9 +544,9 @@ mod tests {
         drop(connection);
 
         let store = Store::open(&path).unwrap();
-        let notices: Vec<(String, bool, bool, usize)> =
-            inbox(&store.connection).unwrap().into_iter().map(|(work, notice)| (work.to_string(), notice.said, notice.finished, notice.updates.len())).collect();
-        assert_eq!(notices, [("a".into(), true, false, 0), ("b".into(), false, true, 1)]);
+        let notices: Vec<(String, bool, usize)> =
+            inbox(&store.connection).unwrap().into_iter().map(|(work, notice)| (work.to_string(), notice.finished, notice.updates.len())).collect();
+        assert_eq!(notices, [("a".into(), false, 0), ("b".into(), true, 1)]);
     }
 
     #[test]

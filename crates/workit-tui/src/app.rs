@@ -681,7 +681,7 @@ pub(crate) mod tests {
         let workspace = agent.map(|_| Workspace { sandboxes: 1, cpu: None, memory: None, disk: None });
         let conversation = agent.is_some();
         let waits = agent.filter(|(status, _)| *status != ProgramStatus::Working);
-        let inbox = waits.map(|(_, ago)| Notice { ago, said: true, finished: false, updates: Vec::new() });
+        let inbox = waits.map(|(_, ago)| Notice { ago, finished: false, updates: Vec::new() });
         let agent = agent.map(|status| Agent { sandbox: format!("x-{id}"), program: "claude".into(), running: 0, status: Some(Report { status: status.0, ago: status.1, seen: false }) });
         Line { id: id.into(), project: "p".into(), status, title: id.into(), blocked: false, blocked_by: Vec::new(), derives_from: Vec::new(), workspace, conversation, agent, shells: Vec::new(), inbox, threads: Vec::new() }
 
@@ -734,7 +734,7 @@ pub(crate) mod tests {
         let mut app = app();
         let todo = app.lines.iter_mut().find(|line| line.id == "todo").unwrap();
         todo.status = Status::Done;
-        todo.inbox = Some(Notice { ago: 0, said: false, finished: true, updates: Vec::new() });
+        todo.inbox = Some(Notice { ago: 0, finished: true, updates: Vec::new() });
         let later = app.lines.iter_mut().find(|line| line.id == "later").unwrap();
         later.blocked_by = vec!["todo".into()];
         assert_eq!(app.unblocked_by("todo").iter().map(|line| line.id.as_str()).collect::<Vec<_>>(), ["later"]);

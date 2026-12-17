@@ -220,8 +220,6 @@ pub struct Thread {
 pub struct Notice {
     /// Seconds since the latest news came.
     pub ago: u64,
-    /// Its agent ended a turn, so it has something to say.
-    pub said: bool,
     /// The forge finished the Work.
     pub finished: bool,
     /// What changed on its threads: each thread's address, and the change.

@@ -103,7 +103,7 @@ impl Action {
             }
             Action::TurnEnded { sandbox, at } => {
                 if let Some(work) = work_of(state, &sandbox) {
-                    inbox::notify(&mut state.inbox, work, News::Said, at);
+                    inbox::notify(&mut state.inbox, work, News::TurnEnded, at);
                 }
             }
             Action::Tell { work, updates, at } => {

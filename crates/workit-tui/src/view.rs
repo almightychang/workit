@@ -1008,7 +1008,7 @@ mod tests {
             line.title = format!("{} title", line.id);
         }
         let work = app.lines.iter_mut().find(|line| line.id == "work").unwrap();
-        work.inbox = Some(Notice { ago: 0, said: false, finished: false, updates: Vec::new() });
+        work.inbox = Some(Notice { ago: 0, finished: false, updates: Vec::new() });
         app.update(Input::Tab(Tab::Inbox));
         app.selected = None;
         let buffer = drawn(&app);

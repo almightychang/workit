@@ -20,11 +20,11 @@ fn a_work_comes_in_when_its_agent_ends_a_turn_and_goes_once_a_person_sees_it() {
     workit.input(&sandbox, b"printf '\\033]7501;state=working\\007\\033]7501;state=done\\007'\r".to_vec()).unwrap();
     assert_eq!(turn_ended(&mut workit), Some(sandbox.clone()), "the terminal hears the turn end");
     workit.turn_ended(sandbox).unwrap();
-    assert!(workit.load().unwrap().inbox[&id].said);
+    assert!(workit.load().unwrap().inbox.contains_key(&id));
     drop(workit);
 
     let mut workit = start(&dir);
-    assert!(workit.load().unwrap().inbox[&id].said, "a restart keeps it");
+    assert!(workit.load().unwrap().inbox.contains_key(&id), "a restart keeps it");
     let resumed = workit.load().unwrap().running[&Agent::Work(id.clone())].clone();
     workit.screen(&resumed, 80, 24).unwrap();
     assert!(workit.load().unwrap().inbox.is_empty(), "seeing the agent checks it");

@@ -16,9 +16,7 @@ pub type Inbox = BTreeMap<WorkId, Notice>;
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Notice {
     /// When the latest news came.
-    pub at: Timestamp,
-    /// Its agent ended a turn, so it has something to say.
-    pub said: bool,
+    pub updated: Timestamp,
     /// The forge finished the Work.
     pub finished: bool,
     pub updates: Vec<(Url, Change)>,
@@ -26,7 +24,8 @@ pub struct Notice {
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum News {
-    Said,
+    /// Its agent ended a turn, so it has something to say.
+    TurnEnded,
     Changed(Vec<(Url, Change)>),
     Finished(Vec<(Url, Change)>),
 }
@@ -34,9 +33,9 @@ pub enum News {
 /// The Work has news for a person, beside what they have not checked yet.
 pub fn notify(inbox: &mut Inbox, work: WorkId, news: News, now: Timestamp) {
     let notice = inbox.entry(work).or_default();
-    notice.at = now;
+    notice.updated = now;
     match news {
-        News::Said => notice.said = true,
+        News::TurnEnded => {}
         News::Changed(updates) => notice.updates.extend(updates),
         News::Finished(updates) => {
             notice.finished = true;
@@ -72,14 +71,14 @@ mod tests {
     #[test]
     fn news_gathers_on_a_work_until_a_person_dismisses_it() {
         let mut inbox = Inbox::new();
-        notify(&mut inbox, "a".into(), News::Said, at(1));
+        notify(&mut inbox, "a".into(), News::TurnEnded, at(1));
         notify(&mut inbox, "a".into(), News::Changed(vec![failed()]), at(2));
         notify(&mut inbox, "a".into(), News::Finished(vec![merged()]), at(3));
-        assert_eq!(inbox[&WorkId::from("a")], Notice { at: at(3), said: true, finished: true, updates: vec![failed(), merged()] }, "a finish keeps what came before it");
+        assert_eq!(inbox[&WorkId::from("a")], Notice { updated: at(3), finished: true, updates: vec![failed(), merged()] }, "a finish keeps what came before it");
 
         assert!(dismiss(&mut inbox, &"a".into()));
         assert!(!dismiss(&mut inbox, &"a".into()));
-        notify(&mut inbox, "a".into(), News::Said, at(4));
-        assert_eq!(inbox[&WorkId::from("a")], Notice { at: at(4), said: true, ..Notice::default() }, "news after a dismissal comes in alone");
+        notify(&mut inbox, "a".into(), News::TurnEnded, at(4));
+        assert_eq!(inbox[&WorkId::from("a")], Notice { updated: at(4), ..Notice::default() }, "news after a dismissal comes in alone");
     }
 }

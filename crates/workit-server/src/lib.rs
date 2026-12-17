@@ -270,8 +270,7 @@ impl Workit {
                 agent,
                 shells: state.shells_of(id).map(ToString::to_string).collect(),
                 inbox: state.inbox.get(id).map(|notice| Notice {
-                    ago: Timestamp::now().duration_since(notice.at).as_secs().max(0).unsigned_abs(),
-                    said: notice.said,
+                    ago: Timestamp::now().duration_since(notice.updated).as_secs().max(0).unsigned_abs(),
                     finished: notice.finished,
                     updates: notice.updates.iter().map(|(thread, change)| (thread.to_string(), change.clone())).collect(),
                 }),
