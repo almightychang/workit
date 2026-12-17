@@ -57,6 +57,24 @@ fn a_sandbox_writes_only_to_its_workspace() {
 }
 
 #[test]
+fn a_sandbox_sees_the_hosts_gpus() {
+    let gpus: Vec<&str> = ["/dev/nvidiactl", "/dev/kfd", "/dev/dri"].into_iter().filter(|device| std::path::Path::new(device).exists()).collect();
+    if gpus.is_empty() {
+        return eprintln!("this host has no GPU to see");
+    }
+    let dir = workdir();
+    let (mut workit, id) = active_work(&dir);
+    let sandbox = SandboxId::from("x1");
+    workit.request(Action::OpenShell { sandbox: sandbox.clone(), work: id.clone() }).unwrap();
+
+    let command = format!("ls -d {} && echo seen-$((40 + 2))\r", gpus.join(" "));
+    workit.terminal(&sandbox).unwrap().handle.input(command.into_bytes());
+
+    let text = wait_for_screen(&workit, &sandbox, "seen-42");
+    assert!(text.contains("seen-42"), "{text}");
+}
+
+#[test]
 fn a_program_reports_its_status_and_has_its_question_answered() {
     let dir = workdir();
     let (mut workit, id) = active_work(&dir);
