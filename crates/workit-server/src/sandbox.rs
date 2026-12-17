@@ -156,10 +156,24 @@ fn path_with_workit() -> String {
     own.into_iter().chain(std::env::var("PATH").ok()).collect::<Vec<_>>().join(":")
 }
 
+/// The names under /dev of GPU devices: NVIDIA's, AMD's compute, and the
+/// render nodes every vendor's driver makes.
+const GPUS: [&str; 3] = ["nvidia", "kfd", "dri"];
+
+/// The host's GPU devices, looked up at each start: their number differs
+/// between hosts, and some appear only once a program first uses the GPU.
+fn gpu_devices() -> Vec<String> {
+    let names = std::fs::read_dir("/dev").into_iter().flatten().flatten().filter_map(|entry| entry.file_name().into_string().ok());
+    names.filter(|name| GPUS.iter().any(|gpu| name.starts_with(gpu))).map(|name| format!("/dev/{name}")).collect()
+}
+
 fn bwrap(sandbox: &SandboxId, mounts: &Mounts, program: &[String]) -> CommandBuilder {
     let Mounts { workspace, git, home, server } = mounts;
     let mut command = CommandBuilder::new("bwrap");
     command.args(["--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc", "--tmpfs", "/tmp"]);
+    for device in gpu_devices() {
+        command.args(["--dev-bind", &device, &device]);
+    }
     command.args(["--unshare-pid", "--die-with-parent"]);
     command.args(["--bind", workspace, workspace]);
     command.args(["--ro-bind", server, server]);
