@@ -213,6 +213,8 @@ pub struct App {
     desk_asked: bool,
     pub tab: Tab,
     pub selected: Option<String>,
+    /// Where the selected Work is in the list shown, kept for when it leaves.
+    row: usize,
     /// The sandbox a person interacts with, a Work's agent or the Desk, and
     /// its last frame.
     pub interacting: Option<String>,
@@ -601,7 +603,7 @@ impl App {
     }
 
     fn show_tab(&mut self, tab: Tab) {
-        self.tab = tab;
+        (self.tab, self.row) = (tab, 0);
         self.step_vertical(0);
     }
 
@@ -639,7 +641,13 @@ impl App {
     }
 
     fn step_vertical(&mut self, by: isize) {
-        let list: Vec<&Line> = match self.tab {
+        let to = step(&self.list(), self.selected.as_deref(), self.row, by);
+        self.select(to);
+    }
+
+    /// The Works up and down move through on the tab shown.
+    fn list(&self) -> Vec<&Line> {
+        match self.tab {
             Tab::Inbox => self.inbox(),
             Tab::Agents => self.all(),
             Tab::Works => {
@@ -648,8 +656,7 @@ impl App {
                 let at = self.column_of_selected(&columns).or(first).unwrap_or(0);
                 columns.into_iter().nth(at).unwrap_or_default()
             }
-        };
-        self.select(step(&list, self.selected.as_deref(), by));
+        }
     }
 
     fn step_column(&mut self, by: isize) {
@@ -671,6 +678,7 @@ impl App {
     /// Selects the Work, sliding the open Works columns just enough to show it.
     fn select(&mut self, work: Option<String>) {
         self.selected = work;
+        self.row = self.list().iter().position(|line| Some(&line.id) == self.selected.as_ref()).unwrap_or(self.row);
         if let Some(at) = self.active_column() {
             self.first_open = self.first_open.clamp((at + 1).saturating_sub(OPEN), at);
         }
@@ -712,12 +720,13 @@ pub fn report(line: &Line) -> Option<Report> {
     line.agent.as_ref().and_then(|agent| agent.status)
 }
 
-/// The id `by` places from `from` in `list`, staying inside it.
-fn step(list: &[&Line], from: Option<&str>, by: isize) -> Option<String> {
-    let at = from.and_then(|id| list.iter().position(|line| line.id == id));
-    let to = match at {
-        Some(at) => (at as isize + by).clamp(0, list.len() as isize - 1),
-        None => 0,
+/// The id `by` places from `from` in `list`, staying inside it; the one at
+/// `row` once `from` has left it.
+fn step(list: &[&Line], from: Option<&str>, row: usize, by: isize) -> Option<String> {
+    let last = list.len() as isize - 1;
+    let to = match from.and_then(|id| list.iter().position(|line| line.id == id)) {
+        Some(at) => (at as isize + by).clamp(0, last),
+        None => (row as isize).min(last),
     };
     list.get(usize::try_from(to).ok()?).map(|line| line.id.clone())
 }
@@ -800,6 +809,27 @@ pub(crate) mod tests {
     /// What the key does on the selected Work, routed as a terminal's would be.
     fn press(app: &mut App, key: KeyCode) -> Vec<Effect> {
         app.act_for(key).map(|act| app.update(Input::Act(act))).unwrap_or_default()
+    }
+
+    #[test]
+    fn a_work_leaving_the_inbox_leaves_the_cursor_where_it_was() {
+        let mut app = app();
+        app.lines = [("a", 1), ("b", 2), ("c", 3), ("d", 4)].map(|(id, ago)| line(id, Status::Processing, Some((ProgramStatus::Done, ago)))).into();
+        let leave = |app: &mut App, work: &str| {
+            let works = app.lines.iter().cloned().map(|line| if line.id == work { Line { inbox: None, ..line } } else { line }).collect();
+            app.receive(Response::Overview(Overview { desk: None, works }));
+            app.selected.clone()
+        };
+        app.update(Input::Down);
+        app.update(Input::Down);
+        assert_eq!(leave(&mut app, "b").as_deref(), Some("c"), "the one below takes its row");
+        app.update(Input::Down);
+        assert_eq!(leave(&mut app, "d").as_deref(), Some("c"), "the last gives way to the one above");
+
+        let news = app.lines.iter_mut().find(|line| line.id == "a").unwrap();
+        news.inbox.as_mut().unwrap().ago = 9;
+        app.receive(Response::Overview(Overview { desk: None, works: app.lines.clone() }));
+        assert_eq!(app.selected.as_deref(), Some("c"), "a Work still there keeps the cursor as the list reorders");
     }
 
     #[test]
