@@ -222,11 +222,15 @@ impl Workit {
             started.push(self.sandboxes.start(sandbox, &mounts, &command)?);
         }
         let closed: Vec<SandboxId> = changed(&open, &was_open).map(|(sandbox, _)| sandbox.clone()).collect();
-        let ended: Vec<WorkId> = before.workspaces.difference(&after.workspaces).cloned().collect();
+        let ended: Vec<(String, WorkId)> = before
+            .workspaces
+            .difference(&after.workspaces)
+            .map(|work| Ok((self.disk.clone_of(&before.work(work)?.project), work.clone())))
+            .collect::<Result<_, Error>>()?;
         pending.commit()?;
         started.into_iter().for_each(|started| self.sandboxes.keep(started));
         closed.iter().for_each(|sandbox| self.sandboxes.end(sandbox));
-        ended.into_iter().for_each(|work| self.workspaces.discard(work));
+        ended.into_iter().for_each(|(clone, work)| self.workspaces.discard(clone, work));
         Ok(())
     }
 
