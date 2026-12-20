@@ -17,6 +17,7 @@ pub fn log_line(line: std::fmt::Arguments) {
 pub mod claude;
 pub mod disk;
 mod event;
+mod limits;
 pub mod sandbox;
 mod serve;
 pub mod store;
@@ -33,10 +34,11 @@ use std::time::{Duration, Instant};
 
 use disk::Disk;
 use workit_core::{Agent, Refused, SandboxId, SessionId, State, Url, WorkId, refused};
+use limits::Limits;
 use usage::Meter;
 use workit_core::{Relation, RelationKind, Work};
 use jiff::Timestamp;
-use workit_protocol::{Frame, Input, Line, Notice, Overview, View, Workspace};
+use workit_protocol::{Frame, Input, Limit, Line, Notice, Overview, View, Workspace};
 use sandbox::{Programs, Sandboxes};
 use store::{Document, Latest, Seen, Store, Text, Version, changed};
 use terminal::Terminal;
@@ -114,6 +116,7 @@ pub struct Workit {
     sandboxes: Sandboxes,
     programs: Programs,
     meter: Meter,
+    limits: Limits,
     watcher: Watcher,
     inbox: Sender<Event>,
     events: Receiver<Event>,
@@ -135,7 +138,8 @@ impl Workit {
         let workspaces = Workspaces::new(disk.workspaces(), &state.workspaces, inbox.clone())?;
         let sandboxes = Sandboxes::new(inbox.clone());
         let watcher = Watcher::new(inbox.clone());
-        let mut workit = Workit { store, disk, workspaces, sandboxes, programs, meter: Meter::default(), watcher, inbox, events };
+        let limits = Limits::new(programs.claude.clone());
+        let mut workit = Workit { store, disk, workspaces, sandboxes, programs, meter: Meter::default(), limits, watcher, inbox, events };
         let sandboxes = state.running.into_keys().map(|agent| (agent, SandboxId::new())).collect();
         workit.request(Action::ServerRestarted { sandboxes })?;
         Ok(workit)
@@ -278,7 +282,16 @@ impl Workit {
             });
         }
         let desk = state.running.get(&Agent::Desk).map(|sandbox| self.agent(sandbox, &program)).transpose()?.flatten();
-        Ok(Overview { desk, works: lines })
+        Ok(Overview { desk, works: lines, limits: self.limits() })
+    }
+
+    /// The Claude account's limits as last answered, but those that reset
+    /// since, whose use is no longer known.
+    fn limits(&mut self) -> Option<Vec<Limit>> {
+        let now = Timestamp::now();
+        let unreset = self.limits.read()?.into_iter().filter(|window| window.resets.is_none_or(|resets| resets > now));
+        let resets_in = |resets: Timestamp| resets.duration_since(now).as_secs().unsigned_abs();
+        Some(unreset.map(|window| Limit { name: window.name, used: window.used, resets_in: window.resets.map(resets_in) }).collect())
     }
 
     /// The Work's brief as its latest version left it, and its documents,

@@ -8,6 +8,7 @@ use std::path::PathBuf;
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use jiff::Timestamp;
 use serde_json::Value;
 use workit_core::SessionId;
 
@@ -15,6 +16,7 @@ use workit_core::SessionId;
 const LOCK_PATIENCE: Duration = Duration::from_secs(5);
 
 /// The home whose `.claude.json` and `.claude/` Claude Code uses.
+#[derive(Clone)]
 pub struct Claude {
     pub home: PathBuf,
 }
@@ -39,6 +41,16 @@ impl Claude {
         let fresh = self.home.join(format!(".claude.json.tmp.workit.{}.{nanos}", std::process::id()));
         fs::write(&fresh, serde_json::to_vec_pretty(&json)?)?;
         fs::rename(&fresh, &config)
+    }
+
+    /// The token Claude Code signs in to claude.ai with, while it is good;
+    /// refreshing it is Claude Code's own.
+    pub fn token(&self, now: Timestamp) -> Option<String> {
+        let text = fs::read_to_string(self.home.join(".claude/.credentials.json")).ok()?;
+        let json: Value = serde_json::from_str(&text).ok()?;
+        let oauth = &json["claudeAiOauth"];
+        let expires = Timestamp::from_millisecond(oauth["expiresAt"].as_i64()?).ok()?;
+        (expires > now).then(|| oauth["accessToken"].as_str().map(str::to_owned)).flatten()
     }
 
     /// Whether Claude saved the conversation; it saves none until a message
@@ -92,6 +104,19 @@ mod tests {
         assert_eq!(json["projects"]["/r"]["allowedTools"][0], "x");
         assert_eq!((&json["projects"]["/r"]["hasTrustDialogAccepted"], &json["projects"]["/s"]["hasTrustDialogAccepted"]), (&Value::Bool(true), &Value::Bool(true)));
         assert!(!home.path().join(".claude.json.lock").exists(), "the lock is let go");
+    }
+
+    #[test]
+    fn a_token_is_read_only_while_it_is_good() {
+        let home = tempfile::tempdir().unwrap();
+        let claude = Claude { home: home.path().into() };
+        let now: Timestamp = "2026-12-20T00:00:00Z".parse().unwrap();
+        assert_eq!(claude.token(now), None, "Claude Code never signed in");
+        fs::create_dir_all(home.path().join(".claude")).unwrap();
+        let expires = now.as_millisecond() + 60_000;
+        fs::write(home.path().join(".claude/.credentials.json"), format!(r#"{{"claudeAiOauth":{{"accessToken":"t","expiresAt":{expires}}}}}"#)).unwrap();
+        assert_eq!(claude.token(now).as_deref(), Some("t"));
+        assert_eq!(claude.token(now + jiff::SignedDuration::from_mins(1)), None, "expired");
     }
 
     #[test]

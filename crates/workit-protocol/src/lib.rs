@@ -207,6 +207,20 @@ pub struct Overview {
     pub desk: Option<Agent>,
     /// The most recently changed first.
     pub works: Vec<Line>,
+    /// The usage limits of the Claude account agents share; none while
+    /// workit does not know them.
+    pub limits: Option<Vec<Limit>>,
+}
+
+/// A usage limit, as claude.ai last answered.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Limit {
+    /// What it limits, as `5h`, `7d` or `Fable 7d`.
+    pub name: String,
+    /// Percent of it used.
+    pub used: u16,
+    /// Seconds until it resets, if claude.ai said.
+    pub resets_in: Option<u64>,
 }
 
 /// A Work's brief as its latest version left it, and its documents.

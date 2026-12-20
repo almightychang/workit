@@ -3427,6 +3427,7 @@ dependencies = [
  "terminput",
  "thiserror 2.0.21",
  "tokio",
+ "ureq",
  "workit-core",
  "workit-forge",
  "workit-protocol",
