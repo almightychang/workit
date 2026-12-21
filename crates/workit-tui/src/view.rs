@@ -14,7 +14,7 @@ use ratatui::widgets::{
 };
 use workit_core::WorkId;
 use workit_core::work::Status;
-use workit_protocol::{Change, Checks, Frame, Line, Notice, Thread, ThreadState, Workspace, ordered};
+use workit_protocol::{Change, Checks, Frame, Limit, Line, Notice, Thread, ThreadState, Workspace, ordered};
 
 use crate::app::{App, Attention, COLUMNS, Details, OPEN, Tab, attention};
 use crate::landing;
@@ -49,6 +49,8 @@ struct Layout<'a> {
     panels: Vec<Panel<'a>>,
     /// Folded Works columns, each opening at its first Work when clicked.
     folds: Vec<Fold<'a>>,
+    /// The Claude account's limits, above the Agents.
+    limits: Option<Rect>,
 }
 
 /// A box of Works drawn as a table, scrolled to keep the selected one in
@@ -96,6 +98,9 @@ pub fn draw(screen: &mut Screen, app: &App, tick: usize) {
     let layout = layout(app, body);
     for panel in &layout.panels {
         draw_panel(screen, app, panel, tick);
+    }
+    if let Some(area) = layout.limits {
+        draw_limits(screen, app.limits.as_deref(), area);
     }
     let target = app.moving().map(|(_, to)| to);
     for fold in &layout.folds {
@@ -330,14 +335,18 @@ fn layout<'a>(app: &'a App, body: Rect) -> Layout<'a> {
         Tab::Inbox => {
             let mut inbox = panel("Inbox", None, app.inbox(), body);
             inbox.ruled = true;
-            Layout { panels: vec![inbox], folds: Vec::new() }
+            Layout { panels: vec![inbox], folds: Vec::new(), limits: None }
         }
-        Tab::Agents => Layout { panels: vec![panel("Agents", None, app.all(), body)], folds: Vec::new() },
+        Tab::Agents => {
+            let rows = app.limits.as_ref().map_or(1, Vec::len).max(1) as u16;
+            let [limits, agents] = Split::vertical([Constraint::Length(rows + 2), Constraint::Fill(1)]).areas(body);
+            Layout { panels: vec![panel("Agents", None, app.all(), agents)], folds: Vec::new(), limits: Some(limits) }
+        }
         Tab::Works => {
             let wide = |at: usize| (app.first_open..app.first_open + OPEN).contains(&at);
             let widths = (0..COLUMNS.len()).map(|at| if wide(at) { Constraint::Fill(1) } else { Constraint::Length(FOLDED) });
             let areas = Split::horizontal(widths).spacing(1).split(body);
-            let mut layout = Layout { panels: Vec::new(), folds: Vec::new() };
+            let mut layout = Layout { panels: Vec::new(), folds: Vec::new(), limits: None };
             for (at, ((lines, status), area)) in app.columns().into_iter().zip(COLUMNS).zip(areas.iter()).enumerate() {
                 if wide(at) {
                     let column = Panel { status: Some(status), ..panel(&status.to_string(), Some(progress(status)), lines, *area) };
@@ -449,6 +458,41 @@ fn draw_panel(screen: &mut Screen, app: &App, panel: &Panel, tick: usize) {
     if panel.lines.is_empty() && tab != Tab::Works {
         let empty = if tab == Tab::Inbox { "Nothing needs you." } else { "No Work has a workspace." };
         screen.render_widget(Text::styled(empty, DIM), panel.rows());
+    }
+}
+
+/// Each of the Claude account's limits on a line: what it limits, how much
+/// of it is used, and when it resets; or that they are not known.
+fn draw_limits(screen: &mut Screen, limits: Option<&[Limit]>, area: Rect) {
+    const BAR: usize = 10;
+    let block = Block::bordered().border_type(BorderType::Rounded).border_style(DIM).title(Span::styled(" Claude account ", bold(Color::Blue)));
+    let name_width = limits.into_iter().flatten().map(|limit| limit.name.chars().count()).max().unwrap_or(0);
+    let line = |limit: &Limit| {
+        let full = (usize::from(limit.used.min(100)) * BAR + 50) / 100;
+        let resets = limit.resets_in.map_or(String::new(), |seconds| format!("resets in {}", until(seconds)));
+        Text::from(vec![
+            Span::raw(format!("{:name_width$}  ", limit.name)),
+            Span::raw("█".repeat(full)),
+            Span::styled("░".repeat(BAR - full), DIM),
+            Span::raw(format!(" {:>3}%  ", limit.used)),
+            Span::styled(resets, DIM),
+        ])
+    };
+    let lines: Vec<Text> = match limits {
+        Some(limits) if !limits.is_empty() => limits.iter().map(line).collect(),
+        Some(_) => vec![Text::styled("no limits", DIM)],
+        None => vec![Text::styled("unknown", DIM)],
+    };
+    screen.render_widget(Paragraph::new(lines).block(block.padding(Padding::horizontal(1))), area);
+}
+
+/// How long until a time `seconds` away, to the two largest units.
+fn until(seconds: u64) -> String {
+    let (days, hours, minutes) = (seconds / 86_400, seconds % 86_400 / 3600, seconds % 3600 / 60);
+    match (days, hours) {
+        (0, 0) => format!("{minutes}m"),
+        (0, _) => format!("{hours}h {minutes}m"),
+        _ => format!("{days}d {hours}h"),
     }
 }
 
@@ -874,6 +918,21 @@ mod tests {
         assert_eq!(spot_at(&app, SCREEN, x, new - 1), None);
         assert_eq!(sandbox_area(&app, SCREEN).x, SIDEBAR + 1, "the shell sits inside its own box");
         assert!(find(&buffer, "╭ shell ").is_some());
+    }
+
+    #[test]
+    fn the_agents_show_above_them_each_limit_of_the_claude_account_or_that_they_are_unknown() {
+        let mut app = app();
+        app.update(Input::Tab(Tab::Agents));
+        assert!(find(&drawn(&app), "unknown").is_some());
+
+        let limit = |name: &str, used, resets_in| Limit { name: name.into(), used, resets_in };
+        app.limits = Some(vec![limit("7d", 82, Some(2 * 86_400 + 14 * 3600 + 59)), limit("Fable 7d", 44, None), limit("5h", 3, Some(42 * 60))]);
+        let buffer = drawn(&app);
+        let (_, top) = find(&buffer, "7d        ████████░░  82%  resets in 2d 14h").unwrap();
+        assert_eq!(find(&buffer, "Fable 7d  ████░░░░░░  44%").map(|(_, y)| y), Some(top + 1));
+        assert_eq!(find(&buffer, "5h        ░░░░░░░░░░   3%  resets in 42m").map(|(_, y)| y), Some(top + 2));
+        assert!(find(&buffer, "Agents (").is_some_and(|(_, y)| y > top + 2), "the Agents sit under them");
     }
 
     /// What the screen shows on row `y`.

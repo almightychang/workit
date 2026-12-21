@@ -226,7 +226,7 @@ mod tests {
 
     fn landing() -> App {
         let mut app = App::default();
-        app.receive(Response::Overview(Overview { desk: None, works: Vec::new() }));
+        app.receive(Response::Overview(Overview { desk: None, works: Vec::new(), limits: None }));
         app
     }
 
