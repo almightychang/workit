@@ -61,9 +61,9 @@ want done, and it adds projects, writes Works and their Goals, and launches them
 - `Space` opens the Desk from anywhere; `Ctrl-Space` or `Ctrl-]` comes back from the Desk or an agent.
 - `1` Inbox, `2` Works (a column per status), `3` Agents.
 - `↑ ↓ ← →` pick a Work; `Tab` shows its brief, and `← →` there turn to its documents.
-- `/` searches every Work by the words of its title and brief, its id, its project, and the
-  threads it watches: `#12`, `owner/name#12`, a pull request's URL or `owner/name`. `Enter`
-  goes to the Work in Works, and `Esc` comes back.
+- `/` finds the Works that say every word you type, in their title, brief, id, project, or the
+  reference (`owner/name#12`) or URL of a thread they watch. `Enter` goes to the Work in
+  Works, and `Esc` comes back.
 - `Enter` on a Work talks to its agent inside it, launches it, or resumes it.
 - `Esc` in the Inbox dismisses the picked Work.
 - `d` pauses a Work's agent; `x` drops a Work's workspace, keeping its branch.
