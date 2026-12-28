@@ -819,7 +819,7 @@ pub(crate) mod tests {
         app.lines = [("a", 1), ("b", 2), ("c", 3), ("d", 4)].map(|(id, ago)| line(id, Status::Processing, Some((ProgramStatus::Done, ago)))).into();
         let leave = |app: &mut App, work: &str| {
             let works = app.lines.iter().cloned().map(|line| if line.id == work { Line { inbox: None, ..line } } else { line }).collect();
-            app.receive(Response::Overview(Overview { desk: None, works }));
+            app.receive(Response::Overview(Overview { desk: None, works, limits: None }));
             app.selected.clone()
         };
         app.update(Input::Down);
@@ -830,7 +830,7 @@ pub(crate) mod tests {
 
         let news = app.lines.iter_mut().find(|line| line.id == "a").unwrap();
         news.inbox.as_mut().unwrap().ago = 9;
-        app.receive(Response::Overview(Overview { desk: None, works: app.lines.clone() }));
+        app.receive(Response::Overview(Overview { desk: None, works: app.lines.clone(), limits: None }));
         assert_eq!(app.selected.as_deref(), Some("c"), "a Work still there keeps the cursor as the list reorders");
     }
 
