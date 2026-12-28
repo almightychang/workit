@@ -10,6 +10,7 @@ use workit_protocol::{Agent, Brief, Document, Event, Frame, Key, KeyModifiers, L
 use ratatui::crossterm::event::KeyCode;
 
 use crate::item::{Act, AgentItem, InboxItem, WorkItem};
+use crate::search::Search;
 use crate::tree::graph;
 
 /// Two clicks on one Work this close together open it.
@@ -77,7 +78,18 @@ pub enum Input {
     /// Moves the details' keys across them: from the graph to the brief,
     /// through its documents, and back.
     Turn(isize),
+    /// Closes the details or the search, back to the list as it was.
     Close,
+    /// Opens the search over every Work.
+    Search,
+    /// Text typed or pasted into the search.
+    Write(String),
+    /// Takes back the last character of the search.
+    Erase,
+    /// Moves the search's cursor up or down its results.
+    Step(isize),
+    /// Goes from the search to the Work in the Works view.
+    Visit(String),
     /// What a person does with the selected item, one it offers.
     Act(Act),
     /// Brings up the Desk over the TUI, or turns to the next page before the
@@ -115,6 +127,8 @@ pub enum Input {
 pub enum Response {
     /// The Desk and every Work.
     Overview(Overview),
+    /// The ids of the Works found for a query.
+    Found { query: String, works: Vec<String> },
     /// The screen of an agent the Inbox waits on, read without seeing it.
     Peeked { sandbox: String, screen: Frame },
     /// The screen of a sandbox a person interacts with, and what its
@@ -134,6 +148,8 @@ pub enum Response {
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Subscription {
     Overview,
+    /// The Works a query finds.
+    Search(String),
     /// What an agent the Inbox waits on last said.
     Peek(String),
     /// The screen of the sandbox a person interacts with.
@@ -232,6 +248,8 @@ pub struct App {
     pub pausing: Option<String>,
     /// The selected Work's details, shown over the list.
     pub details: Option<Details>,
+    /// The search a person opened, shown in place of the list.
+    pub search: Option<Search>,
     /// The first of the open Works columns, moved only when the selection
     /// leaves them.
     pub first_open: usize,
@@ -309,12 +327,14 @@ impl App {
         agents.filter(|_| self.tab == Tab::Inbox).collect()
     }
 
-    /// What the server is to keep showing: the Works, what the agents the
-    /// Inbox waits on say, and the screen a person interacts with.
+    /// What the server is to keep showing: the Works, those a search finds,
+    /// what the agents the Inbox waits on say, and the screen a person
+    /// interacts with.
     pub fn subscriptions(&self) -> Vec<Subscription> {
+        let search = self.search.as_ref().and_then(Search::asks).map(|query| Subscription::Search(query.into()));
         let peeks = self.waited_on().into_iter().map(Subscription::Peek);
         let screen = self.interacting.clone().map(Subscription::Screen);
-        [Subscription::Overview].into_iter().chain(peeks).chain(screen).collect()
+        [Subscription::Overview].into_iter().chain(search).chain(peeks).chain(screen).collect()
     }
 
     /// Takes in what the server answered. A screen or a closing for a
@@ -322,6 +342,11 @@ impl App {
     pub fn receive(&mut self, response: Response) -> Vec<Effect> {
         match response {
             Response::Overview(overview) => return self.show(overview),
+            Response::Found { query, works } => {
+                if let Some(search) = &mut self.search {
+                    search.receive(query, works, &self.lines);
+                }
+            }
             Response::Peeked { sandbox, screen } => self.peeked(sandbox, &screen),
             Response::Screen { sandbox, frame, events } if self.interacting.as_ref() == Some(&sandbox) => {
                 self.screen = Some(frame);
@@ -419,7 +444,26 @@ impl App {
                 }
             }
             Input::Turn(by) => self.turn(by),
-            Input::Close => self.details = None,
+            Input::Close => (self.details, self.search) = (None, None),
+            Input::Search => {
+                self.search = Some(Search::default());
+                self.step_search(0);
+            }
+            Input::Write(text) => {
+                if let Some(search) = &mut self.search {
+                    search.write(&text);
+                }
+            }
+            Input::Erase => {
+                if let Some(search) = &mut self.search {
+                    search.erase(&self.lines);
+                }
+            }
+            Input::Step(by) => self.step_search(by),
+            Input::Visit(work) => {
+                (self.search, self.tab) = (None, Tab::Works);
+                self.select(Some(work));
+            }
             Input::Act(act) => return self.act(act),
             Input::Desk => match self.page.and_then(Page::next) {
                 Some(next) => self.page = Some(next),
@@ -555,6 +599,7 @@ impl App {
         let waited = self.waited_on();
         self.said.retain(|sandbox, _| waited.contains(sandbox));
         self.step_vertical(0);
+        self.step_search(0);
         let last = self.details.as_ref().map(|details| self.graph_rows(&details.root).len().saturating_sub(1));
         if let Some((details, last)) = self.details.as_mut().zip(last) {
             details.row = details.row.min(last);
@@ -647,6 +692,12 @@ impl App {
         self.select(to);
     }
 
+    fn step_search(&mut self, by: isize) {
+        if let Some(search) = &mut self.search {
+            search.step(&self.lines, by);
+        }
+    }
+
     /// The Works up and down move through on the tab shown.
     fn list(&self) -> Vec<&Line> {
         match self.tab {
@@ -724,7 +775,7 @@ pub fn report(line: &Line) -> Option<Report> {
 
 /// The id `by` places from `from` in `list`, staying inside it; the one at
 /// `row` once `from` has left it.
-fn step(list: &[&Line], from: Option<&str>, row: usize, by: isize) -> Option<String> {
+pub(crate) fn step(list: &[&Line], from: Option<&str>, row: usize, by: isize) -> Option<String> {
     let last = list.len() as isize - 1;
     let to = match from.and_then(|id| list.iter().position(|line| line.id == id)) {
         Some(at) => (at as isize + by).clamp(0, last),
@@ -1142,6 +1193,72 @@ pub(crate) mod tests {
         app.problems = vec![Problem { what: "a token", fix: "log in", blocks: false }];
         app.update(Input::Desk);
         assert!(app.desk_focused(), "one that does not block lets it open");
+    }
+
+    fn found(app: &mut App, query: &str, works: &[&str]) {
+        app.receive(Response::Found { query: query.into(), works: works.iter().map(ToString::to_string).collect() });
+    }
+
+    fn results(app: &App) -> Vec<&str> {
+        app.search.as_ref().unwrap().results(&app.lines).iter().map(|line| line.id.as_str()).collect()
+    }
+
+    #[test]
+    fn a_search_narrows_every_work_to_those_found_for_the_query_as_it_is_now() {
+        let mut app = app();
+        app.update(Input::Search);
+        assert_eq!(results(&app), ["work", "short", "long", "todo", "later"], "every Work, as the server orders them");
+        assert_eq!(app.subscriptions().iter().filter(|kept| matches!(kept, Subscription::Search(_))).count(), 0, "a blank query asks nothing");
+
+        app.update(Input::Write("l".into()));
+        assert!(app.subscriptions().contains(&Subscription::Search("l".into())));
+        found(&mut app, "l", &["later", "long"]);
+        assert_eq!(results(&app), ["long", "later"]);
+        app.update(Input::Write("a\n".into()));
+        assert_eq!(app.search.as_ref().unwrap().query, "la ", "a pasted line end is a space");
+        found(&mut app, "l", &["work"]);
+        assert_eq!(results(&app), ["long", "later"], "an answer to a query since changed is dropped");
+        found(&mut app, "la ", &["later"]);
+        assert_eq!(results(&app), ["later"]);
+
+        for _ in 0..3 {
+            app.update(Input::Erase);
+        }
+        assert_eq!(results(&app).len(), 5, "a query erased shows every Work again");
+    }
+
+    #[test]
+    fn the_searchs_cursor_starts_at_the_top_and_stays_on_its_work_while_the_same_query_is_answered_again() {
+        let mut app = app();
+        let selected = |app: &App| app.search.as_ref().unwrap().selected.clone();
+        app.update(Input::Search);
+        app.update(Input::Step(3));
+        app.update(Input::Write("o".into()));
+        found(&mut app, "o", &["work", "short", "long", "todo"]);
+        assert_eq!(selected(&app).as_deref(), Some("work"));
+        app.update(Input::Step(2));
+        found(&mut app, "o", &["short", "long", "todo"]);
+        assert_eq!(selected(&app).as_deref(), Some("long"));
+        found(&mut app, "o", &["short", "todo"]);
+        assert_eq!(selected(&app).as_deref(), Some("todo"), "the one below takes its row");
+    }
+
+    #[test]
+    fn a_search_closed_leaves_the_list_as_it_was_and_one_visited_is_selected_in_works() {
+        let mut app = app();
+        app.update(Input::Tab(Tab::Inbox));
+        app.update(Input::Down);
+        let before = app.selected.clone();
+        app.update(Input::Search);
+        app.update(Input::Step(3));
+        assert_eq!(app.update(Input::Close), []);
+        assert_eq!((app.tab, &app.selected, &app.search), (Tab::Inbox, &before, &None));
+
+        app.lines.push(line("old", Status::Done, None));
+        app.update(Input::Search);
+        assert_eq!(app.update(Input::Visit("old".into())), [], "no agent starts");
+        assert_eq!((app.tab, app.selected.as_deref(), &app.search), (Tab::Works, Some("old"), &None));
+        assert_eq!(app.first_open, 2, "its column is open");
     }
 
     #[test]

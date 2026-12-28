@@ -129,6 +129,16 @@ impl Store {
     }
 
     /// Every version of the Work, oldest first.
+    /// Every Work's current text.
+    pub fn texts(&self) -> Result<Vec<(WorkId, Text)>, Error> {
+        rows(
+            &self.connection,
+            "SELECT work, title, created, body FROM versions AS v
+             WHERE revision = (SELECT MAX(revision) FROM versions WHERE work = v.work)",
+            |row| Ok((parsed(row, 0)?, Text { title: row.get(1)?, created: parsed(row, 2)?, body: row.get(3)? })),
+        )
+    }
+
     pub fn versions(&self, id: &WorkId) -> Result<Vec<Version>, Error> {
         let mut versions: Vec<Version> = rows_with(
             &self.connection,

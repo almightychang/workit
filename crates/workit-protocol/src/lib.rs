@@ -53,6 +53,8 @@ pub enum Ask {
     Run(Command),
     /// The Desk and every Work, for the screens: `Reply::Overview`.
     Overview,
+    /// The Works a person's words find: `Reply::Found`.
+    Search { query: String },
     /// Runs an agent, a Work's by its id or `desk`, resuming its
     /// conversation: `Reply::Opened`.
     Launch { agent: String },
@@ -151,6 +153,7 @@ impl Ask {
         match self {
             Ask::Run(_) => "run",
             Ask::Overview => "overview",
+            Ask::Search { .. } => "search",
             Ask::Launch { .. } => "launch",
             Ask::Stop { .. } => "stop",
             Ask::Release { .. } => "release",
@@ -193,6 +196,8 @@ pub enum MouseButton {
 pub enum Reply {
     Output(Output),
     Overview(Overview),
+    /// The ids of the Works found, in no order.
+    Found(Vec<String>),
     Opened { sandbox: String },
     Screen(Frame),
     View(View),

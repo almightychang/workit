@@ -19,6 +19,7 @@ pub mod disk;
 mod event;
 mod limits;
 pub mod sandbox;
+mod search;
 mod serve;
 pub mod store;
 pub mod status;
@@ -40,6 +41,7 @@ use workit_core::{Relation, RelationKind, Work};
 use jiff::Timestamp;
 use workit_protocol::{Frame, Input, Limit, Line, Notice, Overview, View, Workspace};
 use sandbox::{Programs, Sandboxes};
+use search::{Query, Subject};
 use store::{Document, Latest, Seen, Store, Text, Version, changed};
 use terminal::Terminal;
 use watch::Watcher;
@@ -287,6 +289,17 @@ impl Workit {
         }
         let desk = state.running.get(&Agent::Desk).map(|sandbox| self.agent(sandbox, &program)).transpose()?.flatten();
         Ok(Overview { desk, works: lines, limits: self.limits() })
+    }
+
+    /// The ids of the Works whose text or watched threads the query finds.
+    pub fn search(&self, query: &str) -> Result<Vec<String>, Error> {
+        let (state, texts, query) = (self.load()?, self.store.texts()?, Query::new(query));
+        let found = texts.iter().filter_map(|(id, text)| {
+            let (name, project) = (id.to_string(), state.projects[&state.works[id].project].name.to_string());
+            let subject = Subject { id: &name, project: &project, title: &text.title, body: &text.body, threads: &threads(&state, id) };
+            query.matches(&subject).then_some(name)
+        });
+        Ok(found.collect())
     }
 
     /// The Claude account's limits as last answered, but those that reset

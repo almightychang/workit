@@ -254,6 +254,11 @@ async fn follow(
                 Reply::Refused(reason) => return Err(io::Error::other(reason)),
                 other => return Err(unexpected(other)),
             },
+            Subscription::Search(query) => match link.ask(Ask::Search { query: query.clone() }).await? {
+                Reply::Found(works) => Response::Found { query: query.clone(), works },
+                Reply::Refused(reason) => return Err(io::Error::other(reason)),
+                other => return Err(unexpected(other)),
+            },
             Subscription::Peek(sandbox) => match link.ask(Ask::Peek { sandbox: sandbox.clone() }).await? {
                 Reply::Screen(screen) => Response::Peeked { sandbox: sandbox.clone(), screen },
                 Reply::Refused(_) => continue,
