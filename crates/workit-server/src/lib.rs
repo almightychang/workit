@@ -289,17 +289,8 @@ impl Workit {
         Ok(Overview { desk, works: lines, limits: self.limits() })
     }
 
-    /// The ids of the Works that say every word of the query, in any case.
     pub fn search(&self, query: &str) -> Result<Vec<String>, Error> {
-        let (state, texts, query) = (self.load()?, self.store.texts()?, query.to_lowercase());
-        let found = texts.into_iter().filter_map(|(id, text)| {
-            let project = state.projects[&state.works[&id].project].name.to_string();
-            let watched = threads(&state, &id).into_iter().flat_map(|thread| [thread.reference, thread.url]);
-            let said = [id.to_string(), project, text.title, text.body].into_iter().chain(watched);
-            let said = said.collect::<Vec<_>>().join("\n").to_lowercase();
-            query.split_whitespace().all(|word| said.contains(word)).then(|| id.to_string())
-        });
-        Ok(found.collect())
+        self.store.search(query)
     }
 
     /// The Claude account's limits as last answered, but those that reset

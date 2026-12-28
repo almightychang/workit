@@ -24,11 +24,11 @@ fn a_work_is_found_when_it_says_every_word() {
     for query in ["NEW design", &plan.to_string()] {
         assert_eq!(workit.search(query).unwrap(), [plan.to_string()], "{query}");
     }
-    for query in ["attention", "병목", "#7 repo", "owner/name", "owner/name#7", "https://github.com/owner/name/pull/7"] {
+    for query in ["attention", "병목", "7 owner/name", "pull/7 repo", "https://github.com/owner/name/pull/7"] {
         assert_eq!(workit.search(query).unwrap(), [fix.to_string()], "{query}");
     }
     assert_eq!(workit.search("repo title").unwrap().len(), 2, "both say their project and title");
-    for query in ["old", "attention design", "#8"] {
+    for query in ["old", "attention design", "pull/8", "100%", "a_new"] {
         assert!(workit.search(query).unwrap().is_empty(), "{query}");
     }
 }

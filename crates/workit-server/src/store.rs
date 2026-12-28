@@ -128,17 +128,25 @@ impl Store {
         )
     }
 
-    /// Every version of the Work, oldest first.
-    /// Every Work's current text.
-    pub fn texts(&self) -> Result<Vec<(WorkId, Text)>, Error> {
-        rows(
+    /// The ids of the Works that say every word of the query, in any case:
+    /// in their id, project, current title and body, or a watched thread's URL.
+    pub fn search(&self, query: &str) -> Result<Vec<String>, Error> {
+        let words = serde_json::json!(query.split_whitespace().collect::<Vec<_>>());
+        rows_with(
             &self.connection,
-            "SELECT work, title, created, body FROM versions AS v
-             WHERE revision = (SELECT MAX(revision) FROM versions WHERE work = v.work)",
-            |row| Ok((parsed(row, 0)?, Text { title: row.get(1)?, created: parsed(row, 2)?, body: row.get(3)? })),
+            "WITH said AS MATERIALIZED (
+                 SELECT v.work, lower(concat_ws(char(10), v.work, projects.name, v.title, v.body,
+                     (SELECT group_concat(thread, char(10)) FROM links WHERE work = v.work))) AS text
+                 FROM versions AS v JOIN works ON works.id = v.work JOIN projects ON projects.id = works.project
+                 WHERE v.revision = (SELECT MAX(revision) FROM versions WHERE work = v.work))
+             SELECT work FROM said
+             WHERE NOT EXISTS (SELECT 1 FROM json_each(?1) WHERE instr(text, lower(value)) = 0)",
+            [words.to_string()],
+            |row| Ok(row.get(0)?),
         )
     }
 
+    /// Every version of the Work, oldest first.
     pub fn versions(&self, id: &WorkId) -> Result<Vec<Version>, Error> {
         let mut versions: Vec<Version> = rows_with(
             &self.connection,
