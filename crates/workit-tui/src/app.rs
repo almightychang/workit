@@ -2,6 +2,7 @@
 //! here draws or talks to the server: `update` returns what to ask.
 
 use std::collections::BTreeMap;
+use std::mem;
 use std::time::{Duration, Instant};
 
 use workit_core::work::Status;
@@ -188,6 +189,80 @@ impl Details {
     }
 }
 
+/// Where a person is: at the tab's list, or at what they opened over it or
+/// in its place. It alone is drawn on top and takes their keys.
+#[derive(Debug, Default, PartialEq)]
+pub enum Front {
+    /// The tab's list, or a page while there is no Work.
+    #[default]
+    List,
+    /// The search, in place of the list.
+    Search(Search),
+    /// The selected Work's details, over the list.
+    Details(Details),
+    /// Whether to pause this Work's working agent, asked over the list.
+    Pausing(String),
+    /// A sandbox a person interacts with.
+    Sandbox(Interaction),
+}
+
+/// A person inside a sandbox: a Work's agent or shell, or the Desk.
+#[derive(Debug, PartialEq)]
+pub struct Interaction {
+    pub sandbox: String,
+    /// The Work whose sandboxes are beside it; none for the Desk.
+    pub work: Option<String>,
+    /// Its last frame.
+    pub screen: Option<Frame>,
+    /// The cells a person dragged over on a screen whose program left the
+    /// mouse alone: where the drag began and where it is.
+    pub selection: Option<((u16, u16), (u16, u16))>,
+}
+
+impl Interaction {
+    fn send(&self, input: workit_protocol::Input) -> Effect {
+        Effect::Send { sandbox: self.sandbox.clone(), input }
+    }
+
+    fn key(&mut self, key: Key) -> Effect {
+        self.selection = None;
+        if (key.code, key.modifiers) == PASTE { Effect::PasteClipboard(self.sandbox.clone()) } else { self.send(workit_protocol::Input::Key(key)) }
+    }
+
+    fn paste(&mut self, text: String) -> Effect {
+        self.selection = None;
+        self.send(workit_protocol::Input::Paste(text))
+    }
+
+    fn mouse(&mut self, mouse: Mouse) -> Option<Effect> {
+        match &self.screen {
+            Some(frame) if !frame.mouse => self.select_or_scroll(mouse),
+            _ => Some(self.send(workit_protocol::Input::Mouse(mouse))),
+        }
+    }
+
+    /// Where the program left the mouse alone, the wheel scrolls back
+    /// through what left its screen, and the left button selects text as a
+    /// terminal does: a press starts over, a drag stretches it, and letting
+    /// go copies it. A click selects nothing.
+    fn select_or_scroll(&mut self, mouse: Mouse) -> Option<Effect> {
+        let at = (mouse.col, mouse.row);
+        match (mouse.action, mouse.button) {
+            (_, Some(MouseButton::WheelUp)) => return Some(self.send(workit_protocol::Input::Scroll(-WHEEL))),
+            (_, Some(MouseButton::WheelDown)) => return Some(self.send(workit_protocol::Input::Scroll(WHEEL))),
+            (MouseAction::Press, Some(MouseButton::Left)) => self.selection = Some((at, at)),
+            (MouseAction::Motion, Some(MouseButton::Left)) => self.selection = self.selection.map(|(from, _)| (from, at)),
+            (MouseAction::Release, _) => {
+                let (from, _) = self.selection?;
+                self.selection = (from != at).then_some((from, at));
+                return self.selection.zip(self.screen.as_ref()).map(|((from, to), frame)| Effect::Copy(frame.text(from, to)));
+            }
+            _ => {}
+        }
+        None
+    }
+}
+
 #[derive(Default)]
 pub struct App {
     pub lines: Vec<Line>,
@@ -201,23 +276,8 @@ pub struct App {
     pub selected: Option<String>,
     /// Where the selected Work is in the list shown, kept for when it leaves.
     row: usize,
-    /// The sandbox a person interacts with, a Work's agent or the Desk, and
-    /// its last frame.
-    pub interacting: Option<String>,
-    /// The Work whose sandboxes are beside the one a person interacts with;
-    /// none for the Desk.
-    pub interacting_in: Option<String>,
-    /// The cells a person dragged over on a screen whose program left the
-    /// mouse alone: where the drag began and where it is.
-    pub selection: Option<((u16, u16), (u16, u16))>,
-    pub screen: Option<Frame>,
+    pub front: Front,
     pub notice: Option<String>,
-    /// The Work whose working agent waits for a yes before it is paused.
-    pub pausing: Option<String>,
-    /// The selected Work's details, shown over the list.
-    pub details: Option<Details>,
-    /// The search a person opened, shown in place of the list.
-    pub search: Option<Search>,
     /// The first of the open Works columns, moved only when the selection
     /// leaves them.
     pub first_open: usize,
@@ -241,10 +301,6 @@ const WHEEL: i16 = 3;
 /// The key that pastes the person's clipboard, as Claude Code takes an image.
 const PASTE: (workit_protocol::KeyCode, KeyModifiers) = (workit_protocol::KeyCode::Char('v'), KeyModifiers::CTRL);
 
-fn send(sandbox: String, input: workit_protocol::Input) -> Effect {
-    Effect::Send { sandbox, input }
-}
-
 /// What a request calls the Desk's agent.
 fn desk() -> String {
     workit_core::Agent::Desk.to_string()
@@ -260,6 +316,27 @@ fn effect(event: Event) -> Effect {
 const PROMPT: usize = 12;
 
 impl App {
+    pub fn search(&self) -> Option<&Search> {
+        if let Front::Search(search) = &self.front { Some(search) } else { None }
+    }
+
+    pub fn details(&self) -> Option<&Details> {
+        if let Front::Details(details) = &self.front { Some(details) } else { None }
+    }
+
+    fn details_mut(&mut self) -> Option<&mut Details> {
+        if let Front::Details(details) = &mut self.front { Some(details) } else { None }
+    }
+
+    /// The sandbox a person is inside.
+    pub fn interaction(&self) -> Option<&Interaction> {
+        if let Front::Sandbox(inside) = &self.front { Some(inside) } else { None }
+    }
+
+    fn interaction_mut(&mut self) -> Option<&mut Interaction> {
+        if let Front::Sandbox(inside) = &mut self.front { Some(inside) } else { None }
+    }
+
     /// Works waiting for a person, the latest to come first.
     pub fn inbox(&self) -> Vec<&Line> {
         let mut waiting: Vec<&Line> = self.lines.iter().filter(|line| line.inbox.is_some()).collect();
@@ -304,9 +381,9 @@ impl App {
     /// what the agents the Inbox waits on say, and the screen a person
     /// interacts with.
     pub fn subscriptions(&self) -> Vec<Subscription> {
-        let search = self.search.as_ref().and_then(Search::asks).map(|query| Ask::Search { query: query.into() });
+        let search = self.search().and_then(Search::asks).map(|query| Ask::Search { query: query.into() });
         let peeks = self.waited_on().into_iter().map(|sandbox| Ask::Peek { sandbox });
-        let screen = self.interacting.clone().map(Subscription::Screen);
+        let screen = self.interaction().map(|inside| Subscription::Screen(inside.sandbox.clone()));
         [Ask::Overview].into_iter().chain(search).chain(peeks).map(Subscription::Poll).chain(screen).collect()
     }
 
@@ -316,23 +393,24 @@ impl App {
         match (ask, reply) {
             (Ask::Overview, Reply::Overview(overview)) => return self.show(overview),
             (Ask::Search { query }, Reply::Found(works)) => {
-                if let Some(search) = &mut self.search {
+                if let Front::Search(search) = &mut self.front {
                     search.receive(query, works, &self.lines);
                 }
             }
             (Ask::Overview | Ask::Search { .. }, Reply::Refused(reason)) => return vec![Effect::Fail(reason)],
             (Ask::Peek { sandbox }, Reply::Screen(screen)) => self.peeked(sandbox, &screen),
             (Ask::Peek { .. }, Reply::Refused(_)) => {}
-            (Ask::Screen { sandbox, .. }, Reply::View(view)) if self.interacting.as_ref() == Some(&sandbox) => {
-                self.screen = Some(view.frame);
-                return view.events.into_iter().map(effect).collect();
+            (Ask::Screen { sandbox, .. }, Reply::View(view)) => {
+                if let Some(inside) = self.interaction_mut().filter(|inside| inside.sandbox == sandbox) {
+                    inside.screen = Some(view.frame);
+                    return view.events.into_iter().map(effect).collect();
+                }
             }
-            (Ask::Screen { sandbox, .. }, Reply::Refused(_)) if self.interacting.as_ref() == Some(&sandbox) => self.closed(),
-            (Ask::Screen { .. }, Reply::View(_) | Reply::Refused(_)) => {}
+            (Ask::Screen { sandbox, .. }, Reply::Refused(_)) => self.closed(&sandbox),
             (Ask::Launch { agent }, Reply::Opened { .. }) if agent == desk() => {}
             (Ask::Launch { agent: work } | Ask::OpenShell { work }, Reply::Opened { sandbox }) => self.enter(sandbox, Some(work)),
             (Ask::Brief { work }, Reply::Brief(brief)) => {
-                if let Some(details) = &mut self.details {
+                if let Some(details) = self.details_mut() {
                     details.briefs.insert(work, brief);
                 }
             }
@@ -349,13 +427,14 @@ impl App {
         Vec::new()
     }
 
-    /// The sandbox a person interacted with closed: another of its Work's
-    /// takes its place, or the list does.
-    fn closed(&mut self) {
-        let closed = self.interacting.take();
-        match self.sandboxes_in().into_iter().find(|sandbox| Some(sandbox) != closed.as_ref()) {
-            Some(next) => self.enter(next, self.interacting_in.clone()),
-            None => (self.interacting_in, self.screen) = (None, None),
+    /// The sandbox closed: while a person is inside it, another of its
+    /// Work's takes its place, or the list does.
+    fn closed(&mut self, sandbox: &str) {
+        let Some(inside) = self.interaction().filter(|inside| inside.sandbox == sandbox) else { return };
+        let work = inside.work.clone();
+        match self.sandboxes_in().into_iter().find(|left| left != sandbox) {
+            Some(next) => self.enter(next, work),
+            None => self.front = Front::List,
         }
         self.notice = Some("the sandbox closed".into());
     }
@@ -416,29 +495,29 @@ impl App {
             Input::Pick(by) => return self.pick(by),
             Input::Go => return self.go(),
             Input::Scroll(by) => {
-                if let Some(details) = &mut self.details {
+                if let Some(details) = self.details_mut() {
                     details.scroll = details.scroll.saturating_add_signed(by);
                 }
             }
             Input::Turn(by) => self.turn(by),
-            Input::Close => (self.details, self.search) = (None, None),
+            Input::Close | Input::Leave => self.front = Front::List,
             Input::Search => {
-                self.search = Some(Search::default());
+                self.front = Front::Search(Search::default());
                 self.step_search(0);
             }
             Input::Write(text) => {
-                if let Some(search) = &mut self.search {
+                if let Front::Search(search) = &mut self.front {
                     search.write(&text);
                 }
             }
             Input::Erase => {
-                if let Some(search) = &mut self.search {
+                if let Front::Search(search) = &mut self.front {
                     search.erase(&self.lines);
                 }
             }
             Input::Step(by) => self.step_search(by),
             Input::Visit(work) => {
-                (self.search, self.tab) = (None, Tab::Works);
+                (self.front, self.tab) = (Front::List, Tab::Works);
                 self.select(Some(work));
             }
             Input::Act(act) => return self.act(act),
@@ -448,8 +527,11 @@ impl App {
             },
             Input::Back => self.page = self.page.map(Page::back),
             Input::Answer(yes) => {
-                let pausing = self.pausing.take();
-                return pausing.filter(|_| yes).map(|work| Effect::Ask(Ask::Stop { agent: work })).into_iter().collect();
+                if let Front::Pausing(work) = mem::take(&mut self.front)
+                    && yes
+                {
+                    return vec![Effect::Ask(Ask::Stop { agent: work })];
+                }
             }
             Input::Quit => return vec![Effect::Quit],
             Input::Click { work, at, on_row } => {
@@ -468,22 +550,17 @@ impl App {
                 self.dragging = None;
                 return moved.map(|(work, to)| self.move_to(work, to)).into_iter().collect();
             }
-            Input::Key(key) => {
-                self.selection = None;
-                let Some(sandbox) = self.interacting.clone() else { return Vec::new() };
-                return vec![if (key.code, key.modifiers) == PASTE { Effect::PasteClipboard(sandbox) } else { send(sandbox, workit_protocol::Input::Key(key)) }];
+            Input::Key(key) => return self.interaction_mut().map(|inside| inside.key(key)).into_iter().collect(),
+            Input::Paste(text) => return self.interaction_mut().map(|inside| inside.paste(text)).into_iter().collect(),
+            Input::Mouse(mouse) => return self.interaction_mut().and_then(|inside| inside.mouse(mouse)).into_iter().collect(),
+            Input::Switch(sandbox) => {
+                let work = self.interaction().and_then(|inside| inside.work.clone());
+                self.enter(sandbox, work);
             }
-            Input::Paste(text) => {
-                self.selection = None;
-                return self.interacting.clone().map(|sandbox| send(sandbox, workit_protocol::Input::Paste(text))).into_iter().collect();
+            Input::OpenShell => {
+                let work = self.interaction().and_then(|inside| inside.work.clone());
+                return work.map(|work| Effect::Ask(Ask::OpenShell { work })).into_iter().collect();
             }
-            Input::Mouse(mouse) if self.screen.as_ref().is_some_and(|frame| !frame.mouse) => return self.select_or_scroll(mouse),
-            Input::Mouse(mouse) => {
-                return self.interacting.clone().map(|sandbox| send(sandbox, workit_protocol::Input::Mouse(mouse))).into_iter().collect();
-            }
-            Input::Switch(sandbox) => self.enter(sandbox, self.interacting_in.clone()),
-            Input::OpenShell => return self.interacting_in.clone().map(|work| Effect::Ask(Ask::OpenShell { work })).into_iter().collect(),
-            Input::Leave => (self.interacting, self.interacting_in, self.screen, self.selection) = (None, None, None, None),
         }
         Vec::new()
     }
@@ -498,14 +575,15 @@ impl App {
     /// briefs fetched so far.
     fn go(&mut self) -> Vec<Effect> {
         let Some(picked) = self.picked().map(|line| line.id.clone()) else { return Vec::new() };
-        let Some(details) = self.details.take_if(|details| details.root != picked) else { return Vec::new() };
-        self.centre(picked, details.briefs)
+        let Some(details) = self.details_mut().filter(|details| details.root != picked) else { return Vec::new() };
+        let briefs = mem::take(&mut details.briefs);
+        self.centre(picked, briefs)
     }
 
     /// Shows the details centred on `root`, its own row picked on its graph.
     fn centre(&mut self, root: String, briefs: BTreeMap<String, Brief>) -> Vec<Effect> {
         let row = self.graph_rows(&root).iter().position(|line| line.id == root).unwrap_or(0);
-        self.details = Some(Details { root: root.clone(), row, briefs, column: 0, scroll: 0 });
+        self.front = Front::Details(Details { root: root.clone(), row, briefs, column: 0, scroll: 0 });
         vec![Effect::Ask(Ask::Brief { work: root })]
     }
 
@@ -518,22 +596,22 @@ impl App {
     /// The Work on the details' picked row; the Work they opened on while
     /// its graph is empty.
     pub fn picked(&self) -> Option<&Line> {
-        let details = self.details.as_ref()?;
+        let details = self.details()?;
         self.graph_rows(&details.root).get(details.row).copied().or_else(|| self.lines.iter().find(|line| line.id == details.root))
     }
 
     /// The picked Work's brief, once fetched.
     pub fn picked_brief(&self) -> Option<&Brief> {
-        self.details.as_ref()?.briefs.get(&self.picked()?.id)
+        self.details()?.briefs.get(&self.picked()?.id)
     }
 
     /// Moves the details' cursor along its graph, and fetches the brief of
     /// the Work it lands on.
     fn pick(&mut self, by: isize) -> Vec<Effect> {
-        let Some(details) = &self.details else { return Vec::new() };
+        let Some(details) = self.details() else { return Vec::new() };
         let last = self.graph_rows(&details.root).len().saturating_sub(1);
         let row = details.row.saturating_add_signed(by).min(last);
-        if let Some(details) = self.details.as_mut().filter(|details| details.row != row) {
+        if let Some(details) = self.details_mut().filter(|details| details.row != row) {
             (details.row, details.scroll) = (row, 0);
             return self.picked().map(|line| Effect::Ask(Ask::Brief { work: line.id.clone() })).into_iter().collect();
         }
@@ -544,7 +622,7 @@ impl App {
     /// stopping at either end; a page turned to shows its top.
     fn turn(&mut self, by: isize) {
         let documents = self.picked_brief().map_or(0, |brief| brief.documents.len());
-        if let Some(details) = &mut self.details {
+        if let Some(details) = self.details_mut() {
             details.column = details.column.saturating_add_signed(by).min(documents + 1);
             details.scroll = 0;
         }
@@ -577,8 +655,8 @@ impl App {
         self.said.retain(|sandbox, _| waited.contains(sandbox));
         self.step_vertical(0);
         self.step_search(0);
-        let last = self.details.as_ref().map(|details| self.graph_rows(&details.root).len().saturating_sub(1));
-        if let Some((details, last)) = self.details.as_mut().zip(last) {
+        let last = self.details().map(|details| self.graph_rows(&details.root).len().saturating_sub(1));
+        if let Some((details, last)) = self.details_mut().zip(last) {
             details.row = details.row.min(last);
         }
         let start = self.desk.is_none() && !self.desk_asked;
@@ -588,42 +666,24 @@ impl App {
 
     /// Interacts with the sandbox, a Work's or the Desk's.
     pub fn enter(&mut self, sandbox: String, work: Option<String>) {
-        (self.interacting, self.interacting_in, self.screen, self.selection) = (Some(sandbox), work, None, None);
-    }
-
-    /// Where the program left the mouse alone, the wheel scrolls back
-    /// through what left its screen, and the left button selects text as a
-    /// terminal does: a press starts over, a drag stretches it, and letting
-    /// go copies it. A click selects nothing.
-    fn select_or_scroll(&mut self, mouse: Mouse) -> Vec<Effect> {
-        let at = (mouse.col, mouse.row);
-        let sandbox = self.interacting.clone();
-        let scroll = |by| sandbox.map(|sandbox| send(sandbox, workit_protocol::Input::Scroll(by))).into_iter().collect();
-        match (mouse.action, mouse.button) {
-            (_, Some(MouseButton::WheelUp)) => return scroll(-WHEEL),
-            (_, Some(MouseButton::WheelDown)) => return scroll(WHEEL),
-            (MouseAction::Press, Some(MouseButton::Left)) => self.selection = Some((at, at)),
-            (MouseAction::Motion, Some(MouseButton::Left)) => self.selection = self.selection.map(|(from, _)| (from, at)),
-            (MouseAction::Release, _) => {
-                let Some((from, _)) = self.selection else { return Vec::new() };
-                self.selection = (from != at).then_some((from, at));
-                let text = self.selection.zip(self.screen.as_ref()).map(|((from, to), frame)| frame.text(from, to));
-                return text.map(Effect::Copy).into_iter().collect();
-            }
-            _ => {}
-        }
-        Vec::new()
+        self.front = Front::Sandbox(Interaction { sandbox, work, screen: None, selection: None });
     }
 
     /// The sandboxes open in the Work a person interacts in: its agent's,
     /// then their shells.
     pub fn sandboxes_in(&self) -> Vec<String> {
-        let Some(line) = self.interacting_in.as_ref().and_then(|work| self.lines.iter().find(|line| &line.id == work)) else { return Vec::new() };
+        let Some(line) = self.interacting_in() else { return Vec::new() };
         line.agent.iter().map(|agent| agent.sandbox.clone()).chain(line.shells.iter().cloned()).collect()
     }
 
+    /// The Work a person interacts in; none in the Desk.
+    pub fn interacting_in(&self) -> Option<&Line> {
+        let work = self.interaction()?.work.as_ref()?;
+        self.lines.iter().find(|line| &line.id == work)
+    }
+
     pub fn desk_focused(&self) -> bool {
-        self.desk.as_ref().is_some_and(|desk| self.interacting.as_ref() == Some(&desk.sandbox))
+        self.interaction().is_some_and(|inside| inside.work.is_none())
     }
 
     fn show_tab(&mut self, tab: Tab) {
@@ -657,7 +717,7 @@ impl App {
                 }
             }
             Act::Resume | Act::Delegate => return vec![Effect::Ask(Ask::Launch { agent: id })],
-            Act::Pause { working: true } => self.pausing = Some(id),
+            Act::Pause { working: true } => self.front = Front::Pausing(id),
             Act::Pause { working: false } => return vec![Effect::Ask(Ask::Stop { agent: id })],
             Act::Release => return vec![Effect::Ask(Ask::Release { work: id })],
         }
@@ -670,7 +730,7 @@ impl App {
     }
 
     fn step_search(&mut self, by: isize) {
-        if let Some(search) = &mut self.search {
+        if let Front::Search(search) = &mut self.front {
             search.step(&self.lines, by);
         }
     }
@@ -765,6 +825,11 @@ pub(crate) fn step(list: &[&Line], from: Option<&str>, row: usize, by: isize) ->
 pub(crate) mod tests {
     use super::*;
     use workit_protocol::{Agent, Notice, View, Workspace};
+
+    /// The sandbox a person is inside, and its Work.
+    fn inside(app: &App) -> Option<(&str, Option<&str>)> {
+        app.interaction().map(|inside| (inside.sandbox.as_str(), inside.work.as_deref()))
+    }
 
     fn screen_of(sandbox: &str) -> Ask {
         Ask::Screen { sandbox: sandbox.into(), cols: 1, rows: 1, since: None }
@@ -905,7 +970,7 @@ pub(crate) mod tests {
         assert_eq!(press(&mut app, KeyCode::Enter), [Effect::Ask(Ask::Launch { agent: "todo".into() })]);
         app.selected = Some("long".into());
         assert_eq!(press(&mut app, KeyCode::Enter), []);
-        assert_eq!(app.interacting.as_deref(), Some("x-long"));
+        assert_eq!(inside(&app), Some(("x-long", Some("long"))));
     }
 
     #[test]
@@ -957,7 +1022,7 @@ pub(crate) mod tests {
 
         app.update(Input::Close);
         app.receive(Ask::Brief { work: "todo".into() }, Reply::Brief(brief(&[])));
-        assert_eq!(app.details, None);
+        assert_eq!(app.front, Front::List);
     }
 
     #[test]
@@ -966,9 +1031,9 @@ pub(crate) mod tests {
         showing(&mut app, "todo", brief(&[]));
         let picked = |app: &App| app.picked().map(|line| line.id.clone());
 
-        app.details.as_mut().unwrap().scroll = 5;
+        app.details_mut().unwrap().scroll = 5;
         assert_eq!(app.update(Input::Pick(-1)), [Effect::Ask(Ask::Brief { work: "work".into() })]);
-        assert_eq!(app.details.as_ref().map(|details| details.scroll), Some(0), "a new Work's brief starts at its top");
+        assert_eq!(app.details().map(|details| details.scroll), Some(0), "a new Work's brief starts at its top");
         assert_eq!(app.update(Input::Pick(-1)), [], "the cursor stops at the top");
         assert_eq!(app.update(Input::Pick(10)), [Effect::Ask(Ask::Brief { work: "long".into() })], "past History into Dependencies, stopping at the bottom");
 
@@ -987,7 +1052,7 @@ pub(crate) mod tests {
         app.update(Input::Pick(-1));
         app.receive(Ask::Brief { work: "work".into() }, Reply::Brief(brief(&[])));
         assert_eq!(app.update(Input::Go), [Effect::Ask(Ask::Brief { work: "work".into() })]);
-        let details = app.details.as_ref().unwrap();
+        let details = app.details().unwrap();
         assert_eq!((details.root.as_str(), details.column, details.scroll), ("work", 0, 0));
         assert_eq!(app.picked().map(|line| line.id.as_str()), Some("work"), "its own row picked");
         assert_eq!(details.briefs.keys().collect::<Vec<_>>(), ["todo", "work"]);
@@ -999,7 +1064,7 @@ pub(crate) mod tests {
         let mut app = app();
         showing(&mut app, "todo", brief(&["report.md", "repro.sh"]));
         let shown = |app: &App| {
-            let details = app.details.as_ref().unwrap();
+            let details = app.details().unwrap();
             (details.on_graph(), details.document(app.picked_brief().unwrap()).map(|document| document.name.clone()))
         };
         app.update(Input::Turn(-1));
@@ -1009,7 +1074,7 @@ pub(crate) mod tests {
         app.update(Input::Scroll(5));
         app.update(Input::Turn(1));
         assert_eq!(shown(&app), (false, Some("report.md".into())));
-        assert_eq!(app.details.as_ref().unwrap().scroll, 0, "a page turned shows its top");
+        assert_eq!(app.details().unwrap().scroll, 0, "a page turned shows its top");
         app.update(Input::Turn(1));
         app.update(Input::Turn(1));
         assert_eq!(shown(&app), (false, Some("repro.sh".into())));
@@ -1022,7 +1087,7 @@ pub(crate) mod tests {
         app.update(Input::Turn(1));
         app.update(Input::Scroll(-3));
         app.update(Input::Scroll(2));
-        assert_eq!(app.details.map(|details| details.scroll), Some(2));
+        assert_eq!(app.details().map(|details| details.scroll), Some(2));
     }
 
     #[test]
@@ -1039,7 +1104,7 @@ pub(crate) mod tests {
         assert_eq!(app.update(Input::Answer(false)), []);
         assert_eq!(press(&mut app, KeyCode::Char('d')), []);
         assert_eq!(app.update(Input::Answer(true)), [Effect::Ask(Ask::Stop { agent: "work".into() })]);
-        assert_eq!(app.pausing, None);
+        assert_eq!(app.front, Front::List);
     }
 
     #[test]
@@ -1049,22 +1114,22 @@ pub(crate) mod tests {
         app.selected = Some("long".into());
         app.lines.iter_mut().find(|line| line.id == "long").unwrap().shells = vec!["s1".into()];
         press(&mut app, KeyCode::Enter);
-        assert_eq!((app.interacting.as_deref(), app.interacting_in.as_deref()), (Some("x-long"), Some("long")), "the agent first");
+        assert_eq!(inside(&app), Some(("x-long", Some("long"))), "the agent first");
         assert_eq!(app.sandboxes_in(), ["x-long", "s1"]);
 
         assert_eq!(app.update(Input::OpenShell), [Effect::Ask(Ask::OpenShell { work: "long".into() })]);
         app.update(Input::Switch("s1".into()));
-        assert_eq!(app.interacting.as_deref(), Some("s1"));
+        assert_eq!(inside(&app).map(|(sandbox, _)| sandbox), Some("s1"));
         app.receive(screen_of("x-long"), Reply::Refused("it is not open".into()));
-        assert_eq!(app.interacting.as_deref(), Some("s1"), "a sandbox left before it closed is no news");
+        assert_eq!(inside(&app).map(|(sandbox, _)| sandbox), Some("s1"), "a sandbox left before it closed is no news");
         app.receive(screen_of("s1"), Reply::Refused("it is not open".into()));
-        assert_eq!(app.interacting.as_deref(), Some("x-long"), "an exited shell hands back to the agent");
+        assert_eq!(inside(&app).map(|(sandbox, _)| sandbox), Some("x-long"), "an exited shell hands back to the agent");
         app.lines.iter_mut().find(|line| line.id == "long").unwrap().shells.clear();
         app.receive(screen_of("x-long"), Reply::Refused("it is not open".into()));
-        assert_eq!((app.interacting.as_deref(), app.interacting_in.as_deref()), (None, None), "nothing left, back to the list");
+        assert_eq!(inside(&app), None, "nothing left, back to the list");
 
         app.update(Input::Desk);
-        assert_eq!(app.interacting_in, None, "the Desk has no workspace for shells");
+        assert_eq!(inside(&app).and_then(|(_, work)| work), None, "the Desk has no workspace for shells");
     }
 
     #[test]
@@ -1072,21 +1137,21 @@ pub(crate) mod tests {
         let mut app = app();
         app.enter("x-long".into(), Some("long".into()));
         let cells = "hello world".chars().map(|text| workit_protocol::Cell { text: text.into(), ..Default::default() }).collect();
-        app.screen = Some(Frame { cols: 11, rows: 1, cells, cursor: None, mouse: false, links: Vec::new(), scrolled: 0 });
+        app.interaction_mut().unwrap().screen = Some(Frame { cols: 11, rows: 1, cells, cursor: None, mouse: false, links: Vec::new(), scrolled: 0 });
         let left = |action, col| Input::Mouse(Mouse { action, button: Some(MouseButton::Left), col, row: 0 });
         let release = |col| Input::Mouse(Mouse { action: MouseAction::Release, button: None, col, row: 0 });
 
         assert_eq!(app.update(left(MouseAction::Press, 6)), []);
         assert_eq!(app.update(left(MouseAction::Motion, 10)), []);
         assert_eq!(app.update(release(10)), [Effect::Copy("world".into())]);
-        assert_eq!(app.selection, Some(((6, 0), (10, 0))), "it stays lit");
+        assert_eq!(app.interaction().unwrap().selection, Some(((6, 0), (10, 0))), "it stays lit");
         app.update(Input::Key(Key::new(workit_protocol::KeyCode::Char('x'))));
-        assert_eq!(app.selection, None, "typing clears it");
+        assert_eq!(app.interaction().unwrap().selection, None, "typing clears it");
 
         app.update(left(MouseAction::Press, 3));
         assert_eq!(app.update(release(3)), [], "a click copies nothing");
 
-        app.screen.as_mut().unwrap().mouse = true;
+        app.interaction_mut().unwrap().screen.as_mut().unwrap().mouse = true;
         assert!(matches!(app.update(left(MouseAction::Press, 3))[..], [Effect::Send { input: workit_protocol::Input::Mouse(_), .. }]), "the program's own");
     }
 
@@ -1095,7 +1160,7 @@ pub(crate) mod tests {
         use workit_protocol::{Input as Sent, KeyCode as Code};
         let mut app = app();
         app.enter("x-long".into(), Some("long".into()));
-        app.screen = Some(Frame { cols: 1, rows: 1, cells: vec![workit_protocol::Cell::default()], cursor: None, mouse: false, links: Vec::new(), scrolled: 0 });
+        app.interaction_mut().unwrap().screen = Some(Frame { cols: 1, rows: 1, cells: vec![workit_protocol::Cell::default()], cursor: None, mouse: false, links: Vec::new(), scrolled: 0 });
         let sent = |input| vec![Effect::Send { sandbox: "x-long".into(), input }];
         let wheel = |button| Input::Mouse(Mouse { action: MouseAction::Press, button: Some(button), col: 0, row: 0 });
 
@@ -1106,10 +1171,10 @@ pub(crate) mod tests {
         assert_eq!(app.update(Input::Key(ctrl_v)), [Effect::PasteClipboard("x-long".into())], "the clipboard, which may hold an image");
         assert_eq!(app.update(wheel(MouseButton::WheelUp)), sent(Sent::Scroll(-WHEEL)), "back through what left the screen");
         assert_eq!(app.update(wheel(MouseButton::WheelDown)), sent(Sent::Scroll(WHEEL)));
-        app.screen.as_mut().unwrap().mouse = true;
+        app.interaction_mut().unwrap().screen.as_mut().unwrap().mouse = true;
         assert!(matches!(app.update(wheel(MouseButton::WheelUp))[..], [Effect::Send { input: Sent::Mouse(_), .. }]), "the program's own");
 
-        let frame = app.screen.clone().unwrap();
+        let frame = app.interaction().unwrap().screen.clone().unwrap();
         let events = vec![Event::Clipboard("copied".into())];
         assert_eq!(app.receive(screen_of("x-long"), Reply::View(View { frame, events, next: 0 })), [Effect::Copy("copied".into())]);
     }
@@ -1185,7 +1250,7 @@ pub(crate) mod tests {
     }
 
     fn results(app: &App) -> Vec<&str> {
-        app.search.as_ref().unwrap().results(&app.lines).iter().map(|line| line.id.as_str()).collect()
+        app.search().unwrap().results(&app.lines).iter().map(|line| line.id.as_str()).collect()
     }
 
     #[test]
@@ -1200,7 +1265,7 @@ pub(crate) mod tests {
         found(&mut app, "l", &["later", "long"]);
         assert_eq!(results(&app), ["long", "later"]);
         app.update(Input::Write("a\n".into()));
-        assert_eq!(app.search.as_ref().unwrap().query, "la ", "a pasted line end is a space");
+        assert_eq!(app.search().unwrap().query, "la ", "a pasted line end is a space");
         found(&mut app, "l", &["work"]);
         assert_eq!(results(&app), ["long", "later"], "an answer to a query since changed is dropped");
         found(&mut app, "la ", &["later"]);
@@ -1215,7 +1280,7 @@ pub(crate) mod tests {
     #[test]
     fn the_searchs_cursor_starts_at_the_top_and_stays_on_its_work_while_the_same_query_is_answered_again() {
         let mut app = app();
-        let selected = |app: &App| app.search.as_ref().unwrap().selected.clone();
+        let selected = |app: &App| app.search().unwrap().selected.clone();
         app.update(Input::Search);
         app.update(Input::Step(3));
         app.update(Input::Write("o".into()));
@@ -1237,12 +1302,12 @@ pub(crate) mod tests {
         app.update(Input::Search);
         app.update(Input::Step(3));
         assert_eq!(app.update(Input::Close), []);
-        assert_eq!((app.tab, &app.selected, &app.search), (Tab::Inbox, &before, &None));
+        assert_eq!((app.tab, &app.selected, &app.front), (Tab::Inbox, &before, &Front::List));
 
         app.lines.push(line("old", Status::Done, None));
         app.update(Input::Search);
         assert_eq!(app.update(Input::Visit("old".into())), [], "no agent starts");
-        assert_eq!((app.tab, app.selected.as_deref(), &app.search), (Tab::Works, Some("old"), &None));
+        assert_eq!((app.tab, app.selected.as_deref(), &app.front), (Tab::Works, Some("old"), &Front::List));
         assert_eq!(app.first_open, 2, "its column is open");
     }
 
@@ -1265,9 +1330,9 @@ pub(crate) mod tests {
         let frame = || Frame { cols: 1, rows: 1, cells: vec![workit_protocol::Cell::default()], cursor: None, mouse: false, links: Vec::new(), scrolled: 0 };
         let copied = || vec![Event::Clipboard("late".into())];
         assert_eq!(app.receive(screen_of("x-short"), Reply::View(View { frame: frame(), events: copied(), next: 0 })), []);
-        assert_eq!(app.screen, None, "a sandbox no one interacts with");
+        assert_eq!(app.interaction().unwrap().screen, None, "a sandbox no one interacts with");
         app.receive(screen_of("x-long"), Reply::View(View { frame: frame(), events: Vec::new(), next: 0 }));
-        assert!(app.screen.is_some());
+        assert!(app.interaction().unwrap().screen.is_some());
 
         app.receive(Ask::Launch { agent: "todo".into() }, Reply::Refused("refused".into()));
         app.receive(Ask::Overview, Reply::Overview(Overview { desk: None, works: app.lines.clone(), limits: None }));

@@ -16,7 +16,7 @@ use workit_core::WorkId;
 use workit_core::work::Status;
 use workit_protocol::{Change, Checks, Frame, Limit, Line, Notice, Thread, ThreadState, Workspace, ordered};
 
-use crate::app::{App, Attention, COLUMNS, Details, OPEN, Tab, attention};
+use crate::app::{App, Attention, COLUMNS, Details, Front, Interaction, OPEN, Page, Tab, attention};
 use crate::landing;
 use crate::search::Search;
 use crate::tree::graph;
@@ -58,7 +58,7 @@ impl List {
     /// The list shown: the search's results while it is open, else the tab's.
     fn shown(app: &App) -> List {
         match app.tab {
-            _ if app.search.is_some() => List::Search,
+            _ if app.search().is_some() => List::Search,
             Tab::Inbox => List::Inbox,
             Tab::Works => List::Works,
             Tab::Agents => List::Agents,
@@ -115,20 +115,40 @@ struct Fold<'a> {
 
 /// Draws the app; `tick` counts tenths of a second and moves the icons.
 pub fn draw(screen: &mut Screen, app: &App, tick: usize) {
-    if app.interacting.is_some() && !app.desk_focused() {
-        draw_interacting(screen, app, tick);
-        return;
+    match &app.front {
+        Front::List => match app.page {
+            Some(page) => draw_page_before_works(screen, app, page, tick),
+            None => draw_lists(screen, app, tick),
+        },
+        Front::Search(search) => {
+            draw_lists(screen, app, tick);
+            draw_query(screen, search);
+        }
+        Front::Details(details) => {
+            draw_lists(screen, app, tick);
+            show_details(screen, app, details);
+        }
+        Front::Pausing(work) => {
+            draw_lists(screen, app, tick);
+            if let Some(line) = app.lines.iter().find(|line| &line.id == work) {
+                ask_to_pause(screen, line);
+            }
+        }
+        Front::Sandbox(inside) if inside.work.is_none() => draw_desk(screen, app, inside, tick),
+        Front::Sandbox(inside) => draw_interacting(screen, app, inside, tick),
     }
+}
+
+fn draw_page_before_works(screen: &mut Screen, app: &App, page: Page, tick: usize) {
     let [head, body, foot] = areas(screen.area());
     draw_header(screen, app, tick, head);
-    if app.desk_focused() {
-        draw_desk(screen, app);
-        return;
-    }
-    if let Some(page) = app.page {
-        landing::draw(screen, app, page, body, foot);
-        return;
-    }
+    landing::draw(screen, app, page, body, foot);
+}
+
+/// The lists of Works between the header and the footer.
+fn draw_lists(screen: &mut Screen, app: &App, tick: usize) {
+    let [head, body, foot] = areas(screen.area());
+    draw_header(screen, app, tick, head);
     let layout = layout(app, body);
     for panel in &layout.panels {
         draw_panel(screen, app, panel, tick);
@@ -143,16 +163,7 @@ pub fn draw(screen: &mut Screen, app: &App, tick: usize) {
         let text = vec![Text::from(progress(fold.status)), Text::raw(fold.count.to_string())];
         screen.render_widget(Paragraph::new(text).centered().block(block), fold.area);
     }
-    if let Some(search) = &app.search {
-        draw_query(screen, search, body);
-    }
     screen.render_widget(footer(app), foot);
-    if let Some(details) = &app.details {
-        show_details(screen, app, details);
-    }
-    if let Some(line) = app.pausing.as_ref().and_then(|id| app.lines.iter().find(|line| &line.id == id)) {
-        ask_to_pause(screen, line);
-    }
 }
 
 /// How many lines the search's query and the gap under it take.
@@ -160,7 +171,8 @@ const QUERY: u16 = 2;
 
 /// The query on the first line of the search's box, its end in sight and
 /// the terminal's cursor there, where an input method composes.
-fn draw_query(screen: &mut Screen, search: &Search, body: Rect) {
+fn draw_query(screen: &mut Screen, search: &Search) {
+    let [_, body, _] = areas(screen.area());
     let line = Rect { height: 1, ..body.inner(Margin::new(2, 1)) };
     let [mark, query] = Split::horizontal([Constraint::Length(2), Constraint::Fill(1)]).areas(line);
     let text = Text::raw(search.query.as_str());
@@ -172,11 +184,12 @@ fn draw_query(screen: &mut Screen, search: &Search, body: Rect) {
 }
 
 /// The Desk, in place of the list, as a view of its own.
-fn draw_desk(screen: &mut Screen, app: &App) {
-    let [_, _, foot] = areas(screen.area());
-    let block = Block::bordered().border_type(BorderType::Rounded).border_style(Style::new().fg(Color::Cyan)).title(" Desk ").title(scrolled(app));
-    if let Some(frame) = &app.screen {
-        paint(screen, frame, sandbox_area(app, screen.area()), app.selection);
+fn draw_desk(screen: &mut Screen, app: &App, desk: &Interaction, tick: usize) {
+    let [head, _, foot] = areas(screen.area());
+    draw_header(screen, app, tick, head);
+    let block = Block::bordered().border_type(BorderType::Rounded).border_style(Style::new().fg(Color::Cyan)).title(" Desk ").title(scrolled(desk));
+    if let Some(frame) = &desk.screen {
+        paint(screen, frame, sandbox_area(app, screen.area()), desk.selection);
     }
     screen.render_widget(block, desk_area(screen.area()));
     screen.render_widget(Text::styled("[^Space ^]] back", DIM), foot);
@@ -355,7 +368,7 @@ pub fn sandbox_area(app: &App, screen: Rect) -> Rect {
 
 /// The box around a Work's sandbox: right of the sidebar, above the bottom line.
 fn sandbox_box(app: &App, screen: Rect) -> Rect {
-    let side = if app.interacting_in.is_some() { SIDEBAR.min(screen.width) } else { 0 };
+    let side = if app.interaction().is_some_and(|inside| inside.work.is_some()) { SIDEBAR.min(screen.width) } else { 0 };
     Rect { x: screen.x + side, width: screen.width - side, height: screen.height.saturating_sub(1), ..screen }
 }
 
@@ -372,21 +385,21 @@ fn sidebar(app: &App, screen: Rect) -> (Rect, Vec<(Rect, Spot)>) {
 
 /// The sidebar's spot at a cell, if the cell is on one.
 pub fn spot_at(app: &App, screen: Rect, column: u16, row: u16) -> Option<Spot> {
-    app.interacting_in.as_ref()?;
+    app.interaction()?.work.as_ref()?;
     let (_, rows) = sidebar(app, screen);
     rows.into_iter().find(|(row_area, _)| row_area.contains(Position { x: column, y: row })).map(|(_, spot)| spot)
 }
 
 fn layout<'a>(app: &'a App, body: Rect) -> Layout<'a> {
     let list = List::shown(app);
-    let selected = app.search.as_ref().map_or(&app.selected, |search| &search.selected).as_deref();
+    let selected = app.search().map_or(&app.selected, |search| &search.selected).as_deref();
     let panel = |name: &str, icon: Option<Span<'static>>, lines: Vec<&'a Line>, area: Rect| {
         let mut panel = Panel::new(name, icon, lines, selected, list == List::Agents, area);
         let width = marks_width(list, panel.rows());
         panel.heights = panel.lines.iter().map(|line| height(&cells(app, list, line, 0, width))).collect();
         panel
     };
-    if let Some(search) = &app.search {
+    if let Some(search) = app.search() {
         let results = Panel { above: QUERY, ..panel("Search", None, search.results(&app.lines), body) };
         return Layout { panels: vec![results], folds: Vec::new(), limits: None };
     }
@@ -729,7 +742,7 @@ fn footer(app: &App) -> Text<'static> {
     if let Some(notice) = &app.notice {
         return Text::styled(notice.clone(), BLOCKED);
     }
-    if app.search.is_some() {
+    if app.search().is_some() {
         return Text::styled("[↑↓] pick  [Enter] go  [Esc] cancel", DIM);
     }
     let acts = app.acts().into_iter().map(|act| format!("[{}] {}", act.key(), act.name()));
@@ -737,20 +750,19 @@ fn footer(app: &App) -> Text<'static> {
     Text::styled(keys.join("  "), DIM)
 }
 
-fn draw_interacting(screen: &mut Screen, app: &App, tick: usize) {
+fn draw_interacting(screen: &mut Screen, app: &App, inside: &Interaction, tick: usize) {
     let frame_box = sandbox_box(app, screen.area());
     let foot = Rect { y: frame_box.bottom(), height: 1, ..screen.area() };
-    if let Some(frame) = &app.screen {
-        paint(screen, frame, sandbox_area(app, screen.area()), app.selection);
+    if let Some(frame) = &inside.screen {
+        paint(screen, frame, sandbox_area(app, screen.area()), inside.selection);
     }
-    let sandbox = app.interacting.clone().unwrap_or_default();
-    let line = app.interacting_in.as_ref().and_then(|work| app.lines.iter().find(|line| &line.id == work));
-    let is_agent = line.and_then(|line| line.agent.as_ref()).is_some_and(|agent| agent.sandbox == sandbox);
+    let (sandbox, line) = (&inside.sandbox, app.interacting_in());
+    let is_agent = line.and_then(|line| line.agent.as_ref()).is_some_and(|agent| &agent.sandbox == sandbox);
     let name = if is_agent { " agent " } else { " shell " };
-    let block = Block::bordered().border_type(BorderType::Rounded).title(Span::styled(name, Style::new().add_modifier(Modifier::BOLD))).title(scrolled(app));
+    let block = Block::bordered().border_type(BorderType::Rounded).title(Span::styled(name, Style::new().add_modifier(Modifier::BOLD))).title(scrolled(inside));
     screen.render_widget(block, frame_box);
     if let Some(line) = line {
-        draw_sidebar(screen, app, line, tick);
+        draw_sidebar(screen, app, inside, line, tick);
     }
     let named = match line {
         Some(line) => vec![work_id(line), Span::raw(format!("  {}  {sandbox}   ", line.title))],
@@ -762,20 +774,20 @@ fn draw_interacting(screen: &mut Screen, app: &App, tick: usize) {
 
 /// How many lines back the sandbox's screen is scrolled, for the right of
 /// its box's title; nothing at its latest output.
-fn scrolled(app: &App) -> Text<'static> {
-    let lines = app.screen.as_ref().map_or(0, |frame| frame.scrolled);
+fn scrolled(inside: &Interaction) -> Text<'static> {
+    let lines = inside.screen.as_ref().map_or(0, |frame| frame.scrolled);
     let back = (lines > 0).then(|| Span::styled(format!(" ↑{lines} "), bold(TARGET)));
     Text::from(back.into_iter().collect::<Vec<_>>()).right_aligned()
 }
 
 /// The Work's sandboxes, the one a person is in lit, and a new shell.
-fn draw_sidebar(screen: &mut Screen, app: &App, line: &Line, tick: usize) {
+fn draw_sidebar(screen: &mut Screen, app: &App, inside: &Interaction, line: &Line, tick: usize) {
     let (area, rows) = sidebar(app, screen.area());
     let block = Block::bordered().border_type(BorderType::Rounded).border_style(DIM).title(Text::from(vec![Span::raw(" "), work_id(line), Span::raw(" ")]));
     screen.render_widget(block, area);
     let agent = line.agent.as_ref().map(|agent| agent.sandbox.as_str());
     for (row, spot) in rows {
-        let here = matches!(&spot, Spot::Sandbox(sandbox) if Some(sandbox) == app.interacting.as_ref());
+        let here = matches!(&spot, Spot::Sandbox(sandbox) if sandbox == &inside.sandbox);
         let text = match &spot {
             Spot::Sandbox(sandbox) if Some(sandbox.as_str()) == agent => Text::from(vec![icon(attention(line.agent.as_ref()), tick), Span::raw(format!(" agent  {sandbox}"))]),
             Spot::Sandbox(sandbox) => Text::raw(format!("$ shell  {sandbox}")),
