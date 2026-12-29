@@ -7,5 +7,6 @@ publish = false
 [dependencies]
 postcard.workspace = true
 serde.workspace = true
+strum.workspace = true
 terminput.workspace = true
 workit-core.workspace = true

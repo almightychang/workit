@@ -922,14 +922,14 @@ fn ago(seconds: u64) -> String {
 
 #[cfg(test)]
 mod tests {
-    use workit_protocol::ProgramStatus;
+    use workit_protocol::{Ask, ProgramStatus, Reply};
     use ratatui::Terminal;
     use ratatui::backend::TestBackend;
     use ratatui::buffer::Buffer;
 
     use crate::app::tests::{app, brief, line, related, showing};
     use super::*;
-    use crate::app::{Input, Response};
+    use crate::app::Input;
 
     const SCREEN: Rect = Rect { x: 0, y: 0, width: 120, height: 20 };
 
@@ -1257,7 +1257,7 @@ mod tests {
         let mut app = inbox();
         app.update(Input::Search);
         app.update(Input::Write("병목 dex".into()));
-        app.receive(Response::Found { query: "병목 dex".into(), works: vec!["short".into(), "todo".into()] });
+        app.receive(Ask::Search { query: "병목 dex".into() }, Reply::Found(vec!["short".into(), "todo".into()]));
         let buffer = drawn(&app);
         assert!(find(&buffer, "╭ Search (2) ").is_some());
         let (x, query) = find(&buffer, "/ 병").unwrap();
@@ -1268,7 +1268,7 @@ mod tests {
         assert_eq!(work_at(&app, SCREEN, short_x, short).as_deref(), Some("short"));
         assert_eq!(work_at(&app, SCREEN, x, query), None, "the query is no result");
 
-        app.receive(Response::Found { query: "병목 dex".into(), works: Vec::new() });
+        app.receive(Ask::Search { query: "병목 dex".into() }, Reply::Found(Vec::new()));
         assert!(find(&drawn(&app), "No Work matches.").is_some());
     }
 

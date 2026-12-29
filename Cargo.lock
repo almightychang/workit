@@ -3405,6 +3405,7 @@ version = "0.1.0"
 dependencies = [
  "postcard",
  "serde",
+ "strum",
  "terminput",
  "workit-core",
 ]

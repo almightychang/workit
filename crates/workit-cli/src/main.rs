@@ -13,14 +13,14 @@ mod tui;
 use clap::{Parser, Subcommand};
 use jiff::ZonedDateTime;
 use query::Term;
-use workit_protocol::Output;
-use workit_server::{Action, Workit};
+use workit_protocol::{Edit, Output};
+use workit_server::{Action, Workit, check_one_line};
 use workit_server::claude::Claude;
 use workit_server::sandbox::{DESK_GUIDE, Programs};
 use workit_server::store::Text;
 use workit_core::document::{self, Reference};
 use workit_core::{
-    Actor, Agent, Program, Project, ProjectId, ProjectName, Relation, RelationKind, SandboxId, Status, Work, WorkId,
+    Actor, Agent, Program, Project, ProjectId, ProjectName, SandboxId, Status, Work, WorkId,
 };
 
 const SERVER: &str = "server";
@@ -303,35 +303,14 @@ fn execute(
             }
         }
         Command::Edit { id, status, project, title, blocked_by, derives_from, brief } => {
-            let state = workit.load()?;
-            let mut work = state.work(&id)?.clone();
-            let (_, mut text) = workit.text(&id)?;
-            if let Some(status) = status {
-                work.status = status;
-            }
-            if let Some(name) = project {
-                work.project = state.project_named(&name).ok_or(format!("no project named {name}"))?;
-            }
-            if let Some(title) = title {
-                check_one_line(&title)?;
-                text.title = title;
-            }
-            if let Some(ids) = blocked_by {
-                set_relations(&mut work, RelationKind::BlockedBy, &ids, Relation::BlockedBy);
-            }
-            if let Some(ids) = derives_from {
-                set_relations(&mut work, RelationKind::DerivesFrom, &ids, Relation::DerivesFrom);
-            }
-            if let Some(brief) = brief {
-                text.body = match brief.as_str() {
-                    "-" => String::from_utf8(run.stdin.clone().ok_or("pipe the brief into --brief -")?)?,
-                    _ => brief,
-                };
-            }
-            if work.status.is_finished() && !state.is_finished(&id) {
-                workit.check_committed(&id)?;
-            }
-            workit.request(Action::Apply { actor: actor(caller), id, work, text })?;
+            let ids = |ids: String| ids.split(',').filter(|id| !id.is_empty()).map(String::from).collect();
+            let brief = match brief.as_deref() {
+                Some("-") => Some(String::from_utf8(run.stdin.clone().ok_or("pipe the brief into --brief -")?)?),
+                _ => brief,
+            };
+            let project = project.map(|name| name.to_string());
+            let edit = Edit { status, project, title, blocked_by: blocked_by.map(ids), derives_from: derives_from.map(ids), brief };
+            workit.edit(actor(caller), id, edit)?;
         }
         Command::Launch { id } => {
             workit.launch(Agent::Work(id))?;
@@ -423,17 +402,4 @@ fn execute(
 
 fn actor(caller: Option<&SandboxId>) -> Actor {
     caller.map_or(Actor::Outside, |sandbox| Actor::Inside(sandbox.clone()))
-}
-
-fn check_one_line(title: &str) -> Result<(), Box<dyn Error>> {
-    if title.contains('\n') {
-        return Err("a title is one line".into());
-    }
-    Ok(())
-}
-
-/// Replaces the Work's relations of one kind with the comma-separated ids.
-fn set_relations(work: &mut Work, kind: RelationKind, ids: &str, relation: fn(WorkId) -> Relation) {
-    work.relations.retain(|existing| existing.kind() != kind);
-    work.relations.extend(ids.split(',').filter(|id| !id.is_empty()).map(|id| relation(id.into())));
 }

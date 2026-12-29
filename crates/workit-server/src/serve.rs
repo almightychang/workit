@@ -20,7 +20,7 @@ use tokio::net::{UnixListener, UnixStream};
 use tokio::sync::oneshot;
 use workit_protocol::{Ask, Command, Input, Output, Reply, Request, decode, encode};
 
-use workit_core::SandboxId;
+use workit_core::{Actor, SandboxId};
 
 use crate::sandbox::{Programs, Terminals};
 use crate::{Ended, Error, Event, Workit};
@@ -143,7 +143,7 @@ fn event_loop(home: PathBuf, programs: Programs, mut run: impl Run, started: Sen
 fn what(event: &Event) -> String {
     match event {
         Event::Asked { ask: Ask::Run(command), .. } => format!("run {}", command.args.first().map_or("", String::as_str)),
-        Event::Asked { ask, .. } => ask.name().into(),
+        Event::Asked { ask, .. } => <&str>::from(ask).into(),
         Event::TurnEnded(_) => "turn ended".into(),
         Event::Seen(_) => "seen".into(),
         Event::Ended(Ended::Program(_)) => "program ended".into(),
@@ -158,6 +158,7 @@ fn answer_ask(workit: &mut Workit, run: &mut impl Run, caller: Option<SandboxId>
         Ask::Run(command) => return Reply::Output(run(workit, caller, command)),
         Ask::Overview => workit.overview().map(Reply::Overview),
         Ask::Search { query } => workit.search(&query).map(Reply::Found),
+        Ask::Edit { work, edit } => workit.edit(caller.map_or(Actor::Outside, Actor::Inside), work.as_str().into(), *edit).map(|()| Reply::Done),
         Ask::Launch { agent } => workit.launch(agent.as_str().into()).map(opened),
         Ask::Stop { agent } => workit.stop(agent.as_str().into()).map(|()| Reply::Done),
         Ask::Release { work } => workit.release(work.as_str().into()).map(|()| Reply::Done),

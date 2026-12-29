@@ -212,10 +212,10 @@ fn bold() -> Style {
 mod tests {
     use ratatui::Terminal;
     use ratatui::backend::TestBackend;
-    use workit_protocol::Overview;
+    use workit_protocol::{Ask, Overview, Reply};
 
     use super::*;
-    use crate::app::{Input, Response};
+    use crate::app::Input;
 
     fn drawn(app: &App, width: u16) -> String {
         let mut terminal = Terminal::new(TestBackend::new(width, 36)).unwrap();
@@ -226,7 +226,7 @@ mod tests {
 
     fn landing() -> App {
         let mut app = App::default();
-        app.receive(Response::Overview(Overview { desk: None, works: Vec::new(), limits: None }));
+        app.receive(Ask::Overview, Reply::Overview(Overview { desk: None, works: Vec::new(), limits: None }));
         app
     }
 

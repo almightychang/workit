@@ -4,8 +4,6 @@
 //! `Subscription`s it asks for. The loop waits on none of them, so keys and drawing never wait
 //! on the server.
 
-use std::collections::BTreeMap;
-use std::env;
 use std::io::{self, Write};
 use std::iter;
 use std::path::{Path, PathBuf};
@@ -22,9 +20,8 @@ use ratatui::crossterm::{execute, terminal};
 use tokio::sync::{mpsc, watch};
 use tokio::task::AbortHandle;
 use tokio::time::{MissedTickBehavior, interval};
-use workit_core::Agent;
-use workit_protocol::{Ask, Command, ImageKind, Input, Key, KeyCode, KeyModifiers, Reply};
-use workit_tui::{App, Effect, Problem, Response, Subscription, view};
+use workit_protocol::{Ask, ImageKind, Input, Key, KeyCode, KeyModifiers, Reply};
+use workit_tui::{App, Effect, Problem, Subscription, view};
 
 use crate::client::{Link, Server, unexpected};
 use crate::doctor;
@@ -57,7 +54,7 @@ pub fn run(home: &Path) -> io::Result<u8> {
     ran.map(|()| 0)
 }
 
-async fn drive(terminal: &mut DefaultTerminal, mut shell: Shell, mut rx: mpsc::UnboundedReceiver<io::Result<Response>>, problems: Vec<Problem>) -> io::Result<()> {
+async fn drive(terminal: &mut DefaultTerminal, mut shell: Shell, mut rx: mpsc::UnboundedReceiver<io::Result<Answer>>, problems: Vec<Problem>) -> io::Result<()> {
     let mut app = App::default();
     app.problems = problems;
     let started = Instant::now();
@@ -73,14 +70,17 @@ async fn drive(terminal: &mut DefaultTerminal, mut shell: Shell, mut rx: mpsc::U
 
         let first = tokio::select! {
             Some(event) = keys.recv() => Message::Key(event),
-            Some(response) = rx.recv() => Message::Response(response),
+            Some(answer) = rx.recv() => Message::Answer(answer),
             _ = draw.tick() => Message::Tick,
         };
-        let ready = iter::from_fn(|| keys.try_recv().map(Message::Key).or_else(|_| rx.try_recv().map(Message::Response)).ok());
+        let ready = iter::from_fn(|| keys.try_recv().map(Message::Key).or_else(|_| rx.try_recv().map(Message::Answer)).ok());
         for message in iter::once(first).chain(ready) {
             let effects = match message {
                 Message::Key(event) => workit_tui::input(&app, event?, area, Instant::now()).map_or_else(Vec::new, |input| app.update(input)),
-                Message::Response(response) => app.receive(response?),
+                Message::Answer(answer) => {
+                    let (ask, reply) = answer?;
+                    app.receive(ask, reply)
+                }
                 Message::Tick => Vec::new(),
             };
             for effect in effects {
@@ -92,11 +92,14 @@ async fn drive(terminal: &mut DefaultTerminal, mut shell: Shell, mut rx: mpsc::U
     }
 }
 
+/// What was asked, and what the server answered.
+type Answer = (Ask, Reply);
+
 /// What woke the loop. Whatever else has come by then is taken in before
 /// the next draw, so a burst of wheel events is drawn once.
 enum Message {
     Key(io::Result<Event>),
-    Response(io::Result<Response>),
+    Answer(io::Result<Answer>),
     Tick,
 }
 
@@ -115,20 +118,20 @@ fn read_keys() -> mpsc::UnboundedReceiver<io::Result<Event>> {
 struct Shell {
     home: PathBuf,
     build: u64,
-    tx: mpsc::UnboundedSender<io::Result<Response>>,
+    tx: mpsc::UnboundedSender<io::Result<Answer>>,
     /// Keys and the mouse for sandboxes, sent in order over one connection.
     typing: mpsc::UnboundedSender<Ask>,
-    following: BTreeMap<Subscription, AbortHandle>,
+    following: Vec<(Subscription, AbortHandle)>,
     /// The size the screen of the sandbox a person interacts with is drawn at.
     size: watch::Sender<(u16, u16)>,
 }
 
 impl Shell {
     /// The shell, and where the loop receives what its tasks send.
-    fn new(home: &Path, build: u64) -> (Shell, mpsc::UnboundedReceiver<io::Result<Response>>) {
+    fn new(home: &Path, build: u64) -> (Shell, mpsc::UnboundedReceiver<io::Result<Answer>>) {
         let (tx, rx) = mpsc::unbounded_channel();
         let (typing, typed) = mpsc::unbounded_channel();
-        let shell = Shell { home: home.into(), build, tx, typing, following: BTreeMap::new(), size: watch::Sender::new((0, 0)) };
+        let shell = Shell { home: home.into(), build, tx, typing, following: Vec::new(), size: watch::Sender::new((0, 0)) };
         shell.spawn(type_in(shell.link(), typed));
         (shell, rx)
     }
@@ -153,7 +156,7 @@ impl Shell {
     /// Starts following what the app now wants and stops what it no longer
     /// does.
     fn keep(&mut self, wanted: Vec<Subscription>) {
-        self.following.retain(|subscription, task| {
+        self.following.retain(|(subscription, task)| {
             let kept = wanted.contains(subscription);
             if !kept {
                 task.abort();
@@ -161,10 +164,10 @@ impl Shell {
             kept
         });
         for subscription in wanted {
-            if !self.following.contains_key(&subscription) {
+            if !self.following.iter().any(|(followed, _)| *followed == subscription) {
                 let task = follow(subscription.clone(), self.link(), self.tx.clone(), self.size.subscribe());
                 let handle = self.spawn(task);
-                self.following.insert(subscription, handle);
+                self.following.push((subscription, handle));
             }
         }
     }
@@ -188,33 +191,19 @@ impl Shell {
                     typing.send(Ask::Send { sandbox, input }).map_err(|_| io::Error::other("the TUI stopped typing"))
                 });
             }
-            Effect::Launch(work) => self.ask(Ask::Launch { agent: work.clone() }, |reply| opened(reply, Some(work))),
-            Effect::LaunchDesk => self.ask(Ask::Launch { agent: Agent::Desk.to_string() }, |reply| opened(reply, None)),
-            Effect::OpenShell(work) => self.ask(Ask::OpenShell { work: work.clone() }, |reply| opened(reply, Some(work))),
-            Effect::Show(work) => self.ask(Ask::Brief { work: work.clone() }, |reply| match reply {
-                Reply::Brief(brief) => Ok(Some(Response::Brief { work, brief })),
-                reply => done(reply),
-            }),
-            Effect::Stop(work) => self.ask(Ask::Stop { agent: work }, done),
-            Effect::Release(work) => self.ask(Ask::Release { work }, done),
-            Effect::Dismiss(work) => self.ask(Ask::Dismiss { work }, done),
-            Effect::Move { work, to } => {
-                let args = ["edit", &work, "--status", &to.to_string()].map(String::from).to_vec();
-                self.ask(Ask::Run(Command { args, dir: env::current_dir()?, stdin: None }), |reply| moved(reply, work));
-            }
+            Effect::Ask(ask) => self.ask(ask),
+            Effect::Fail(reason) => return Err(io::Error::other(reason)),
         }
         Ok(false)
     }
 
-    /// Asks the server on a connection of its own, and tells the loop what
-    /// the answer means for the app.
-    fn ask(&self, ask: Ask, meaning: impl FnOnce(Reply) -> io::Result<Option<Response>> + Send + 'static) {
+    /// Asks the server on a connection of its own, and hands the loop the
+    /// answer.
+    fn ask(&self, ask: Ask) {
         let (link, tx) = (self.link(), self.tx.clone());
         self.spawn(async move {
-            let reply = link.await?.ask(ask).await?;
-            if let Some(response) = meaning(reply)? {
-                let _ = tx.send(Ok(response));
-            }
+            let reply = link.await?.ask(ask.clone()).await?;
+            let _ = tx.send(Ok((ask, reply)));
             Ok(())
         });
     }
@@ -232,12 +221,11 @@ async fn type_in(link: impl Future<Output = io::Result<Link>> + Send, mut typed:
     Ok(())
 }
 
-/// Keeps asking for what the subscription follows, until it is aborted or,
-/// for a screen, the sandbox closes.
+/// Keeps asking for what the subscription follows, until it is aborted.
 async fn follow(
     subscription: Subscription,
     link: impl Future<Output = io::Result<Link>> + Send,
-    tx: mpsc::UnboundedSender<io::Result<Response>>,
+    tx: mpsc::UnboundedSender<io::Result<Answer>>,
     size: watch::Receiver<(u16, u16)>,
 ) -> io::Result<()> {
     let mut link = link.await?;
@@ -248,38 +236,18 @@ async fn follow(
     every.set_missed_tick_behavior(MissedTickBehavior::Delay);
     loop {
         every.tick().await;
-        let response = match &subscription {
-            Subscription::Overview => match link.ask(Ask::Overview).await? {
-                Reply::Overview(overview) => Response::Overview(overview),
-                Reply::Refused(reason) => return Err(io::Error::other(reason)),
-                other => return Err(unexpected(other)),
-            },
-            Subscription::Search(query) => match link.ask(Ask::Search { query: query.clone() }).await? {
-                Reply::Found(works) => Response::Found { query: query.clone(), works },
-                Reply::Refused(reason) => return Err(io::Error::other(reason)),
-                other => return Err(unexpected(other)),
-            },
-            Subscription::Peek(sandbox) => match link.ask(Ask::Peek { sandbox: sandbox.clone() }).await? {
-                Reply::Screen(screen) => Response::Peeked { sandbox: sandbox.clone(), screen },
-                Reply::Refused(_) => continue,
-                other => return Err(unexpected(other)),
-            },
+        let ask = match &subscription {
+            Subscription::Poll(ask) => ask.clone(),
             Subscription::Screen(sandbox) => {
                 let (cols, rows) = *size.borrow();
-                match link.ask(Ask::Screen { sandbox: sandbox.clone(), cols, rows, since }).await? {
-                    Reply::View(view) => {
-                        since = Some(view.next);
-                        Response::Screen { sandbox: sandbox.clone(), frame: view.frame, events: view.events }
-                    }
-                    Reply::Refused(_) => {
-                        let _ = tx.send(Ok(Response::Closed(sandbox.clone())));
-                        return Ok(());
-                    }
-                    other => return Err(unexpected(other)),
-                }
+                Ask::Screen { sandbox: sandbox.clone(), cols, rows, since }
             }
         };
-        if tx.send(Ok(response)).is_err() {
+        let reply = link.ask(ask.clone()).await?;
+        if let Reply::View(view) = &reply {
+            since = Some(view.next);
+        }
+        if tx.send(Ok((ask, reply))).is_err() {
             return Ok(());
         }
     }
@@ -306,31 +274,4 @@ fn clipboard_image() -> Option<(Vec<u8>, ImageKind)> {
 fn output(tool: &str, args: &[&str]) -> Option<Vec<u8>> {
     let ran = std::process::Command::new(tool).args(args).stdin(std::process::Stdio::null()).stderr(std::process::Stdio::null()).output().ok()?;
     ran.status.success().then_some(ran.stdout)
-}
-
-fn opened(reply: Reply, work: Option<String>) -> io::Result<Option<Response>> {
-    match reply {
-        Reply::Opened { sandbox } => Ok(Some(Response::Opened { sandbox, work })),
-        reply => done(reply),
-    }
-}
-
-/// `workit edit --status` for a dragged Work: what it said went wrong, if
-/// it failed.
-fn moved(reply: Reply, work: String) -> io::Result<Option<Response>> {
-    let refused = |reason: String| Ok(Some(Response::MoveRefused { work, reason }));
-    match reply {
-        Reply::Output(output) if output.code == 0 => Ok(None),
-        Reply::Output(output) => refused(String::from_utf8_lossy(&output.stderr).trim().to_owned()),
-        Reply::Refused(reason) => refused(reason),
-        other => Err(unexpected(other)),
-    }
-}
-
-fn done(reply: Reply) -> io::Result<Option<Response>> {
-    match reply {
-        Reply::Done => Ok(None),
-        Reply::Refused(reason) => Ok(Some(Response::Refused(reason))),
-        other => Err(unexpected(other)),
-    }
 }

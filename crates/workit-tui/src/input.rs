@@ -152,10 +152,9 @@ fn leaves(key: Key) -> bool {
 #[cfg(test)]
 mod tests {
     use ratatui::crossterm::event::{KeyEvent, KeyModifiers, MouseEvent};
-    use workit_protocol::Agent;
+    use workit_protocol::{Agent, Ask, Reply};
 
     use super::*;
-    use crate::app::Response;
     use crate::app::tests::{app, brief, related, showing};
 
     #[test]
@@ -230,7 +229,7 @@ mod tests {
 
         app.update(Input::Write("w".into()));
         assert_eq!(key(&app, KeyCode::Enter), None, "the results are not yet the query's");
-        app.receive(Response::Found { query: "w".into(), works: Vec::new() });
+        app.receive(Ask::Search { query: "w".into() }, Reply::Found(Vec::new()));
         assert_eq!(key(&app, KeyCode::Enter), None, "nothing to go to");
         assert_eq!(input(&app, Event::Key(KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL)), area, Instant::now()), Some(Input::Quit));
     }

@@ -33,12 +33,12 @@ use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::time::{Duration, Instant};
 
 use disk::Disk;
-use workit_core::{Agent, Refused, SandboxId, SessionId, State, Url, WorkId, refused};
+use workit_core::{Actor, Agent, ProjectName, Refused, SandboxId, SessionId, State, Url, WorkId, refused};
 use limits::Limits;
 use usage::Meter;
 use workit_core::{Relation, RelationKind, Work};
 use jiff::Timestamp;
-use workit_protocol::{Frame, Input, Limit, Line, Notice, Overview, View, Workspace};
+use workit_protocol::{Edit, Frame, Input, Limit, Line, Notice, Overview, View, Workspace};
 use sandbox::{Programs, Sandboxes};
 use store::{Document, Latest, Seen, Store, Text, Version, changed};
 use terminal::Terminal;
@@ -175,6 +175,37 @@ impl Workit {
             return Err(refused!("{id} has uncommitted changes in its workspace; commit them, or drop them with git, first").into());
         }
         Ok(())
+    }
+
+    /// Sets what the edit gives of the Work, as a new version of it.
+    pub fn edit(&mut self, actor: Actor, id: WorkId, edit: Edit) -> Result<(), Error> {
+        let state = self.load()?;
+        let mut work = state.work(&id)?.clone();
+        let (_, mut text) = self.text(&id)?;
+        if let Some(status) = edit.status {
+            work.status = status;
+        }
+        if let Some(name) = edit.project {
+            let name: ProjectName = name.parse().map_err(|error| refused!("{error}"))?;
+            work.project = state.project_named(&name).ok_or(refused!("no project named {name}"))?;
+        }
+        if let Some(title) = edit.title {
+            check_one_line(&title)?;
+            text.title = title;
+        }
+        if let Some(ids) = edit.blocked_by {
+            set_relations(&mut work, RelationKind::BlockedBy, ids, Relation::BlockedBy);
+        }
+        if let Some(ids) = edit.derives_from {
+            set_relations(&mut work, RelationKind::DerivesFrom, ids, Relation::DerivesFrom);
+        }
+        if let Some(brief) = edit.brief {
+            text.body = brief;
+        }
+        if work.status.is_finished() && !state.is_finished(&id) {
+            self.check_committed(&id)?;
+        }
+        self.request(Action::Apply { actor, id, work, text })
     }
 
     /// Ends the Work's workspace, refused while it holds uncommitted changes.
@@ -569,6 +600,16 @@ fn threads(state: &State, id: &WorkId) -> Vec<workit_protocol::Thread> {
         }
     })
     .collect()
+}
+
+pub fn check_one_line(title: &str) -> Result<(), Refused> {
+    if title.contains('\n') { Err(refused!("a title is one line")) } else { Ok(()) }
+}
+
+/// Replaces the Work's relations of one kind.
+fn set_relations(work: &mut Work, kind: RelationKind, ids: Vec<String>, relation: fn(WorkId) -> Relation) {
+    work.relations.retain(|existing| existing.kind() != kind);
+    work.relations.extend(ids.iter().map(|id| relation(id.as_str().into())));
 }
 
 /// The Works the Work points to with this kind of relation.

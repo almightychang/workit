@@ -47,7 +47,9 @@ pub struct Request {
     pub ask: Ask,
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+/// It goes by its name alone where what it carries is no one's to see.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, strum::IntoStaticStr)]
+#[strum(serialize_all = "kebab-case")]
 pub enum Ask {
     /// A command line: answered with `Reply::Output`.
     Run(Command),
@@ -55,6 +57,8 @@ pub enum Ask {
     Overview,
     /// The Works a person's words find: `Reply::Found`.
     Search { query: String },
+    /// Changes a Work: `Reply::Done`.
+    Edit { work: String, edit: Box<Edit> },
     /// Runs an agent, a Work's by its id or `desk`, resuming its
     /// conversation: `Reply::Opened`.
     Launch { agent: String },
@@ -79,6 +83,20 @@ pub enum Ask {
     Screen { sandbox: String, cols: u16, rows: u16, since: Option<u64> },
     /// What a person does to a sandbox: `Reply::Done`.
     Send { sandbox: String, input: Input },
+}
+
+/// What to set of a Work; what is none stays as it is.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Edit {
+    pub status: Option<Status>,
+    /// Its project, by name.
+    pub project: Option<String>,
+    pub title: Option<String>,
+    /// The Works it waits for, in place of those it did.
+    pub blocked_by: Option<Vec<String>>,
+    /// The Works it came from, in place of those before.
+    pub derives_from: Option<Vec<String>>,
+    pub brief: Option<String>,
 }
 
 /// What a person does to a sandbox, which the server writes to its program
@@ -145,26 +163,6 @@ pub struct View {
     pub frame: Frame,
     pub events: Vec<Event>,
     pub next: u64,
-}
-
-impl Ask {
-    /// The request's kind, without what it carries.
-    pub fn name(&self) -> &'static str {
-        match self {
-            Ask::Run(_) => "run",
-            Ask::Overview => "overview",
-            Ask::Search { .. } => "search",
-            Ask::Launch { .. } => "launch",
-            Ask::Stop { .. } => "stop",
-            Ask::Release { .. } => "release",
-            Ask::Dismiss { .. } => "dismiss",
-            Ask::OpenShell { .. } => "open shell",
-            Ask::Brief { .. } => "brief",
-            Ask::Peek { .. } => "peek",
-            Ask::Screen { .. } => "screen",
-            Ask::Send { .. } => "send",
-        }
-    }
 }
 
 /// What the mouse did at a cell of a sandbox's screen.
@@ -247,7 +245,7 @@ pub struct Document {
 }
 
 /// A command line, run as if from `dir`.
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Command {
     pub args: Vec<String>,
     pub dir: PathBuf,
