@@ -10,6 +10,7 @@ use workit_protocol::{Agent, Ask, Brief, Document, Edit, Event, Frame, Key, KeyM
 
 use ratatui::crossterm::event::KeyCode;
 
+use crate::cursor::Cursor;
 use crate::item::{Act, AgentItem, InboxItem, WorkItem};
 use crate::search::Search;
 use crate::tree::graph;
@@ -273,9 +274,8 @@ pub struct App {
     /// Asked the server to start the Desk, and has not seen it run since.
     desk_asked: bool,
     pub tab: Tab,
-    pub selected: Option<String>,
-    /// Where the selected Work is in the list shown, kept for when it leaves.
-    row: usize,
+    /// On the list the tab shows.
+    pub cursor: Cursor,
     pub front: Front,
     pub notice: Option<String>,
     /// The first of the open Works columns, moved only when the selection
@@ -480,7 +480,7 @@ impl App {
     }
 
     pub fn selected_line(&self) -> Option<&Line> {
-        self.selected.as_ref().and_then(|id| self.lines.iter().find(|line| &line.id == id))
+        self.cursor.selected.as_ref().and_then(|id| self.lines.iter().find(|line| &line.id == id))
     }
 
     pub fn update(&mut self, input: Input) -> Vec<Effect> {
@@ -687,8 +687,8 @@ impl App {
     }
 
     fn show_tab(&mut self, tab: Tab) {
-        (self.tab, self.row) = (tab, 0);
-        self.step_vertical(0);
+        self.tab = tab;
+        self.select(self.cursor.selected.clone());
     }
 
     /// What a person may do with the selected Work, as the tab shows it.
@@ -724,9 +724,12 @@ impl App {
         Vec::new()
     }
 
+    /// Moves the cursor, sliding the open Works columns just enough to show it.
     fn step_vertical(&mut self, by: isize) {
-        let to = step(&self.list(), self.selected.as_deref(), self.row, by);
-        self.select(to);
+        self.cursor = self.cursor.step(&self.list(), by);
+        if let Some(at) = self.active_column() {
+            self.first_open = self.first_open.clamp((at + 1).saturating_sub(OPEN), at);
+        }
     }
 
     fn step_search(&mut self, by: isize) {
@@ -755,7 +758,7 @@ impl App {
         }
         let columns = self.columns();
         let from = self.column_of_selected(&columns);
-        let row = from.and_then(|at| columns[at].iter().position(|line| Some(&line.id) == self.selected.as_ref())).unwrap_or(0);
+        let row = from.and_then(|at| columns[at].iter().position(|line| Some(&line.id) == self.cursor.selected.as_ref())).unwrap_or(0);
         let mut at = from.map_or(0, |at| at as isize + by);
         while (0..columns.len() as isize).contains(&at) && columns[at as usize].is_empty() {
             at += by;
@@ -765,17 +768,13 @@ impl App {
         }
     }
 
-    /// Selects the Work, sliding the open Works columns just enough to show it.
     fn select(&mut self, work: Option<String>) {
-        self.selected = work;
-        self.row = self.list().iter().position(|line| Some(&line.id) == self.selected.as_ref()).unwrap_or(self.row);
-        if let Some(at) = self.active_column() {
-            self.first_open = self.first_open.clamp((at + 1).saturating_sub(OPEN), at);
-        }
+        self.cursor = Cursor::on(work);
+        self.step_vertical(0);
     }
 
     fn column_of_selected(&self, columns: &[Vec<&Line>]) -> Option<usize> {
-        columns.iter().position(|column| column.iter().any(|line| Some(&line.id) == self.selected.as_ref()))
+        columns.iter().position(|column| column.iter().any(|line| Some(&line.id) == self.cursor.selected.as_ref()))
     }
 }
 
@@ -808,17 +807,6 @@ pub fn attention(agent: Option<&Agent>) -> Option<Attention> {
 
 pub fn report(line: &Line) -> Option<Report> {
     line.agent.as_ref().and_then(|agent| agent.status)
-}
-
-/// The id `by` places from `from` in `list`, staying inside it; the one at
-/// `row` once `from` has left it.
-pub(crate) fn step(list: &[&Line], from: Option<&str>, row: usize, by: isize) -> Option<String> {
-    let last = list.len() as isize - 1;
-    let to = match from.and_then(|id| list.iter().position(|line| line.id == id)) {
-        Some(at) => (at as isize + by).clamp(0, last),
-        None => (row as isize).min(last),
-    };
-    list.get(usize::try_from(to).ok()?).map(|line| line.id.clone())
 }
 
 #[cfg(test)]
@@ -901,11 +889,11 @@ pub(crate) mod tests {
         later.blocked_by = vec!["todo".into()];
         assert_eq!(app.unblocked_by("todo").iter().map(|line| line.id.as_str()).collect::<Vec<_>>(), ["later"]);
 
-        app.selected = Some("todo".into());
+        app.cursor.selected = Some("todo".into());
         assert_eq!(press(&mut app, KeyCode::Esc), [Effect::Ask(Ask::Dismiss { work: "todo".into() })]);
         assert_eq!(press(&mut app, KeyCode::Enter), [], "Enter goes into a Work, and a finished one has nowhere to go");
 
-        app.selected = Some("long".into());
+        app.cursor.selected = Some("long".into());
         assert_eq!(press(&mut app, KeyCode::Esc), [Effect::Ask(Ask::Dismiss { work: "long".into() })], "what an agent said is dismissed too");
     }
 
@@ -921,7 +909,7 @@ pub(crate) mod tests {
         let leave = |app: &mut App, work: &str| {
             let works = app.lines.iter().cloned().map(|line| if line.id == work { Line { inbox: None, ..line } } else { line }).collect();
             app.receive(Ask::Overview, Reply::Overview(Overview { desk: None, works, limits: None }));
-            app.selected.clone()
+            app.cursor.selected.clone()
         };
         app.update(Input::Down);
         app.update(Input::Down);
@@ -932,7 +920,7 @@ pub(crate) mod tests {
         let news = app.lines.iter_mut().find(|line| line.id == "a").unwrap();
         news.inbox.as_mut().unwrap().ago = 9;
         app.receive(Ask::Overview, Reply::Overview(Overview { desk: None, works: app.lines.clone(), limits: None }));
-        assert_eq!(app.selected.as_deref(), Some("c"), "a Work still there keeps the cursor as the list reorders");
+        assert_eq!(app.cursor.selected.as_deref(), Some("c"), "a Work still there keeps the cursor as the list reorders");
     }
 
     #[test]
@@ -953,22 +941,22 @@ pub(crate) mod tests {
         let mut app = app();
         app.tab = Tab::Works;
         app.lines.retain(|line| line.status != Status::Processing);
-        app.selected = Some("todo".into());
+        app.cursor.selected = Some("todo".into());
         app.update(Input::Right);
-        assert_eq!(app.selected.as_deref(), Some("short"));
+        assert_eq!(app.cursor.selected.as_deref(), Some("short"));
         app.lines.retain(|line| ![Status::Inbound, Status::Queued].contains(&line.status));
-        app.selected = None;
+        app.cursor.selected = None;
         app.update(Input::Tab(Tab::Works));
-        assert_eq!(app.selected.as_deref(), Some("short"), "an empty first column does not leave nothing selected");
+        assert_eq!(app.cursor.selected.as_deref(), Some("short"), "an empty first column does not leave nothing selected");
     }
 
     #[test]
     fn enter_on_the_board_interacts_with_an_agent_and_delegates_a_work_without_one() {
         let mut app = app();
         app.update(Input::Tab(Tab::Works));
-        app.selected = Some("todo".into());
+        app.cursor.selected = Some("todo".into());
         assert_eq!(press(&mut app, KeyCode::Enter), [Effect::Ask(Ask::Launch { agent: "todo".into() })]);
-        app.selected = Some("long".into());
+        app.cursor.selected = Some("long".into());
         assert_eq!(press(&mut app, KeyCode::Enter), []);
         assert_eq!(inside(&app), Some(("x-long", Some("long"))));
     }
@@ -978,7 +966,7 @@ pub(crate) mod tests {
         let mut app = app();
         app.update(Input::Tab(Tab::Works));
         app.lines.push(line("old", Status::Done, None));
-        app.selected = Some("old".into());
+        app.cursor.selected = Some("old".into());
         assert_eq!(app.acts(), []);
         assert_eq!(press(&mut app, KeyCode::Enter), []);
     }
@@ -991,7 +979,7 @@ pub(crate) mod tests {
 
     /// Opens the Work's details, and answers with its brief.
     pub(crate) fn showing(app: &mut App, work: &str, brief: Brief) {
-        app.selected = Some(work.into());
+        app.cursor.selected = Some(work.into());
         app.update(Input::Details);
         app.receive(Ask::Brief { work: work.into() }, Reply::Brief(brief));
     }
@@ -1014,7 +1002,7 @@ pub(crate) mod tests {
     fn details_open_on_the_selected_work_and_keep_only_briefs_fetched_while_open() {
         let mut app = app();
         assert_eq!(app.update(Input::Details), []);
-        app.selected = Some("todo".into());
+        app.cursor.selected = Some("todo".into());
         assert_eq!(app.update(Input::Details), [Effect::Ask(Ask::Brief { work: "todo".into() })]);
         assert_eq!(app.picked().map(|line| line.id.as_str()), Some("todo"), "a Work alone is picked on its empty graph");
         app.receive(Ask::Brief { work: "todo".into() }, Reply::Brief(brief(&[])));
@@ -1056,7 +1044,7 @@ pub(crate) mod tests {
         assert_eq!((details.root.as_str(), details.column, details.scroll), ("work", 0, 0));
         assert_eq!(app.picked().map(|line| line.id.as_str()), Some("work"), "its own row picked");
         assert_eq!(details.briefs.keys().collect::<Vec<_>>(), ["todo", "work"]);
-        assert_eq!(app.selected.as_deref(), Some("todo"), "the list keeps its selection");
+        assert_eq!(app.cursor.selected.as_deref(), Some("todo"), "the list keeps its selection");
     }
 
     #[test]
@@ -1094,12 +1082,12 @@ pub(crate) mod tests {
     fn pausing_asks_first_only_while_the_agent_works() {
         let mut app = app();
         app.update(Input::Tab(Tab::Works));
-        app.selected = Some("short".into());
+        app.cursor.selected = Some("short".into());
         assert_eq!(press(&mut app, KeyCode::Char('d')), [Effect::Ask(Ask::Stop { agent: "short".into() })]);
-        app.selected = Some("todo".into());
+        app.cursor.selected = Some("todo".into());
         assert_eq!(press(&mut app, KeyCode::Char('d')), []);
 
-        app.selected = Some("work".into());
+        app.cursor.selected = Some("work".into());
         assert_eq!(press(&mut app, KeyCode::Char('d')), []);
         assert_eq!(app.update(Input::Answer(false)), []);
         assert_eq!(press(&mut app, KeyCode::Char('d')), []);
@@ -1111,7 +1099,7 @@ pub(crate) mod tests {
     fn interacting_with_a_work_keeps_its_shells_beside_and_falls_back_to_one_left_when_a_sandbox_closes() {
         let mut app = app();
         app.update(Input::Tab(Tab::Agents));
-        app.selected = Some("long".into());
+        app.cursor.selected = Some("long".into());
         app.lines.iter_mut().find(|line| line.id == "long").unwrap().shells = vec!["s1".into()];
         press(&mut app, KeyCode::Enter);
         assert_eq!(inside(&app), Some(("x-long", Some("long"))), "the agent first");
@@ -1280,7 +1268,7 @@ pub(crate) mod tests {
     #[test]
     fn the_searchs_cursor_starts_at_the_top_and_stays_on_its_work_while_the_same_query_is_answered_again() {
         let mut app = app();
-        let selected = |app: &App| app.search().unwrap().selected.clone();
+        let selected = |app: &App| app.search().unwrap().cursor.selected.clone();
         app.update(Input::Search);
         app.update(Input::Step(3));
         app.update(Input::Write("o".into()));
@@ -1298,16 +1286,16 @@ pub(crate) mod tests {
         let mut app = app();
         app.update(Input::Tab(Tab::Inbox));
         app.update(Input::Down);
-        let before = app.selected.clone();
+        let before = app.cursor.selected.clone();
         app.update(Input::Search);
         app.update(Input::Step(3));
         assert_eq!(app.update(Input::Close), []);
-        assert_eq!((app.tab, &app.selected, &app.front), (Tab::Inbox, &before, &Front::List));
+        assert_eq!((app.tab, &app.cursor.selected, &app.front), (Tab::Inbox, &before, &Front::List));
 
         app.lines.push(line("old", Status::Done, None));
         app.update(Input::Search);
         assert_eq!(app.update(Input::Visit("old".into())), [], "no agent starts");
-        assert_eq!((app.tab, app.selected.as_deref(), &app.front), (Tab::Works, Some("old"), &Front::List));
+        assert_eq!((app.tab, app.cursor.selected.as_deref(), &app.front), (Tab::Works, Some("old"), &Front::List));
         assert_eq!(app.first_open, 2, "its column is open");
     }
 

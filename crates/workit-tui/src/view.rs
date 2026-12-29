@@ -12,12 +12,12 @@ use ratatui::text::{Line as Text, Span, Text as Lines};
 use ratatui::widgets::{
     Block, BorderType, Cell, Clear, Padding, Paragraph, Row, Scrollbar, ScrollbarOrientation, ScrollbarState, Table, TableState, Tabs, Wrap,
 };
-use workit_core::WorkId;
 use workit_core::work::Status;
-use workit_protocol::{Change, Checks, Frame, Limit, Line, Notice, Thread, ThreadState, Workspace, ordered};
+use workit_protocol::{Checks, Frame, Limit, Line, Thread, ThreadState, Workspace, ordered};
 
 use crate::app::{App, Attention, COLUMNS, Details, Front, Interaction, OPEN, Page, Tab, attention};
 use crate::landing;
+use crate::list::{self, List};
 use crate::search::Search;
 use crate::tree::graph;
 
@@ -29,13 +29,10 @@ pub(crate) const DIM: Color = Color::DarkGray;
 const TARGET: Color = Color::Yellow;
 /// Fainter than dim, for the rules between rows.
 const RULE: Color = Color::Indexed(237);
-/// A key a person presses, drawn like a keycap.
 /// The width of a folded Works column, which shows its icon and count.
 const FOLDED: u16 = 5;
 /// The width of the sidebar beside the sandbox a person interacts with.
 const SIDEBAR: u16 = 24;
-/// The width of a project's column.
-const PROJECT: u16 = 15;
 
 /// Where a click in the sidebar goes: to a sandbox of the Work, or a new
 /// shell in it.
@@ -43,37 +40,6 @@ const PROJECT: u16 = 15;
 pub enum Spot {
     Sandbox(String),
     NewShell,
-}
-
-/// The lists of Works, each with columns of its own.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum List {
-    Inbox,
-    Works,
-    Agents,
-    Search,
-}
-
-impl List {
-    /// The list shown: the search's results while it is open, else the tab's.
-    fn shown(app: &App) -> List {
-        match app.tab {
-            _ if app.search().is_some() => List::Search,
-            Tab::Inbox => List::Inbox,
-            Tab::Works => List::Works,
-            Tab::Agents => List::Agents,
-        }
-    }
-
-    /// What an empty one says; a Works column says it by its count.
-    fn empty(self) -> &'static str {
-        match self {
-            List::Inbox => "Nothing needs you.",
-            List::Works => "",
-            List::Agents => "No Work has a workspace.",
-            List::Search => "No Work matches.",
-        }
-    }
 }
 
 /// Where each list of Works goes, so drawing and clicking agree.
@@ -88,6 +54,7 @@ struct Layout<'a> {
 /// A box of Works drawn as a table, scrolled to keep the selected one in
 /// sight and lit when it holds it.
 struct Panel<'a> {
+    list: &'static List,
     area: Rect,
     title: Text<'static>,
     lines: Vec<&'a Line>,
@@ -95,12 +62,8 @@ struct Panel<'a> {
     selected: Option<usize>,
     /// How many lines inside the box come before the table.
     above: u16,
-    /// Whether the table's first line names its columns.
-    labels: bool,
     /// How many lines each row takes.
     heights: Vec<u16>,
-    /// Whether a thin rule parts each row from the next.
-    ruled: bool,
     /// The status a Works column holds.
     status: Option<Status>,
 }
@@ -391,28 +354,23 @@ pub fn spot_at(app: &App, screen: Rect, column: u16, row: u16) -> Option<Spot> {
 }
 
 fn layout<'a>(app: &'a App, body: Rect) -> Layout<'a> {
-    let list = List::shown(app);
-    let selected = app.search().map_or(&app.selected, |search| &search.selected).as_deref();
-    let panel = |name: &str, icon: Option<Span<'static>>, lines: Vec<&'a Line>, area: Rect| {
-        let mut panel = Panel::new(name, icon, lines, selected, list == List::Agents, area);
-        let width = marks_width(list, panel.rows());
-        panel.heights = panel.lines.iter().map(|line| height(&cells(app, list, line, 0, width))).collect();
+    let selected = app.search().map_or(&app.cursor, |search| &search.cursor).selected.as_deref();
+    let panel = |list: &'static List, name: &str, icon: Option<Span<'static>>, lines: Vec<&'a Line>, area: Rect| {
+        let mut panel = Panel::new(list, name, icon, lines, selected, area);
+        let widths = list.widths(panel.rows());
+        panel.heights = panel.lines.iter().map(|line| height(&list.cells(app, line, 0, &widths))).collect();
         panel
     };
     if let Some(search) = app.search() {
-        let results = Panel { above: QUERY, ..panel("Search", None, search.results(&app.lines), body) };
+        let results = Panel { above: QUERY, ..panel(&list::SEARCH, "Search", None, search.results(&app.lines), body) };
         return Layout { panels: vec![results], folds: Vec::new(), limits: None };
     }
     match app.tab {
-        Tab::Inbox => {
-            let mut inbox = panel("Inbox", None, app.inbox(), body);
-            inbox.ruled = true;
-            Layout { panels: vec![inbox], folds: Vec::new(), limits: None }
-        }
+        Tab::Inbox => Layout { panels: vec![panel(&list::INBOX, "Inbox", None, app.inbox(), body)], folds: Vec::new(), limits: None },
         Tab::Agents => {
             let rows = app.limits.as_ref().map_or(1, Vec::len).max(1) as u16;
             let [limits, agents] = Split::vertical([Constraint::Length(rows + 2), Constraint::Fill(1)]).areas(body);
-            Layout { panels: vec![panel("Agents", None, app.all(), agents)], folds: Vec::new(), limits: Some(limits) }
+            Layout { panels: vec![panel(&list::AGENTS, "Agents", None, app.all(), agents)], folds: Vec::new(), limits: Some(limits) }
         }
         Tab::Works => {
             let wide = |at: usize| (app.first_open..app.first_open + OPEN).contains(&at);
@@ -421,7 +379,7 @@ fn layout<'a>(app: &'a App, body: Rect) -> Layout<'a> {
             let mut layout = Layout { panels: Vec::new(), folds: Vec::new(), limits: None };
             for (at, ((lines, status), area)) in app.columns().into_iter().zip(COLUMNS).zip(areas.iter()).enumerate() {
                 if wide(at) {
-                    let column = Panel { status: Some(status), ..panel(&status.to_string(), Some(progress(status)), lines, *area) };
+                    let column = Panel { status: Some(status), ..panel(&list::WORKS, &status.to_string(), Some(progress(status)), lines, *area) };
                     layout.panels.push(column);
                 } else {
                     layout.folds.push(Fold { area: *area, status, count: lines.len(), first: lines.first().copied() });
@@ -433,14 +391,19 @@ fn layout<'a>(app: &'a App, body: Rect) -> Layout<'a> {
 }
 
 impl<'a> Panel<'a> {
-    fn new(name: &str, icon: Option<Span<'static>>, lines: Vec<&'a Line>, selected: Option<&str>, labelled: bool, area: Rect) -> Panel<'a> {
+    fn new(list: &'static List, name: &str, icon: Option<Span<'static>>, lines: Vec<&'a Line>, selected: Option<&str>, area: Rect) -> Panel<'a> {
         let selected = lines.iter().position(|line| Some(line.id.as_str()) == selected);
         let heading = if selected.is_some() { bold(Color::Cyan) } else { bold(Color::Blue) };
         let mut title = vec![Span::raw(" ")];
         title.extend(icon.map(|icon| [icon, Span::raw(" ")]).into_iter().flatten());
         title.push(Span::styled(format!("{name} ({}) ", lines.len()), heading));
         let heights = vec![1; lines.len()];
-        Panel { area, title: Text::from(title), above: 0, labels: labelled && !lines.is_empty(), lines, selected, heights, ruled: false, status: None }
+        Panel { list, area, title: Text::from(title), above: 0, lines, selected, heights, status: None }
+    }
+
+    /// Whether the table's first line names its columns.
+    fn labelled(&self) -> bool {
+        self.list.labelled() && !self.lines.is_empty()
     }
 
     /// Where the table goes: inside the border, under what comes before it.
@@ -450,19 +413,19 @@ impl<'a> Panel<'a> {
 
     /// Where the rows go: in the table, under the labels.
     fn rows(&self) -> Rect {
-        below(self.table(), u16::from(self.labels))
+        below(self.table(), u16::from(self.labelled()))
     }
 
     /// How many lines a row and the rule under it take.
     fn pitch(&self, at: usize) -> u16 {
-        self.heights[at] + u16::from(self.ruled)
+        self.heights[at] + u16::from(self.list.ruled)
     }
 
     /// How many Works are scrolled out of sight above: the selected one sits
     /// at the bottom once it would fall below.
     fn skip(&self) -> usize {
         let Some(selected) = self.selected else { return 0 };
-        let room = self.rows().height + u16::from(self.ruled);
+        let room = self.rows().height + u16::from(self.list.ruled);
         let mut used = 0;
         (0..=selected).rev().take_while(|&at| {
             used += self.pitch(at);
@@ -489,6 +452,11 @@ impl<'a> Panel<'a> {
     }
 }
 
+/// How many lines a row of these cells takes: as many as its tallest.
+fn height(cells: &[Lines]) -> u16 {
+    cells.iter().map(Lines::height).max().unwrap_or(1) as u16
+}
+
 /// What is left of `area` under its first `lines`.
 fn below(area: Rect, lines: u16) -> Rect {
     let lines = lines.min(area.height);
@@ -497,7 +465,6 @@ fn below(area: Rect, lines: u16) -> Rect {
 
 /// A panel's box and its table, the view's columns, the selected row lit.
 fn draw_panel(screen: &mut Screen, app: &App, panel: &Panel, tick: usize) {
-    let list = List::shown(app);
     let moving = app.moving();
     let border = match moving {
         Some((_, to)) if panel.status == Some(to) => TARGET,
@@ -505,23 +472,22 @@ fn draw_panel(screen: &mut Screen, app: &App, panel: &Panel, tick: usize) {
         _ => DIM,
     };
     let block = Block::bordered().border_type(BorderType::Rounded).border_style(border).title(panel.title.clone());
-    let fields = fields(list);
-    let width = marks_width(list, panel.rows());
+    let widths = panel.list.widths(panel.rows());
     let rows = panel.lines.iter().enumerate().map(|(at, line)| {
-        Row::new(cells(app, list, line, tick, width).into_iter().map(Cell::from)).height(panel.heights[at]).bottom_margin(u16::from(panel.ruled))
+        Row::new(panel.list.cells(app, line, tick, &widths).into_iter().map(Cell::from)).height(panel.heights[at]).bottom_margin(u16::from(panel.list.ruled))
     });
-    let mut table = Table::new(rows, fields.iter().map(|field| field.0))
+    let mut table = Table::new(rows, panel.list.constraints())
         .row_highlight_style(match moving {
             Some(_) => Style::new().fg(DIM),
             None => Style::new().fg(Color::Black).bg(Color::Cyan).add_modifier(Modifier::BOLD),
         });
-    if panel.labels {
-        table = table.header(Row::new(fields.iter().map(|(_, label)| Cell::from(label.clone()))).style(DIM));
+    if panel.labelled() {
+        table = table.header(Row::new(panel.list.labels().map(Cell::from)).style(DIM));
     }
     screen.render_widget(block, panel.area);
     screen.render_stateful_widget(table, panel.table(), &mut TableState::new().with_offset(panel.skip()).with_selected(panel.selected));
     let rows = panel.rows();
-    if panel.ruled {
+    if panel.list.ruled {
         let rule = Text::styled("─".repeat(usize::from(rows.width)), RULE);
         for (at, top) in panel.tops().filter(|&(at, _)| at + 1 < panel.lines.len()) {
             let y = top + panel.heights[at];
@@ -530,14 +496,14 @@ fn draw_panel(screen: &mut Screen, app: &App, panel: &Panel, tick: usize) {
             }
         }
     }
-    let tall = (0..panel.lines.len()).map(|at| panel.pitch(at)).sum::<u16>() > rows.height + u16::from(panel.ruled);
+    let tall = (0..panel.lines.len()).map(|at| panel.pitch(at)).sum::<u16>() > rows.height + u16::from(panel.list.ruled);
     if tall {
         let mut scrolled = ScrollbarState::new(panel.lines.len().saturating_sub(usize::from(rows.height))).position(panel.skip());
         let bar = Scrollbar::new(ScrollbarOrientation::VerticalRight).symbols(scrollbar::VERTICAL).begin_symbol(None).end_symbol(None);
         screen.render_stateful_widget(bar, Rect { y: rows.y, height: rows.height, ..panel.area }, &mut scrolled);
     }
     if panel.lines.is_empty() {
-        screen.render_widget(Text::styled(list.empty(), DIM), panel.rows());
+        screen.render_widget(Text::styled(panel.list.empty, DIM), panel.rows());
     }
 }
 
@@ -576,81 +542,8 @@ fn until(seconds: u64) -> String {
     }
 }
 
-/// Each column of a view's table: its width, and its label.
-fn fields(list: List) -> Vec<(Constraint, Text<'static>)> {
-    let left = |width: u16, label: &'static str| (Constraint::Length(width), Text::raw(label));
-    let right = |width: u16, label: &'static str| (Constraint::Length(width), Text::raw(label).right_aligned());
-    let id = left(WorkId::LEN as u16, "");
-    let title = (Constraint::Fill(1), Text::default());
-    let work = [left(1, ""), left(1, ""), id.clone(), left(PROJECT, ""), title.clone()];
-    match list {
-        List::Works => vec![left(1, ""), id, title],
-        List::Inbox => vec![left(1, ""), left(2, ""), id, left(PROJECT, ""), title, right(4, "")],
-        List::Search => vec![left(1, ""), id, left(PROJECT, ""), title],
-        List::Agents => [work.to_vec(), vec![left(8, "agent"), right(3, "sbx"), right(5, "up"), right(5, "cpu"), right(6, "mem"), right(6, "disk")]].concat(),
-    }
-}
-
-/// A Work's cells in a view's table, as `fields` lays them out: the
-/// threads it watches under its project, no wider than `marks_width`, and
-/// in the Inbox what a person needs to act under its title.
-fn cells(app: &App, list: List, line: &Line, tick: usize, marks_width: u16) -> Vec<Lines<'static>> {
-    let attention = attention(line.agent.as_ref());
-    let agent = icon(attention, tick);
-    let project = Span::styled(line.project.clone(), Color::Magenta);
-    let under = |head: Text<'static>| Lines::from([vec![head], marks(line, marks_width)].concat());
-    let title = Text::raw(line.title.clone());
-    match list {
-        List::Works => vec![agent.into(), work_id(line).into(), under(Text::from(vec![project, Span::raw(format!(" {}", line.title))]))],
-        List::Inbox => {
-            let notice = line.inbox.as_ref();
-            let working = attention == Some(Attention::Leave);
-            vec![
-                if working { agent.into() } else { Lines::default() },
-                Lines::raw(notice.map_or("", about)),
-                work_id(line).into(),
-                under(project.into()),
-                Lines::from([vec![title], details(app, line)].concat()),
-                Lines::styled(notice.map_or(String::new(), |notice| ago(notice.ago)), DIM).right_aligned(),
-            ]
-        }
-        List::Search => vec![progress(line.status).into(), work_id(line).into(), under(project.into()), title.into()],
-        List::Agents => {
-            let (program, workspace) = (line.agent.as_ref(), line.workspace.as_ref());
-            let right = |text: String| Lines::raw(text).right_aligned();
-            vec![
-                agent.into(),
-                progress(line.status).into(),
-                work_id(line).into(),
-                under(project.into()),
-                title.into(),
-                Lines::raw(program.map_or("-".into(), |agent| agent.program.clone())),
-                right(workspace.map_or(0, |workspace| workspace.sandboxes).to_string()),
-                right(program.map_or("-".into(), |agent| ago(agent.running))),
-                right(workspace.and_then(|workspace| workspace.cpu).map_or("-".into(), |cpu| format!("{cpu}%"))),
-                right(bytes(workspace.and_then(|workspace| workspace.memory))),
-                right(bytes(workspace.and_then(|workspace| workspace.disk))),
-            ]
-        }
-    }
-}
-
-/// How many lines a row of these cells takes: as many as its tallest.
-fn height(cells: &[Lines]) -> u16 {
-    cells.iter().map(Lines::height).max().unwrap_or(1) as u16
-}
-
-/// How wide the marks under a Work's project may run: its project's
-/// column, or in Works the card that holds its project and title.
-fn marks_width(list: List, rows: Rect) -> u16 {
-    match list {
-        List::Works => Split::horizontal(fields(list).into_iter().map(|(width, _)| width)).spacing(1).split(rows).last().map_or(0, |card| card.width),
-        List::Inbox | List::Agents | List::Search => PROJECT,
-    }
-}
-
 /// The Work's id, the name the CLI, briefs and Notes call it by.
-fn work_id(line: &Line) -> Span<'static> {
+pub(crate) fn work_id(line: &Line) -> Span<'static> {
     Span::styled(line.id.clone(), DIM)
 }
 
@@ -659,23 +552,9 @@ fn named(line: &Line) -> Text<'static> {
     Text::from(vec![Span::raw(" "), work_id(line), Span::raw(format!(" {} ", line.title))])
 }
 
-/// The threads a Work watches as marks, laid in lines no wider than
-/// `width`; a mark is never split across two.
-fn marks(line: &Line, width: u16) -> Vec<Text<'static>> {
-    let mut lines: Vec<Text<'static>> = Vec::new();
-    for thread in &line.threads {
-        let mark = Text::from(vec![Span::styled(format!("#{}", thread.number), Color::Cyan), seen(thread)]);
-        match lines.last_mut() {
-            Some(last) if last.width() + 2 + mark.width() <= usize::from(width) => last.spans.extend([Span::raw("  ")].into_iter().chain(mark.spans)),
-            _ => lines.push(mark),
-        }
-    }
-    lines
-}
-
 /// How a thread stands, as a mark after its number: merged or closed, else
 /// its CI; nothing for an open issue or before workit first looks.
-fn seen(thread: &Thread) -> Span<'static> {
+pub(crate) fn seen(thread: &Thread) -> Span<'static> {
     let (mark, color) = match (thread.state, thread.checks) {
         (Some(ThreadState::Merged), _) => ("⇡", Color::Magenta),
         (Some(ThreadState::Closed), _) => ("⊘", DIM),
@@ -715,7 +594,7 @@ fn draw_header(screen: &mut Screen, app: &App, tick: usize, area: Rect) {
     }
 }
 
-fn bytes(bytes: Option<u64>) -> String {
+pub(crate) fn bytes(bytes: Option<u64>) -> String {
     let Some(bytes) = bytes else { return "-".into() };
     let units = [("G", 1 << 30), ("M", 1 << 20), ("K", 1 << 10)];
     match units.into_iter().find(|(_, size)| bytes >= *size) {
@@ -727,7 +606,7 @@ fn bytes(bytes: Option<u64>) -> String {
 
 /// What an agent asks of a person: to look (red !), nothing for now
 /// (grey !), or nothing while it works (a spinner).
-fn icon(attention: Option<Attention>, tick: usize) -> Span<'static> {
+pub(crate) fn icon(attention: Option<Attention>, tick: usize) -> Span<'static> {
     const SPINNER: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
     let (symbol, style) = match attention {
         None => ("", Style::new()),
@@ -851,7 +730,7 @@ fn paint(screen: &mut Screen, frame: &Frame, area: Rect, selection: Option<((u16
 }
 
 /// How far the Work has come, as a clock face filling up and ripening from grey to green.
-fn progress(status: Status) -> Span<'static> {
+pub(crate) fn progress(status: Status) -> Span<'static> {
     let (symbol, color) = match status {
         Status::Inbound => ("◌", DIM),
         Status::Queued => ("○", Color::White),
@@ -862,79 +741,9 @@ fn progress(status: Status) -> Span<'static> {
     Span::styled(symbol, color)
 }
 
-/// What a person needs, under each Work in the Inbox, to check its news:
-/// what changed on its threads, then what its agent last said or the Works
-/// its finish unblocked.
-fn details(app: &App, line: &Line) -> Vec<Text<'static>> {
-    let Some(notice) = &line.inbox else { return Vec::new() };
-    let done = notice.finished.then(|| Span::raw(" → done"));
-    let updates = threads(&notice.updates).into_iter().map(|(thread, changes)| {
-        let reference = line.threads.iter().find(|watched| watched.url == thread).map_or(thread, |watched| &watched.reference);
-        Text::from([vec![Span::styled(format!("{reference}  "), Color::Cyan)], news(&changes), done.clone().into_iter().collect()].concat())
-    });
-    let middle: Vec<Text<'static>> = match (notice.finished, &line.agent) {
-        (true, _) => app
-            .unblocked_by(&line.id)
-            .into_iter()
-            .map(|freed| Text::from(vec![Span::styled("unblocked  ", DIM), work_id(freed), Span::raw(format!(" {}", freed.title))]))
-            .collect(),
-        (false, None) => vec![Text::styled("its agent stopped", DIM)],
-        (false, Some(agent)) => {
-            app.said.get(&agent.sandbox).into_iter().flatten().map(|said| Text::styled(format!("│ {said}"), DIM)).collect()
-        }
-    };
-    updates.chain(middle).collect()
-}
-
-/// What the news is about: the agent's work, or the forge's finish.
-fn about(notice: &Notice) -> &'static str {
-    if notice.finished { "🔔" } else { "🤖" }
-}
-
-/// Each thread's address and what changed on it, in the order they came.
-fn threads(updates: &[(String, Change)]) -> Vec<(&str, Vec<&Change>)> {
-    let mut threads: Vec<(&str, Vec<&Change>)> = Vec::new();
-    for (thread, change) in updates {
-        match threads.iter_mut().find(|(seen, _)| seen == thread) {
-            Some((_, changes)) => changes.push(change),
-            None => threads.push((thread, vec![change])),
-        }
-    }
-    threads
-}
-
-/// What changed on a thread, marked as the threads' lines mark it.
-fn news(changes: &[&Change]) -> Vec<Span<'static>> {
-    let comments: u32 = changes.iter().map(|change| if let Change::Comments { added } = change { *added } else { 0 }).sum();
-    let mut news: Vec<Span<'static>> = changes
-        .iter()
-        .filter_map(|change| match change {
-            Change::State { to: ThreadState::Merged, .. } => Some(Span::styled("⇡ merged", Color::Magenta)),
-            Change::State { to: ThreadState::Closed, .. } => Some(Span::styled("⊘ closed", DIM)),
-            Change::State { to: ThreadState::Open, .. } => Some(Span::styled("○ reopened", Color::Green)),
-            Change::Checks { to: Some(Checks::Failed), .. } => Some(Span::styled("CI ✗", Color::Red)),
-            _ => None,
-        })
-        .collect();
-    news.dedup();
-    if comments > 0 {
-        news.push(Span::raw(if comments == 1 { "1 comment".into() } else { format!("{comments} comments") }));
-    }
-    let apart = news.len().saturating_sub(1);
-    news.into_iter().enumerate().flat_map(|(at, span)| [Some(span), (at < apart).then(|| Span::styled(" · ", DIM))]).flatten().collect()
-}
-
-fn ago(seconds: u64) -> String {
-    match seconds {
-        0..60 => format!("{seconds}s"),
-        60..3600 => format!("{}m", seconds / 60),
-        _ => format!("{}h", seconds / 3600),
-    }
-}
-
 #[cfg(test)]
 mod tests {
-    use workit_protocol::{Ask, ProgramStatus, Reply};
+    use workit_protocol::{Ask, Change, Notice, ProgramStatus, Reply};
     use ratatui::Terminal;
     use ratatui::backend::TestBackend;
     use ratatui::buffer::Buffer;
@@ -974,7 +783,7 @@ mod tests {
         short.inbox.as_mut().unwrap().updates = vec![("https://github.com/o/r/pull/12".into(), failed), ("https://github.com/o/r/pull/12".into(), Change::Comments { added: 2 })];
         short.threads = vec![pull(12, ThreadState::Open, Some(Checks::Failed)), pull(3, ThreadState::Open, None)];
         app.update(Input::Tab(Tab::Inbox));
-        app.selected = Some("short".into());
+        app.cursor.selected = Some("short".into());
         app.said.insert("x-short".into(), vec!["The store test races.".into(), "Shall I fix it?".into()]);
         app
     }
@@ -1031,7 +840,7 @@ mod tests {
         watching(&mut app, "long", vec![pull(12, ThreadState::Open, Some(Checks::Failed)), pull(13, ThreadState::Merged, None)]);
         for tab in [Tab::Inbox, Tab::Works, Tab::Agents] {
             app.update(Input::Tab(tab));
-            app.selected = None;
+            app.cursor.selected = None;
             let buffer = drawn(&app);
             let (x, y) = find(&buffer, "proj").unwrap();
             assert_eq!(find(&buffer, "#12 ✗  #13 ⇡"), Some((x, y + 1)), "{tab:?}");
@@ -1149,7 +958,7 @@ mod tests {
         let long = app.lines.iter_mut().find(|line| line.id == "long").unwrap();
         long.agent.as_mut().and_then(|agent| agent.status.as_mut()).unwrap().seen = true;
         app.update(Input::Tab(Tab::Agents));
-        app.selected = Some("todo".into());
+        app.cursor.selected = Some("todo".into());
         let buffer = drawn(&app);
         let first = find(&buffer, "│").unwrap().0 + 1;
         let [status_at, title_at] = [first + 2, first + 27];
@@ -1173,7 +982,7 @@ mod tests {
         let work = app.lines.iter_mut().find(|line| line.id == "work").unwrap();
         work.inbox = Some(Notice { ago: 0, finished: false, updates: Vec::new() });
         app.update(Input::Tab(Tab::Inbox));
-        app.selected = None;
+        app.cursor.selected = None;
         let buffer = drawn(&app);
         let row = |title: &str| {
             let (_, y) = find(&buffer, title).unwrap();
@@ -1201,7 +1010,7 @@ mod tests {
         };
         for tab in [Tab::Inbox, Tab::Works, Tab::Agents] {
             app.update(Input::Tab(tab));
-            app.selected = None;
+            app.cursor.selected = None;
             shows(&app, &format!("{tab:?}"));
         }
         let brief = workit_protocol::Brief { revision: 1, created: "2026-12-16".into(), body: String::new(), documents: Vec::new() };
@@ -1243,7 +1052,7 @@ mod tests {
     fn a_list_longer_than_its_box_scrolls_to_the_selection() {
         let mut app = app();
         app.lines = (10..40).map(|at| line(&format!("w{at}"), Status::Processing, Some((ProgramStatus::Done, 100 - at)))).collect();
-        app.selected = Some("w39".into());
+        app.cursor.selected = Some("w39".into());
         let buffer = drawn(&app);
         assert!(find(&buffer, "w39").is_some(), "the selected Work is in sight");
         assert!(find(&buffer, "w10").is_none());
