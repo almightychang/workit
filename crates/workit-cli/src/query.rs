@@ -1,6 +1,7 @@
 use std::str::FromStr;
 
-use workit_core::{InvalidProjectName, ProjectName, State, Status, Work};
+use workit_core::{InvalidProjectName, ProjectName, Status};
+use workit_protocol::Listed;
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Term {
@@ -10,11 +11,11 @@ pub enum Term {
 }
 
 impl Term {
-    pub fn matches(&self, work: &Work, state: &State) -> bool {
+    pub fn matches(&self, work: &Listed) -> bool {
         match self {
             Term::Status(statuses) => statuses.contains(&work.status),
-            Term::Project(names) => names.contains(&state.projects[&work.project].name),
-            Term::Blocked(blocked) => blocked.contains(&state.is_blocked(work)),
+            Term::Project(names) => names.iter().any(|name| name.to_string() == work.project),
+            Term::Blocked(blocked) => blocked.contains(&work.blocked),
         }
     }
 }

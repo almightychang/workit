@@ -16,8 +16,10 @@ pub fn log_line(line: std::fmt::Arguments) {
 
 pub mod claude;
 pub mod disk;
+mod doctor;
 mod event;
 mod limits;
+mod read;
 pub mod sandbox;
 mod serve;
 pub mod store;
@@ -33,11 +35,12 @@ use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::time::{Duration, Instant};
 
 use disk::Disk;
-use workit_core::{Actor, Agent, ProjectName, Refused, SandboxId, SessionId, State, Url, WorkId, refused};
+use workit_core::document::{self, Reference};
+use workit_core::{Actor, Agent, Project, ProjectId, ProjectName, Refused, SandboxId, SessionId, State, Url, WorkId, refused};
 use limits::Limits;
 use usage::Meter;
 use workit_core::{Relation, RelationKind, Work};
-use jiff::Timestamp;
+use jiff::{Timestamp, ZonedDateTime};
 use workit_protocol::{Edit, Frame, Input, Limit, Line, Notice, Overview, View, Workspace};
 use sandbox::{Programs, Sandboxes};
 use store::{Document, Latest, Seen, Store, Text, Version, changed};
@@ -45,6 +48,10 @@ use terminal::Terminal;
 use watch::Watcher;
 use workit_core::watch::{self as forge, Change, Effect};
 use workspace::Workspaces;
+
+/// A new Work's body: where it stands, what it is for, how to know it is
+/// done, and what was decided and verified on the way.
+const WORK: &str = include_str!("work.md");
 
 pub use action::Action;
 pub use event::{Ended, Event};
@@ -76,37 +83,6 @@ pub enum Error {
     Pty(String),
     #[error("terminal screen: {0}")]
     Screen(#[from] libghostty_vt::error::Error),
-}
-
-/// A Work related to another, and how, read from that other Work.
-#[derive(Debug, Clone, PartialEq)]
-pub struct Neighbor {
-    pub link: Link,
-    pub id: String,
-    pub status: String,
-    pub title: String,
-}
-
-/// How a Work relates to its neighbor: in its history, what it derives from
-/// came before and what derives into it after; in its dependencies, what it
-/// is blocked by comes before and what it blocks after.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub enum Link {
-    BlockedBy,
-    Blocks,
-    DerivesFrom,
-    DerivesInto,
-}
-
-impl Link {
-    pub fn name(self) -> &'static str {
-        match self {
-            Link::BlockedBy => "blocked-by",
-            Link::Blocks => "blocks",
-            Link::DerivesFrom => "derives-from",
-            Link::DerivesInto => "derives-into",
-        }
-    }
 }
 
 pub struct Workit {
@@ -177,6 +153,30 @@ impl Workit {
         Ok(())
     }
 
+    /// Clones the repository as a project of that name.
+    pub fn add_project(&mut self, name: &str, url: &str) -> Result<(), Error> {
+        let name = name.parse().map_err(|error| refused!("{error}"))?;
+        self.request(Action::AddProject { id: ProjectId::new(), project: Project { name, url: url.into() } })
+    }
+
+    /// Makes a Work with an empty brief to fill in, and returns its id.
+    pub fn create(&mut self, title: String, project: &str) -> Result<WorkId, Error> {
+        check_one_line(&title)?;
+        let (id, work) = (WorkId::new(), Work::new(project_named(&self.load()?, project)?));
+        let text = Text { title, created: ZonedDateTime::now().date(), body: WORK.into() };
+        self.request(Action::CreateWork { id: id.clone(), work, text })?;
+        Ok(id)
+    }
+
+    /// Keeps the text as the Work's document.
+    pub fn write_document(&mut self, actor: Actor, document: Reference, text: Vec<u8>) -> Result<(), Error> {
+        self.request(Action::Document { actor, document, text: Some(document::text(text)?) })
+    }
+
+    pub fn delete_document(&mut self, actor: Actor, document: Reference) -> Result<(), Error> {
+        self.request(Action::Document { actor, document, text: None })
+    }
+
     /// Sets what the edit gives of the Work, as a new version of it.
     pub fn edit(&mut self, actor: Actor, id: WorkId, edit: Edit) -> Result<(), Error> {
         let state = self.load()?;
@@ -186,8 +186,7 @@ impl Workit {
             work.status = status;
         }
         if let Some(name) = edit.project {
-            let name: ProjectName = name.parse().map_err(|error| refused!("{error}"))?;
-            work.project = state.project_named(&name).ok_or(refused!("no project named {name}"))?;
+            work.project = project_named(&state, &name)?;
         }
         if let Some(title) = edit.title {
             check_one_line(&title)?;
@@ -356,31 +355,6 @@ impl Workit {
         }))
     }
 
-    /// The Works related to this one either way, by link and then id.
-    pub fn neighbors(&self, id: &WorkId) -> Result<Vec<Neighbor>, Error> {
-        let (state, latest) = (self.load()?, self.latest()?);
-        let outgoing = state.work(id)?.relations.iter().map(|relation| match relation {
-            Relation::BlockedBy(other) => (Link::BlockedBy, other),
-            Relation::DerivesFrom(other) => (Link::DerivesFrom, other),
-        });
-        let incoming = state.works.iter().flat_map(|(other, work)| {
-            work.relations.iter().filter_map(move |relation| match relation {
-                Relation::BlockedBy(target) if target == id => Some((Link::Blocks, other)),
-                Relation::DerivesFrom(target) if target == id => Some((Link::DerivesInto, other)),
-                _ => None,
-            })
-        });
-        let mut links: Vec<(Link, &WorkId)> = outgoing.chain(incoming).collect();
-        links.sort();
-        let neighbor = |(link, other): (Link, &WorkId)| Neighbor {
-            link,
-            id: other.to_string(),
-            status: state.works[other].status.to_string(),
-            title: latest[other].title.clone(),
-        };
-        Ok(links.into_iter().map(neighbor).collect())
-    }
-
     /// Runs the agent, resuming its conversation, and returns its sandbox.
     pub fn launch(&mut self, agent: Agent) -> Result<SandboxId, Error> {
         let sandbox = SandboxId::new();
@@ -443,6 +417,15 @@ impl Workit {
     /// The sandbox's screen, read without counting as a person seeing it.
     pub fn peek(&self, sandbox: &SandboxId) -> Result<Frame, Error> {
         self.terminal(sandbox).ok_or(refused!("sandbox {sandbox} is not open"))?.handle.peek()
+    }
+
+    /// Pokes the sandbox with a message that names who sent it first, so an
+    /// agent can answer with a poke of its own.
+    pub fn pass_on(&self, sender: Option<SandboxId>, sandbox: &SandboxId, message: &str) -> Result<(), Error> {
+        let sender = sender.map_or("outside".into(), |sender| sender.to_string());
+        self.poke(sandbox, &format!("# workit poke from {sender}\n\n{message}"))?;
+        crate::log!("{sender} poked {sandbox}");
+        Ok(())
     }
 
     /// Pastes the text into the sandbox's program and presses Enter: an agent
@@ -597,13 +580,19 @@ fn threads(state: &State, id: &WorkId) -> Vec<workit_protocol::Thread> {
             number: thread.number,
             state: seen.map(|seen| seen.state),
             checks: seen.and_then(|seen| seen.checks),
+            title: seen.map(|seen| seen.title.clone()),
         }
     })
     .collect()
 }
 
-pub fn check_one_line(title: &str) -> Result<(), Refused> {
+fn check_one_line(title: &str) -> Result<(), Refused> {
     if title.contains('\n') { Err(refused!("a title is one line")) } else { Ok(()) }
+}
+
+fn project_named(state: &State, name: &str) -> Result<ProjectId, Refused> {
+    let name: ProjectName = name.parse().map_err(|error| refused!("{error}"))?;
+    state.project_named(&name).ok_or(refused!("no project named {name}"))
 }
 
 /// Replaces the Work's relations of one kind.

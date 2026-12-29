@@ -13,5 +13,5 @@ mod search;
 mod tree;
 pub mod view;
 
-pub use app::{App, Details, Effect, Input, Problem, Subscription};
+pub use app::{App, Details, Effect, Input, Subscription};
 pub use input::input;

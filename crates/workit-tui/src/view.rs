@@ -793,7 +793,7 @@ mod tests {
     }
 
     fn pull(number: u64, state: ThreadState, checks: Option<Checks>) -> Thread {
-        Thread { url: format!("https://github.com/o/r/pull/{number}"), reference: format!("o/r#{number}"), pull: true, number, state: Some(state), checks }
+        Thread { url: format!("https://github.com/o/r/pull/{number}"), reference: format!("o/r#{number}"), pull: true, number, title: None, state: Some(state), checks }
     }
 
     #[test]

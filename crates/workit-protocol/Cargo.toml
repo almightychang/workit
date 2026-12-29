@@ -5,6 +5,7 @@ edition.workspace = true
 publish = false
 
 [dependencies]
+jiff.workspace = true
 postcard.workspace = true
 serde.workspace = true
 strum.workspace = true

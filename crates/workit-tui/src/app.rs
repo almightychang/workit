@@ -6,7 +6,7 @@ use std::mem;
 use std::time::{Duration, Instant};
 
 use workit_core::work::Status;
-use workit_protocol::{Agent, Ask, Brief, Document, Edit, Event, Frame, Key, KeyModifiers, Limit, Line, Mouse, MouseAction, MouseButton, Overview, ProgramStatus, Reply, Report};
+use workit_protocol::{Agent, Ask, Brief, Document, Edit, Event, Frame, Key, KeyModifiers, Limit, Line, Mouse, MouseAction, MouseButton, Need, Overview, ProgramStatus, Reply, Report};
 
 use ratatui::crossterm::event::KeyCode;
 
@@ -50,16 +50,6 @@ impl Page {
     fn back(self) -> Page {
         Page::ALL.into_iter().take_while(|page| *page != self).last().unwrap_or(self)
     }
-}
-
-/// Something workit needs that this machine lacks, as the doctor found it,
-/// and how to get it. One that blocks keeps every agent from running, the
-/// Desk's too.
-#[derive(Debug, Clone, PartialEq)]
-pub struct Problem {
-    pub what: &'static str,
-    pub fix: &'static str,
-    pub blocks: bool,
 }
 
 #[derive(Debug, PartialEq)]
@@ -291,7 +281,8 @@ pub struct App {
     moves: BTreeMap<String, (Status, Status)>,
     /// The page shown while the server shows no Work.
     pub page: Option<Page>,
-    pub problems: Vec<Problem>,
+    /// What workit needs and this machine lacks.
+    pub problems: Vec<Need>,
 }
 
 /// How many lines of what an agent last said the Inbox shows.
@@ -1223,12 +1214,12 @@ pub(crate) mod tests {
     fn the_desk_stays_shut_while_a_problem_keeps_agents_from_running() {
         let mut app = app();
         app.desk = Some(Agent { sandbox: "x-desk".into(), program: "claude".into(), running: 0, status: None });
-        app.problems = vec![Problem { what: "bwrap", fix: "install it", blocks: true }];
+        app.problems = vec![Need { what: "bwrap".into(), fix: "install it".into(), blocks: true, met: false }];
         app.update(Input::Desk);
         assert!(!app.desk_focused());
         assert_eq!(app.notice.as_deref(), Some("no agent runs without bwrap; install it"));
 
-        app.problems = vec![Problem { what: "a token", fix: "log in", blocks: false }];
+        app.problems = vec![Need { what: "a token".into(), fix: "log in".into(), blocks: false, met: false }];
         app.update(Input::Desk);
         assert!(app.desk_focused(), "one that does not block lets it open");
     }

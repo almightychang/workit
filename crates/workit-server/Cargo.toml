@@ -9,7 +9,7 @@ workit-core.workspace = true
 workit-protocol.workspace = true
 workit-forge.workspace = true
 tokio.workspace = true
-jiff.workspace = true
+jiff = { workspace = true, features = ["tz-system"] }
 libghostty-vt.workspace = true
 portable-pty.workspace = true
 terminput.workspace = true

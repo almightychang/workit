@@ -20,11 +20,10 @@ use ratatui::crossterm::{execute, terminal};
 use tokio::sync::{mpsc, watch};
 use tokio::task::AbortHandle;
 use tokio::time::{MissedTickBehavior, interval};
-use workit_protocol::{Ask, ImageKind, Input, Key, KeyCode, KeyModifiers, Reply};
-use workit_tui::{App, Effect, Problem, Subscription, view};
+use workit_protocol::{Ask, ImageKind, Input, Key, KeyCode, KeyModifiers, Need, Reply};
+use workit_tui::{App, Effect, Subscription, view};
 
 use crate::client::{Link, Server, unexpected};
-use crate::doctor;
 
 const OVERVIEW_EVERY: Duration = Duration::from_millis(500);
 const SCREEN_EVERY: Duration = Duration::from_millis(33);
@@ -32,8 +31,13 @@ const SCREEN_EVERY: Duration = Duration::from_millis(33);
 const DRAW_EVERY: Duration = Duration::from_millis(100);
 
 pub fn run(home: &Path) -> io::Result<u8> {
-    let build = Server::connect(home, false)?.build();
-    let problems = doctor::problems();
+    let mut server = Server::connect(home, false)?;
+    let build = server.build();
+    let problems = match server.ask(Ask::Doctor)? {
+        Reply::Needs(needs) => needs.into_iter().filter(|need| !need.met).collect(),
+        Reply::Refused(reason) => return Err(io::Error::other(reason)),
+        other => return Err(unexpected(other)),
+    };
     let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build()?;
     let mut screen = ratatui::init();
     execute!(io::stdout(), EnableMouseCapture, EnableBracketedPaste)?;
@@ -54,7 +58,7 @@ pub fn run(home: &Path) -> io::Result<u8> {
     ran.map(|()| 0)
 }
 
-async fn drive(terminal: &mut DefaultTerminal, mut shell: Shell, mut rx: mpsc::UnboundedReceiver<io::Result<Answer>>, problems: Vec<Problem>) -> io::Result<()> {
+async fn drive(terminal: &mut DefaultTerminal, mut shell: Shell, mut rx: mpsc::UnboundedReceiver<io::Result<Answer>>, problems: Vec<Need>) -> io::Result<()> {
     let mut app = App::default();
     app.problems = problems;
     let started = Instant::now();
