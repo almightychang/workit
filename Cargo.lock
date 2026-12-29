@@ -3369,7 +3369,6 @@ dependencies = [
  "tempfile",
  "tokio",
  "workit-core",
- "workit-forge",
  "workit-protocol",
  "workit-server",
  "workit-tui",
@@ -3403,8 +3402,10 @@ dependencies = [
 name = "workit-protocol"
 version = "0.1.0"
 dependencies = [
+ "jiff 1.1.1",
  "postcard",
  "serde",
+ "strum",
  "terminput",
  "workit-core",
 ]

@@ -13,7 +13,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use workit_protocol::{Ask, Command as Line, Input, Key, KeyCode, Reply, Request};
+use workit_protocol::{Ask, Input, Key, KeyCode, Reply, Request};
 
 const SAMPLE: Duration = Duration::from_secs(8);
 const FRAME_EVERY: Duration = Duration::from_millis(33);
@@ -45,10 +45,9 @@ impl Client {
         workit_protocol::receive(&mut self.stream).unwrap()
     }
 
-    fn run(&mut self, args: &[&str]) -> String {
-        let command = Line { args: args.iter().map(ToString::to_string).collect(), dir: "/".into(), stdin: None };
-        match self.ask(Ask::Run(command)) {
-            Reply::Output(output) => String::from_utf8_lossy(&output.stdout).trim().to_owned(),
+    fn create(&mut self, title: &str) -> String {
+        match self.ask(Ask::New { title: title.into(), project: "p".into() }) {
+            Reply::Created(id) => id,
             other => panic!("{other:?}"),
         }
     }
@@ -88,9 +87,10 @@ fn load(home: &Path, build: u64, loads: &[Load]) -> (Arc<AtomicBool>, Vec<thread
                     let (stop, home) = (stop.clone(), home.to_owned());
                     threads.push(thread::spawn(move || {
                         let mut client = Client::connect(&home, build);
-                        let id = client.run(&["list"]).split('\t').next().unwrap_or_default().to_owned();
+                        let Reply::Works(works) = client.ask(Ask::Works) else { panic!("no list") };
+                        let id = works[0].id.clone();
                         while !stop.load(Ordering::Relaxed) {
-                            client.run(&["show", &id]);
+                            client.ask(Ask::Show { work: id.clone(), at: None });
                             client.ask(Ask::Overview);
                         }
                     }));
@@ -101,9 +101,9 @@ fn load(home: &Path, build: u64, loads: &[Load]) -> (Arc<AtomicBool>, Vec<thread
                 threads.push(thread::spawn(move || {
                     let mut client = Client::connect(&home, build);
                     while !stop.load(Ordering::Relaxed) {
-                        let id = client.run(&["new", "launched", "--project", "p"]);
+                        let id = client.create("launched");
                         client.ask(Ask::OpenShell { work: id.clone() });
-                        client.run(&["release", &id]);
+                        client.ask(Ask::Release { work: id });
                     }
                 }));
             }

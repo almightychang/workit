@@ -10,12 +10,11 @@ path = "src/main.rs"
 
 [dependencies]
 workit-core.workspace = true
-workit-forge.workspace = true
 workit-protocol.workspace = true
 workit-server.workspace = true
 workit-tui.workspace = true
 clap.workspace = true
-jiff = { workspace = true, features = ["tz-system"] }
+jiff.workspace = true
 serde.workspace = true
 serde-saphyr.workspace = true
 ratatui.workspace = true

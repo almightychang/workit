@@ -19,6 +19,16 @@ fn a_client_in_a_sandbox_never_starts_a_server() {
     assert!(!data.path().join("workit").exists());
 }
 
+#[test]
+fn help_and_the_tutorial_need_no_server() {
+    let data = tempfile::tempdir().unwrap();
+    for args in [&["--help"][..], &["edit", "--help"], &["tutorial"]] {
+        let output = Command::new(env!("CARGO_BIN_EXE_workit")).args(args).env("XDG_DATA_HOME", data.path()).output().unwrap();
+        assert!(output.status.success() && !output.stdout.is_empty(), "{args:?}: {output:?}");
+    }
+    assert!(!data.path().join("workit").exists());
+}
+
 /// Whether the process has ended: gone, or a zombie its parent, outside
 /// workit, has not reaped yet.
 fn ended(pid: &str) -> bool {

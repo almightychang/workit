@@ -18,12 +18,13 @@ use rustix::process::{Pid, Signal, kill_process};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{UnixListener, UnixStream};
 use tokio::sync::oneshot;
-use workit_protocol::{Ask, Command, Input, Output, Reply, Request, decode, encode};
+use workit_protocol::{Ask, Input, Reply, Request, decode, encode};
 
-use workit_core::SandboxId;
+use workit_core::document::Reference;
+use workit_core::{Actor, SandboxId};
 
 use crate::sandbox::{Programs, Terminals};
-use crate::{Ended, Error, Event, Workit};
+use crate::{Ended, Error, Event, Workit, doctor};
 
 /// Held by the running server, with its process id written in it.
 const LOCK: &str = "server.lock";
@@ -31,10 +32,6 @@ const LOCK: &str = "server.lock";
 const STARTING: &str = "starting.lock";
 /// Set, the server logs how long each event held its event loop.
 const TRACE: &str = "WORKIT_TRACE";
-
-/// Carries out a command line for the sandbox it comes from, none for a person.
-pub trait Run: FnMut(&mut Workit, Option<SandboxId>, Command) -> Output {}
-impl<F: FnMut(&mut Workit, Option<SandboxId>, Command) -> Output> Run for F {}
 
 /// Ends the server serving `home`, if one runs, and waits until it has.
 /// Its agents run again when the next server starts. Returns whether one ran.
@@ -50,21 +47,17 @@ pub fn stop(home: &Path) -> Result<bool, Error> {
     Ok(true)
 }
 
-/// Serves `home` until the process is killed; `run` carries out one command.
+/// Serves `home` until the process is killed.
 /// Only one server runs per home: a second one finds the lock taken. A
 /// client may connect once its socket is bound; it says so on stdout once
 /// it has started and serves, and ends without a word if it cannot.
-pub fn serve(
-    home: PathBuf,
-    programs: Programs,
-    run: impl Run + Send + 'static,
-) -> Result<(), Error> {
+pub fn serve(home: PathBuf, programs: Programs) -> Result<(), Error> {
     std::fs::create_dir_all(workit_protocol::socket_folder(&home))?;
     let socket = workit_protocol::socket(&home);
     let (_lock, listener) = claim(&home, &socket)?;
 
     let (started, start) = mpsc::channel();
-    thread::spawn(move || event_loop(home, programs, run, started));
+    thread::spawn(move || event_loop(home, programs, started));
     let (inbox, terminals) = start.recv().expect("the event loop thread reports how it started")?;
     println!("workit server listens at {}", socket.display());
     let build = workit_protocol::build()?;
@@ -102,7 +95,7 @@ fn claim(home: &Path, socket: &Path) -> Result<(File, std::os::unix::net::UnixLi
 
 /// Starts the `Workit`, hands its inbox to the connections, and takes one
 /// event at a time for as long as the server runs.
-fn event_loop(home: PathBuf, programs: Programs, mut run: impl Run, started: Sender<Result<(Sender<Event>, Terminals), Error>>) {
+fn event_loop(home: PathBuf, programs: Programs, started: Sender<Result<(Sender<Event>, Terminals), Error>>) {
     let mut workit = match Workit::start(home, programs) {
         Ok(workit) => workit,
         Err(error) => return started.send(Err(error)).unwrap_or(()),
@@ -114,7 +107,7 @@ fn event_loop(home: PathBuf, programs: Programs, mut run: impl Run, started: Sen
         match event {
             Event::Asked { peer, ask, reply } => {
                 let caller = peer.and_then(|pid| workit.sandbox_of(pid));
-                reply.send(answer_ask(&mut workit, &mut run, caller, ask)).unwrap_or(())
+                reply.send(answer_ask(&mut workit, caller, ask)).unwrap_or(())
             }
             Event::TurnEnded(sandbox) => {
                 if let Err(error) = workit.turn_ended(sandbox) {
@@ -138,12 +131,11 @@ fn event_loop(home: PathBuf, programs: Programs, mut run: impl Run, started: Sen
     }
 }
 
-/// What an event is, for the trace: a command by its name alone, since its
-/// arguments may hold a Work's brief.
+/// What an event is, for the trace: a request by its name alone, since what
+/// it carries may be a Work's brief.
 fn what(event: &Event) -> String {
     match event {
-        Event::Asked { ask: Ask::Run(command), .. } => format!("run {}", command.args.first().map_or("", String::as_str)),
-        Event::Asked { ask, .. } => ask.name().into(),
+        Event::Asked { ask, .. } => <&str>::from(ask).into(),
         Event::TurnEnded(_) => "turn ended".into(),
         Event::Seen(_) => "seen".into(),
         Event::Ended(Ended::Program(_)) => "program ended".into(),
@@ -152,23 +144,51 @@ fn what(event: &Event) -> String {
     }
 }
 
-/// Answers one request; a command line is the CLI's to run.
-fn answer_ask(workit: &mut Workit, run: &mut impl Run, caller: Option<SandboxId>, ask: Ask) -> Reply {
-    let replied = match ask {
-        Ask::Run(command) => return Reply::Output(run(workit, caller, command)),
+/// Answers one request, from inside the sandbox `caller` or outside all.
+fn answer_ask(workit: &mut Workit, caller: Option<SandboxId>, ask: Ask) -> Reply {
+    try_answer(workit, caller, ask).unwrap_or_else(|error| Reply::Refused(error.to_string()))
+}
+
+fn try_answer(workit: &mut Workit, caller: Option<SandboxId>, ask: Ask) -> Result<Reply, Error> {
+    let done = |()| Reply::Done;
+    match ask {
+        Ask::Projects => workit.projects().map(Reply::Projects),
+        Ask::AddProject(project) => workit.add_project(&project.name, &project.url).map(done),
+        Ask::New { title, project } => workit.create(title, &project).map(|id| Reply::Created(id.to_string())),
+        Ask::Works => workit.works().map(Reply::Works),
+        Ask::Show { work, at } => workit.show(&work.as_str().into(), at).map(|work| Reply::Work(Box::new(work))),
+        Ask::Revisions { work } => workit.revisions(&work.as_str().into()).map(Reply::Revisions),
+        Ask::Neighbors { work } => workit.neighbors(&work.as_str().into()).map(Reply::Neighbors),
         Ask::Overview => workit.overview().map(Reply::Overview),
         Ask::Search { query } => workit.search(&query).map(Reply::Found),
+        Ask::Edit { work, edit } => workit.edit(actor(caller), work.as_str().into(), *edit).map(done),
+        Ask::Watch { work, url } => workit.watch(work.as_str().into(), &url).map(|thread| Reply::Watching(thread.to_string())),
+        Ask::Unwatch { work, url } => workit.unwatch(work.as_str().into(), &url).map(done),
+        Ask::Changes { work } => workit.changed(&work.as_str().into()).map(Reply::Changes),
+        Ask::Document { work, name } => workit.document(&reference(&work, &name)?).map(Reply::Document),
+        Ask::WriteDocument { work, name, text } => workit.write_document(actor(caller), reference(&work, &name)?, text).map(done),
+        Ask::DeleteDocument { work, name } => workit.delete_document(actor(caller), reference(&work, &name)?).map(done),
+        Ask::Me => workit.place(caller).map(Reply::Place),
+        Ask::Doctor => Ok(Reply::Needs(doctor::examine())),
+        Ask::Poke { sandbox, message } => workit.pass_on(caller, &sandbox.as_str().into(), &message).map(done),
         Ask::Launch { agent } => workit.launch(agent.as_str().into()).map(opened),
-        Ask::Stop { agent } => workit.stop(agent.as_str().into()).map(|()| Reply::Done),
-        Ask::Release { work } => workit.release(work.as_str().into()).map(|()| Reply::Done),
-        Ask::Dismiss { work } => workit.dismiss(work.as_str().into()).map(|()| Reply::Done),
+        Ask::Stop { agent } => workit.stop(agent.as_str().into()).map(done),
+        Ask::Release { work } => workit.release(work.as_str().into()).map(done),
+        Ask::Dismiss { work } => workit.dismiss(work.as_str().into()).map(done),
         Ask::OpenShell { work } => workit.open_shell(work.as_str().into()).map(opened),
         Ask::Brief { work } => workit.brief(&work.as_str().into()).map(Reply::Brief),
         Ask::Peek { sandbox } => workit.peek(&sandbox.as_str().into()).map(Reply::Screen),
         Ask::Screen { sandbox, cols, rows, since } => workit.screen(&sandbox.as_str().into(), cols, rows, since).map(Reply::View),
-        Ask::Send { sandbox, input } => workit.send(&sandbox.as_str().into(), input).map(|()| Reply::Done),
-    };
-    replied.unwrap_or_else(|error| Reply::Refused(error.to_string()))
+        Ask::Send { sandbox, input } => workit.send(&sandbox.as_str().into(), input).map(done),
+    }
+}
+
+fn actor(caller: Option<SandboxId>) -> Actor {
+    caller.map_or(Actor::Outside, Actor::Inside)
+}
+
+fn reference(work: &str, name: &str) -> Result<Reference, Error> {
+    Ok(Reference { work: work.into(), name: name.parse()? })
 }
 
 fn opened(sandbox: SandboxId) -> Reply {

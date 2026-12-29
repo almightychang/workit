@@ -8,8 +8,9 @@ use ratatui::layout::Rect;
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line as Text, Span};
 use ratatui::widgets::{Paragraph, Wrap};
+use workit_protocol::Need;
 
-use crate::app::{App, Page, Problem};
+use crate::app::{App, Page};
 use crate::view::{BLOCKED, DIM, WAITING};
 
 /// What is automated, and the Desk.
@@ -175,7 +176,7 @@ fn invitation(app: &App) -> Vec<Text<'static>> {
     invite.into_iter().chain(app.problems.iter().map(problem)).collect()
 }
 
-fn problem(problem: &Problem) -> Text<'static> {
+fn problem(problem: &Need) -> Text<'static> {
     let color = if problem.blocks { BLOCKED } else { WAITING };
     Text::from(vec![Span::styled(format!("✗ {}", problem.what), color), Span::styled(format!(" — {}", problem.fix), DIM)])
 }
@@ -212,10 +213,10 @@ fn bold() -> Style {
 mod tests {
     use ratatui::Terminal;
     use ratatui::backend::TestBackend;
-    use workit_protocol::Overview;
+    use workit_protocol::{Ask, Overview, Reply};
 
     use super::*;
-    use crate::app::{Input, Response};
+    use crate::app::Input;
 
     fn drawn(app: &App, width: u16) -> String {
         let mut terminal = Terminal::new(TestBackend::new(width, 36)).unwrap();
@@ -226,7 +227,7 @@ mod tests {
 
     fn landing() -> App {
         let mut app = App::default();
-        app.receive(Response::Overview(Overview { desk: None, works: Vec::new(), limits: None }));
+        app.receive(Ask::Overview, Reply::Overview(Overview { desk: None, works: Vec::new(), limits: None }));
         app
     }
 
@@ -259,7 +260,7 @@ mod tests {
     #[test]
     fn a_problem_that_blocks_takes_the_place_of_the_desk_s_invitation() {
         let mut app = landing();
-        app.problems = vec![Problem { what: "bwrap", fix: "install bubblewrap", blocks: true }];
+        app.problems = vec![Need { what: "bwrap".into(), fix: "install bubblewrap".into(), blocks: true, met: false }];
         app.page = Some(Page::Start);
         let start = drawn(&app, 100);
         assert!(start.contains("✗ bwrap — install bubblewrap") && !start.contains("Press [Space]"));

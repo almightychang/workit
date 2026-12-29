@@ -10,6 +10,7 @@ use std::hash::{DefaultHasher, Hasher};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 
+use jiff::Timestamp;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
@@ -47,14 +48,51 @@ pub struct Request {
     pub ask: Ask,
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+/// It goes by its name alone where what it carries is no one's to see.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, strum::IntoStaticStr)]
+#[strum(serialize_all = "kebab-case")]
 pub enum Ask {
-    /// A command line: answered with `Reply::Output`.
-    Run(Command),
+    /// The repositories Works belong to: `Reply::Projects`.
+    Projects,
+    /// Clones a git repository as a project: `Reply::Done`.
+    AddProject(Project),
+    /// Makes a Work in the project of that name: `Reply::Created`.
+    New { title: String, project: String },
+    /// Every Work, by project, then status, then age: `Reply::Works`.
+    Works,
+    /// A Work as it is, or as its revision `at` left it: `Reply::Work`.
+    Show { work: String, at: Option<u32> },
+    /// A Work's revisions, oldest first: `Reply::Revisions`.
+    Revisions { work: String },
+    /// The Works related to one either way: `Reply::Neighbors`.
+    Neighbors { work: String },
     /// The Desk and every Work, for the screens: `Reply::Overview`.
     Overview,
     /// The Works a person's words find: `Reply::Found`.
     Search { query: String },
+    /// Changes a Work: `Reply::Done`.
+    Edit { work: String, edit: Box<Edit> },
+    /// Has a Work watch the issue or pull request at the URL:
+    /// `Reply::Watching`.
+    Watch { work: String, url: String },
+    Unwatch { work: String, url: String },
+    /// What changed on the threads a Work watches, oldest first:
+    /// `Reply::Changes`.
+    Changes { work: String },
+    /// A Work's document: `Reply::Document`.
+    Document { work: String, name: String },
+    /// Keeps the text as a Work's document, in place of what it held.
+    WriteDocument { work: String, name: String, text: Vec<u8> },
+    DeleteDocument { work: String, name: String },
+    /// Where whoever asks runs, refused outside every sandbox:
+    /// `Reply::Place`.
+    Me,
+    /// What workit needs from the machine the server runs on:
+    /// `Reply::Needs`.
+    Doctor,
+    /// Pastes a message into a sandbox and presses Enter, naming whoever
+    /// asks above it.
+    Poke { sandbox: String, message: String },
     /// Runs an agent, a Work's by its id or `desk`, resuming its
     /// conversation: `Reply::Opened`.
     Launch { agent: String },
@@ -79,6 +117,20 @@ pub enum Ask {
     Screen { sandbox: String, cols: u16, rows: u16, since: Option<u64> },
     /// What a person does to a sandbox: `Reply::Done`.
     Send { sandbox: String, input: Input },
+}
+
+/// What to set of a Work; what is none stays as it is.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Edit {
+    pub status: Option<Status>,
+    /// Its project, by name.
+    pub project: Option<String>,
+    pub title: Option<String>,
+    /// The Works it waits for, in place of those it did.
+    pub blocked_by: Option<Vec<String>>,
+    /// The Works it came from, in place of those before.
+    pub derives_from: Option<Vec<String>>,
+    pub brief: Option<String>,
 }
 
 /// What a person does to a sandbox, which the server writes to its program
@@ -147,26 +199,6 @@ pub struct View {
     pub next: u64,
 }
 
-impl Ask {
-    /// The request's kind, without what it carries.
-    pub fn name(&self) -> &'static str {
-        match self {
-            Ask::Run(_) => "run",
-            Ask::Overview => "overview",
-            Ask::Search { .. } => "search",
-            Ask::Launch { .. } => "launch",
-            Ask::Stop { .. } => "stop",
-            Ask::Release { .. } => "release",
-            Ask::Dismiss { .. } => "dismiss",
-            Ask::OpenShell { .. } => "open shell",
-            Ask::Brief { .. } => "brief",
-            Ask::Peek { .. } => "peek",
-            Ask::Screen { .. } => "screen",
-            Ask::Send { .. } => "send",
-        }
-    }
-}
-
 /// What the mouse did at a cell of a sandbox's screen.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Mouse {
@@ -194,7 +226,19 @@ pub enum MouseButton {
 
 #[derive(Debug, Serialize, Deserialize)]
 pub enum Reply {
-    Output(Output),
+    Projects(Vec<Project>),
+    /// The new Work's id.
+    Created(String),
+    Works(Vec<Listed>),
+    Work(Box<Work>),
+    Revisions(Vec<Revision>),
+    Neighbors(Vec<Neighbor>),
+    /// The thread's own address, without what a person's URL had after it.
+    Watching(String),
+    Changes(Vec<Changed>),
+    Document(String),
+    Place(Place),
+    Needs(Vec<Need>),
     Overview(Overview),
     /// The ids of the Works found, in no order.
     Found(Vec<String>),
@@ -246,20 +290,114 @@ pub struct Document {
     pub text: String,
 }
 
-/// A command line, run as if from `dir`.
-#[derive(Debug, Serialize, Deserialize)]
-pub struct Command {
-    pub args: Vec<String>,
-    pub dir: PathBuf,
-    /// What was piped in, if anything was.
-    pub stdin: Option<Vec<u8>>,
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Project {
+    pub name: String,
+    pub url: String,
 }
 
-#[derive(Debug, Default, Serialize, Deserialize)]
-pub struct Output {
-    pub stdout: Vec<u8>,
-    pub stderr: Vec<u8>,
-    pub code: u8,
+/// A Work among all of them.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Listed {
+    pub id: String,
+    pub project: String,
+    pub status: Status,
+    pub title: String,
+    /// A Work it is blocked by is not finished.
+    pub blocked: bool,
+}
+
+/// All a revision says of a Work, and, of the current one, what goes on
+/// around it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Work {
+    pub revision: u32,
+    pub status: Status,
+    pub project: String,
+    pub created: String,
+    pub blocked_by: Vec<String>,
+    pub derives_from: Vec<String>,
+    pub title: String,
+    /// Markdown.
+    pub body: String,
+    pub now: Option<Now>,
+}
+
+/// What is open in a Work, what it watches and what it keeps.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Now {
+    /// The sandbox its agent runs in.
+    pub agent: Option<String>,
+    /// The sandboxes of a person's shells.
+    pub shells: Vec<String>,
+    pub threads: Vec<Thread>,
+    pub documents: Vec<Kept>,
+}
+
+/// A document a Work keeps, without its text.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Kept {
+    pub name: String,
+    pub bytes: u64,
+    /// When it was last written.
+    pub at: Timestamp,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Revision {
+    pub number: u32,
+    pub at: Timestamp,
+    pub status: Status,
+    pub title: String,
+}
+
+/// A Work related to another, and how, read from that other Work.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Neighbor {
+    pub link: Link,
+    pub id: String,
+    pub status: Status,
+    pub title: String,
+}
+
+/// How a Work relates to its neighbor: in its history, what it derives from
+/// came before and what derives into it after; in its dependencies, what it
+/// is blocked by comes before and what it blocks after.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub enum Link {
+    BlockedBy,
+    Blocks,
+    DerivesFrom,
+    DerivesInto,
+}
+
+/// Something that changed on a thread a Work watches.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Changed {
+    pub at: Timestamp,
+    /// The thread's address.
+    pub thread: String,
+    pub change: Change,
+}
+
+/// The sandbox a process runs in.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Place {
+    pub sandbox: String,
+    /// The Work it is of; none for the Desk.
+    pub work: Option<String>,
+    /// The conversation of the agent in it; none in a person's shell.
+    pub session: Option<String>,
+}
+
+/// Something workit needs, whether the machine has it, and how to get it.
+/// One that blocks keeps every agent from running, the Desk's too.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Need {
+    pub what: String,
+    pub fix: String,
+    pub blocks: bool,
+    pub met: bool,
 }
 
 /// A Work as the screens show it.
@@ -296,6 +434,7 @@ pub struct Thread {
     pub reference: String,
     pub pull: bool,
     pub number: u64,
+    pub title: Option<String>,
     pub state: Option<ThreadState>,
     pub checks: Option<Checks>,
 }

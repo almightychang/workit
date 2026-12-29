@@ -4,15 +4,13 @@
 
 use workit_protocol::Line;
 
-use crate::app::step;
+use crate::cursor::Cursor;
 
 #[derive(Debug, Default, PartialEq)]
 pub struct Search {
     pub query: String,
     found: Option<Found>,
-    pub selected: Option<String>,
-    /// Where the selected Work is among the results, kept for when it leaves.
-    row: usize,
+    pub cursor: Cursor,
 }
 
 /// The ids of the Works the server found, and what for.
@@ -42,7 +40,7 @@ impl Search {
 
     /// The Work the cursor is on, once the results are the query's.
     pub fn chosen(&self) -> Option<&str> {
-        self.selected.as_deref().filter(|_| self.answered())
+        self.cursor.selected.as_deref().filter(|_| self.answered())
     }
 
     /// Adds typed or pasted text, which stays on one line.
@@ -69,14 +67,11 @@ impl Search {
     }
 
     pub fn step(&mut self, lines: &[Line], by: isize) {
-        let results = self.results(lines);
-        let selected = step(&results, self.selected.as_deref(), self.row, by);
-        self.row = results.iter().position(|line| Some(&line.id) == selected.as_ref()).unwrap_or(0);
-        self.selected = selected;
+        self.cursor = self.cursor.step(&self.results(lines), by);
     }
 
     fn rewind(&mut self, lines: &[Line]) {
-        (self.selected, self.row) = (None, 0);
+        self.cursor = Cursor::default();
         self.step(lines, 0);
     }
 }
