@@ -18,6 +18,7 @@ use workit_protocol::{Change, Checks, Frame, Limit, Line, Notice, Thread, Thread
 
 use crate::app::{App, Attention, COLUMNS, Details, OPEN, Tab, attention};
 use crate::landing;
+use crate::search::Search;
 use crate::tree::graph;
 
 pub(crate) const WAITING: Color = Color::Yellow;
@@ -44,6 +45,37 @@ pub enum Spot {
     NewShell,
 }
 
+/// The lists of Works, each with columns of its own.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum List {
+    Inbox,
+    Works,
+    Agents,
+    Search,
+}
+
+impl List {
+    /// The list shown: the search's results while it is open, else the tab's.
+    fn shown(app: &App) -> List {
+        match app.tab {
+            _ if app.search.is_some() => List::Search,
+            Tab::Inbox => List::Inbox,
+            Tab::Works => List::Works,
+            Tab::Agents => List::Agents,
+        }
+    }
+
+    /// What an empty one says; a Works column says it by its count.
+    fn empty(self) -> &'static str {
+        match self {
+            List::Inbox => "Nothing needs you.",
+            List::Works => "",
+            List::Agents => "No Work has a workspace.",
+            List::Search => "No Work matches.",
+        }
+    }
+}
+
 /// Where each list of Works goes, so drawing and clicking agree.
 struct Layout<'a> {
     panels: Vec<Panel<'a>>,
@@ -61,6 +93,8 @@ struct Panel<'a> {
     lines: Vec<&'a Line>,
     /// Where the selected Work is among `lines`, if it is there.
     selected: Option<usize>,
+    /// How many lines inside the box come before the table.
+    above: u16,
     /// Whether the table's first line names its columns.
     labels: bool,
     /// How many lines each row takes.
@@ -109,6 +143,9 @@ pub fn draw(screen: &mut Screen, app: &App, tick: usize) {
         let text = vec![Text::from(progress(fold.status)), Text::raw(fold.count.to_string())];
         screen.render_widget(Paragraph::new(text).centered().block(block), fold.area);
     }
+    if let Some(search) = &app.search {
+        draw_query(screen, search, body);
+    }
     screen.render_widget(footer(app), foot);
     if let Some(details) = &app.details {
         show_details(screen, app, details);
@@ -116,6 +153,22 @@ pub fn draw(screen: &mut Screen, app: &App, tick: usize) {
     if let Some(line) = app.pausing.as_ref().and_then(|id| app.lines.iter().find(|line| &line.id == id)) {
         ask_to_pause(screen, line);
     }
+}
+
+/// How many lines the search's query and the gap under it take.
+const QUERY: u16 = 2;
+
+/// The query on the first line of the search's box, its end in sight and
+/// the terminal's cursor there, where an input method composes.
+fn draw_query(screen: &mut Screen, search: &Search, body: Rect) {
+    let line = Rect { height: 1, ..body.inner(Margin::new(2, 1)) };
+    let [mark, query] = Split::horizontal([Constraint::Length(2), Constraint::Fill(1)]).areas(line);
+    let text = Text::raw(search.query.as_str());
+    let end = text.width() as u16;
+    let hidden = (end + 1).saturating_sub(query.width);
+    screen.render_widget(Text::styled("/", bold(Color::Cyan)), mark);
+    screen.render_widget(Paragraph::new(text).scroll((0, hidden)), query);
+    screen.set_cursor_position(Position { x: query.x + end - hidden, y: query.y });
 }
 
 /// The Desk, in place of the list, as a view of its own.
@@ -325,12 +378,18 @@ pub fn spot_at(app: &App, screen: Rect, column: u16, row: u16) -> Option<Spot> {
 }
 
 fn layout<'a>(app: &'a App, body: Rect) -> Layout<'a> {
+    let list = List::shown(app);
+    let selected = app.search.as_ref().map_or(&app.selected, |search| &search.selected).as_deref();
     let panel = |name: &str, icon: Option<Span<'static>>, lines: Vec<&'a Line>, area: Rect| {
-        let mut panel = Panel::new(name, icon, lines, app.selected.as_deref(), app.tab == Tab::Agents, area);
-        let width = marks_width(app.tab, panel.rows());
-        panel.heights = panel.lines.iter().map(|line| height(&cells(app, app.tab, line, 0, width))).collect();
+        let mut panel = Panel::new(name, icon, lines, selected, list == List::Agents, area);
+        let width = marks_width(list, panel.rows());
+        panel.heights = panel.lines.iter().map(|line| height(&cells(app, list, line, 0, width))).collect();
         panel
     };
+    if let Some(search) = &app.search {
+        let results = Panel { above: QUERY, ..panel("Search", None, search.results(&app.lines), body) };
+        return Layout { panels: vec![results], folds: Vec::new(), limits: None };
+    }
     match app.tab {
         Tab::Inbox => {
             let mut inbox = panel("Inbox", None, app.inbox(), body);
@@ -368,14 +427,17 @@ impl<'a> Panel<'a> {
         title.extend(icon.map(|icon| [icon, Span::raw(" ")]).into_iter().flatten());
         title.push(Span::styled(format!("{name} ({}) ", lines.len()), heading));
         let heights = vec![1; lines.len()];
-        Panel { area, title: Text::from(title), labels: labelled && !lines.is_empty(), lines, selected, heights, ruled: false, status: None }
+        Panel { area, title: Text::from(title), above: 0, labels: labelled && !lines.is_empty(), lines, selected, heights, ruled: false, status: None }
     }
 
-    /// Where the rows go: inside the border, under the labels.
+    /// Where the table goes: inside the border, under what comes before it.
+    fn table(&self) -> Rect {
+        below(self.area.inner(Margin::new(1, 1)), self.above)
+    }
+
+    /// Where the rows go: in the table, under the labels.
     fn rows(&self) -> Rect {
-        let inside = self.area.inner(Margin::new(1, 1));
-        let top = u16::from(self.labels);
-        Rect { y: inside.y + top, height: inside.height.saturating_sub(top), ..inside }
+        below(self.table(), u16::from(self.labels))
     }
 
     /// How many lines a row and the rule under it take.
@@ -414,9 +476,15 @@ impl<'a> Panel<'a> {
     }
 }
 
+/// What is left of `area` under its first `lines`.
+fn below(area: Rect, lines: u16) -> Rect {
+    let lines = lines.min(area.height);
+    Rect { y: area.y + lines, height: area.height - lines, ..area }
+}
+
 /// A panel's box and its table, the view's columns, the selected row lit.
 fn draw_panel(screen: &mut Screen, app: &App, panel: &Panel, tick: usize) {
-    let tab = app.tab;
+    let list = List::shown(app);
     let moving = app.moving();
     let border = match moving {
         Some((_, to)) if panel.status == Some(to) => TARGET,
@@ -424,13 +492,12 @@ fn draw_panel(screen: &mut Screen, app: &App, panel: &Panel, tick: usize) {
         _ => DIM,
     };
     let block = Block::bordered().border_type(BorderType::Rounded).border_style(border).title(panel.title.clone());
-    let fields = fields(tab);
-    let width = marks_width(tab, panel.rows());
+    let fields = fields(list);
+    let width = marks_width(list, panel.rows());
     let rows = panel.lines.iter().enumerate().map(|(at, line)| {
-        Row::new(cells(app, tab, line, tick, width).into_iter().map(Cell::from)).height(panel.heights[at]).bottom_margin(u16::from(panel.ruled))
+        Row::new(cells(app, list, line, tick, width).into_iter().map(Cell::from)).height(panel.heights[at]).bottom_margin(u16::from(panel.ruled))
     });
     let mut table = Table::new(rows, fields.iter().map(|field| field.0))
-        .block(block)
         .row_highlight_style(match moving {
             Some(_) => Style::new().fg(DIM),
             None => Style::new().fg(Color::Black).bg(Color::Cyan).add_modifier(Modifier::BOLD),
@@ -438,7 +505,8 @@ fn draw_panel(screen: &mut Screen, app: &App, panel: &Panel, tick: usize) {
     if panel.labels {
         table = table.header(Row::new(fields.iter().map(|(_, label)| Cell::from(label.clone()))).style(DIM));
     }
-    screen.render_stateful_widget(table, panel.area, &mut TableState::new().with_offset(panel.skip()).with_selected(panel.selected));
+    screen.render_widget(block, panel.area);
+    screen.render_stateful_widget(table, panel.table(), &mut TableState::new().with_offset(panel.skip()).with_selected(panel.selected));
     let rows = panel.rows();
     if panel.ruled {
         let rule = Text::styled("─".repeat(usize::from(rows.width)), RULE);
@@ -455,9 +523,8 @@ fn draw_panel(screen: &mut Screen, app: &App, panel: &Panel, tick: usize) {
         let bar = Scrollbar::new(ScrollbarOrientation::VerticalRight).symbols(scrollbar::VERTICAL).begin_symbol(None).end_symbol(None);
         screen.render_stateful_widget(bar, Rect { y: rows.y, height: rows.height, ..panel.area }, &mut scrolled);
     }
-    if panel.lines.is_empty() && tab != Tab::Works {
-        let empty = if tab == Tab::Inbox { "Nothing needs you." } else { "No Work has a workspace." };
-        screen.render_widget(Text::styled(empty, DIM), panel.rows());
+    if panel.lines.is_empty() {
+        screen.render_widget(Text::styled(list.empty(), DIM), panel.rows());
     }
 }
 
@@ -497,31 +564,32 @@ fn until(seconds: u64) -> String {
 }
 
 /// Each column of a view's table: its width, and its label.
-fn fields(tab: Tab) -> Vec<(Constraint, Text<'static>)> {
+fn fields(list: List) -> Vec<(Constraint, Text<'static>)> {
     let left = |width: u16, label: &'static str| (Constraint::Length(width), Text::raw(label));
     let right = |width: u16, label: &'static str| (Constraint::Length(width), Text::raw(label).right_aligned());
     let id = left(WorkId::LEN as u16, "");
     let title = (Constraint::Fill(1), Text::default());
     let work = [left(1, ""), left(1, ""), id.clone(), left(PROJECT, ""), title.clone()];
-    match tab {
-        Tab::Works => vec![left(1, ""), id, title],
-        Tab::Inbox => vec![left(1, ""), left(2, ""), id, left(PROJECT, ""), title, right(4, "")],
-        Tab::Agents => [work.to_vec(), vec![left(8, "agent"), right(3, "sbx"), right(5, "up"), right(5, "cpu"), right(6, "mem"), right(6, "disk")]].concat(),
+    match list {
+        List::Works => vec![left(1, ""), id, title],
+        List::Inbox => vec![left(1, ""), left(2, ""), id, left(PROJECT, ""), title, right(4, "")],
+        List::Search => vec![left(1, ""), id, left(PROJECT, ""), title],
+        List::Agents => [work.to_vec(), vec![left(8, "agent"), right(3, "sbx"), right(5, "up"), right(5, "cpu"), right(6, "mem"), right(6, "disk")]].concat(),
     }
 }
 
 /// A Work's cells in a view's table, as `fields` lays them out: the
 /// threads it watches under its project, no wider than `marks_width`, and
 /// in the Inbox what a person needs to act under its title.
-fn cells(app: &App, tab: Tab, line: &Line, tick: usize, marks_width: u16) -> Vec<Lines<'static>> {
+fn cells(app: &App, list: List, line: &Line, tick: usize, marks_width: u16) -> Vec<Lines<'static>> {
     let attention = attention(line.agent.as_ref());
     let agent = icon(attention, tick);
     let project = Span::styled(line.project.clone(), Color::Magenta);
     let under = |head: Text<'static>| Lines::from([vec![head], marks(line, marks_width)].concat());
     let title = Text::raw(line.title.clone());
-    match tab {
-        Tab::Works => vec![agent.into(), work_id(line).into(), under(Text::from(vec![project, Span::raw(format!(" {}", line.title))]))],
-        Tab::Inbox => {
+    match list {
+        List::Works => vec![agent.into(), work_id(line).into(), under(Text::from(vec![project, Span::raw(format!(" {}", line.title))]))],
+        List::Inbox => {
             let notice = line.inbox.as_ref();
             let working = attention == Some(Attention::Leave);
             vec![
@@ -533,7 +601,8 @@ fn cells(app: &App, tab: Tab, line: &Line, tick: usize, marks_width: u16) -> Vec
                 Lines::styled(notice.map_or(String::new(), |notice| ago(notice.ago)), DIM).right_aligned(),
             ]
         }
-        Tab::Agents => {
+        List::Search => vec![progress(line.status).into(), work_id(line).into(), under(project.into()), title.into()],
+        List::Agents => {
             let (program, workspace) = (line.agent.as_ref(), line.workspace.as_ref());
             let right = |text: String| Lines::raw(text).right_aligned();
             vec![
@@ -560,10 +629,10 @@ fn height(cells: &[Lines]) -> u16 {
 
 /// How wide the marks under a Work's project may run: its project's
 /// column, or in Works the card that holds its project and title.
-fn marks_width(tab: Tab, rows: Rect) -> u16 {
-    match tab {
-        Tab::Works => Split::horizontal(fields(tab).into_iter().map(|(width, _)| width)).spacing(1).split(rows).last().map_or(0, |card| card.width),
-        Tab::Inbox | Tab::Agents => PROJECT,
+fn marks_width(list: List, rows: Rect) -> u16 {
+    match list {
+        List::Works => Split::horizontal(fields(list).into_iter().map(|(width, _)| width)).spacing(1).split(rows).last().map_or(0, |card| card.width),
+        List::Inbox | List::Agents | List::Search => PROJECT,
     }
 }
 
@@ -660,8 +729,11 @@ fn footer(app: &App) -> Text<'static> {
     if let Some(notice) = &app.notice {
         return Text::styled(notice.clone(), BLOCKED);
     }
+    if app.search.is_some() {
+        return Text::styled("[↑↓] pick  [Enter] go  [Esc] cancel", DIM);
+    }
     let acts = app.acts().into_iter().map(|act| format!("[{}] {}", act.key(), act.name()));
-    let keys: Vec<String> = acts.chain(["[Tab] details".into(), "[q] quit".into()]).collect();
+    let keys: Vec<String> = acts.chain(["[Tab] details".into(), "[/] search".into(), "[q] quit".into()]).collect();
     Text::styled(keys.join("  "), DIM)
 }
 
@@ -857,7 +929,7 @@ mod tests {
 
     use crate::app::tests::{app, brief, line, related, showing};
     use super::*;
-    use crate::app::Input;
+    use crate::app::{Input, Response};
 
     const SCREEN: Rect = Rect { x: 0, y: 0, width: 120, height: 20 };
 
@@ -1178,6 +1250,48 @@ mod tests {
         assert_eq!(status_at(&app, SCREEN, x, y), Some(Status::Outbound), "a folded column");
         app.update(Input::Tab(Tab::Inbox));
         assert_eq!(status_at(&app, SCREEN, x, y), None, "only the Works tab has columns");
+    }
+
+    #[test]
+    fn the_search_shows_what_it_found_under_its_query_and_a_click_is_on_a_result() {
+        let mut app = inbox();
+        app.update(Input::Search);
+        app.update(Input::Write("병목 dex".into()));
+        app.receive(Response::Found { query: "병목 dex".into(), works: vec!["short".into(), "todo".into()] });
+        let buffer = drawn(&app);
+        assert!(find(&buffer, "╭ Search (2) ").is_some());
+        let (x, query) = find(&buffer, "/ 병").unwrap();
+        let (short_x, short) = find(&buffer, "◕ short").unwrap();
+        assert!(find(&buffer, "○ todo").is_some() && find(&buffer, "◔ long").is_none());
+        assert!(find(&buffer, "[↑↓] pick  [Enter] go  [Esc] cancel").is_some());
+        assert_eq!(short, query + 2);
+        assert_eq!(work_at(&app, SCREEN, short_x, short).as_deref(), Some("short"));
+        assert_eq!(work_at(&app, SCREEN, x, query), None, "the query is no result");
+
+        app.receive(Response::Found { query: "병목 dex".into(), works: Vec::new() });
+        assert!(find(&drawn(&app), "No Work matches.").is_some());
+    }
+
+    #[test]
+    fn a_query_longer_than_its_line_keeps_its_end_and_the_cursor_in_sight() {
+        let cursor = |app: &App| {
+            let mut terminal = Terminal::new(TestBackend::new(40, 12)).unwrap();
+            terminal.draw(|screen| draw(screen, app, 0)).unwrap();
+            let at = terminal.get_cursor_position().unwrap();
+            (at, terminal.backend().buffer().clone())
+        };
+        let mut app = app();
+        app.update(Input::Search);
+        app.update(Input::Write("병목".into()));
+        let (at, buffer) = cursor(&app);
+        let (x, y) = find(&buffer, "/ 병").unwrap();
+        assert_eq!((at.x, at.y), (x + 6, y), "a wide letter takes two cells");
+
+        app.update(Input::Write(" https://github.com/owner/name/pull/123".into()));
+        let (at, buffer) = cursor(&app);
+        let (end, _) = find(&buffer, "pull/123").unwrap();
+        assert_eq!((at.x, at.y), (end + 8, y));
+        assert!(at.x < 38, "inside the box");
     }
 
     #[test]

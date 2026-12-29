@@ -157,6 +157,7 @@ fn answer_ask(workit: &mut Workit, run: &mut impl Run, caller: Option<SandboxId>
     let replied = match ask {
         Ask::Run(command) => return Reply::Output(run(workit, caller, command)),
         Ask::Overview => workit.overview().map(Reply::Overview),
+        Ask::Search { query } => workit.search(&query).map(Reply::Found),
         Ask::Launch { agent } => workit.launch(agent.as_str().into()).map(opened),
         Ask::Stop { agent } => workit.stop(agent.as_str().into()).map(|()| Reply::Done),
         Ask::Release { work } => workit.release(work.as_str().into()).map(|()| Reply::Done),

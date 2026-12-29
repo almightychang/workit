@@ -289,6 +289,10 @@ impl Workit {
         Ok(Overview { desk, works: lines, limits: self.limits() })
     }
 
+    pub fn search(&self, query: &str) -> Result<Vec<String>, Error> {
+        self.store.search(query)
+    }
+
     /// The Claude account's limits as last answered, but those that reset
     /// since, whose use is no longer known.
     fn limits(&mut self) -> Option<Vec<Limit>> {

@@ -50,6 +50,25 @@ pub fn input(app: &App, event: Event, area: Rect, now: Instant) -> Option<Input>
             _ => None,
         };
     }
+    if let Some(search) = &app.search {
+        return match event {
+            Event::Key(key) if key.kind == KeyEventKind::Release => None,
+            Event::Key(key) => match key.code {
+                KeyCode::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => Some(Input::Quit),
+                KeyCode::Char(_) if key.modifiers.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) => None,
+                KeyCode::Char(char) => Some(Input::Write(char.into())),
+                KeyCode::Backspace => Some(Input::Erase),
+                KeyCode::Up => Some(Input::Step(-1)),
+                KeyCode::Down => Some(Input::Step(1)),
+                KeyCode::Enter => search.chosen().map(|work| Input::Visit(work.into())),
+                KeyCode::Esc => Some(Input::Close),
+                _ => None,
+            },
+            Event::Paste(text) => Some(Input::Write(text)),
+            Event::Mouse(mouse) if mouse.kind == MouseEventKind::Down(MouseButton::Left) => view::work_at(app, area, mouse.column, mouse.row).map(Input::Visit),
+            _ => None,
+        };
+    }
     if app.pausing.is_some() {
         return match event {
             Event::Key(key) if key.kind == KeyEventKind::Release => None,
@@ -64,6 +83,7 @@ pub fn input(app: &App, event: Event, area: Rect, now: Instant) -> Option<Input>
             KeyCode::Char('1') => Some(Input::Tab(Tab::Inbox)),
             KeyCode::Char('2') => Some(Input::Tab(Tab::Works)),
             KeyCode::Char('3') => Some(Input::Tab(Tab::Agents)),
+            KeyCode::Char('/') if app.page.is_none() => Some(Input::Search),
             KeyCode::Tab => Some(Input::Details),
             KeyCode::Up => Some(Input::Up),
             KeyCode::Down => Some(Input::Down),
@@ -135,6 +155,7 @@ mod tests {
     use workit_protocol::Agent;
 
     use super::*;
+    use crate::app::Response;
     use crate::app::tests::{app, brief, related, showing};
 
     #[test]
@@ -185,6 +206,33 @@ mod tests {
         press(&mut app, KeyCode::Left);
         press(&mut app, KeyCode::Up);
         assert_eq!(app.picked().map(|line| line.id.as_str()), Some("todo"));
+    }
+
+    #[test]
+    fn in_the_search_every_letter_is_typed_and_enter_and_esc_leave_works_alone() {
+        let mut app = app();
+        app.update(Input::Tab(Tab::Inbox));
+        let area = Rect::new(0, 0, 100, 40);
+        let key = |app: &App, code| input(app, Event::Key(KeyEvent::new(code, KeyModifiers::NONE)), area, Instant::now());
+        for tab in [Tab::Works, Tab::Agents, Tab::Inbox] {
+            app.update(Input::Tab(tab));
+            assert_eq!(key(&app, KeyCode::Char('/')), Some(Input::Search), "{tab:?}");
+        }
+        app.update(Input::Search);
+        for char in "qdx123/ 병".chars() {
+            assert_eq!(key(&app, KeyCode::Char(char)), Some(Input::Write(char.into())));
+        }
+        assert_eq!(input(&app, Event::Paste("https://a/b".into()), area, Instant::now()), Some(Input::Write("https://a/b".into())));
+        assert_eq!(key(&app, KeyCode::Esc), Some(Input::Close), "not the Inbox's dismiss");
+        assert_eq!(key(&app, KeyCode::Tab), None);
+        let first = app.lines[0].id.clone();
+        assert_eq!(key(&app, KeyCode::Enter), Some(Input::Visit(first)));
+
+        app.update(Input::Write("w".into()));
+        assert_eq!(key(&app, KeyCode::Enter), None, "the results are not yet the query's");
+        app.receive(Response::Found { query: "w".into(), works: Vec::new() });
+        assert_eq!(key(&app, KeyCode::Enter), None, "nothing to go to");
+        assert_eq!(input(&app, Event::Key(KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL)), area, Instant::now()), Some(Input::Quit));
     }
 
     #[test]

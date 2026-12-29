@@ -7,6 +7,7 @@ pub mod app;
 mod input;
 pub mod item;
 mod landing;
+mod search;
 mod tree;
 pub mod view;
 
