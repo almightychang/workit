@@ -6,6 +6,7 @@ publish = false
 
 [dependencies]
 workit-core.workspace = true
+workit-agent.workspace = true
 workit-protocol.workspace = true
 workit-forge.workspace = true
 tokio.workspace = true

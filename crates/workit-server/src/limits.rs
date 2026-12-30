@@ -3,15 +3,16 @@
 //! few minutes. The endpoint is claude.ai's own and undocumented: an answer
 //! in a shape workit does not read is no answer.
 
+use std::fs;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
 use jiff::Timestamp;
 use serde::Deserialize;
+use serde_json::Value;
 use ureq::tls::{RootCerts, TlsConfig, TlsProvider};
-
-use crate::claude::Claude;
 
 const EVERY: Duration = Duration::from_secs(5 * 60);
 const USAGE: &str = "https://api.anthropic.com/api/oauth/usage";
@@ -27,28 +28,26 @@ pub struct Window {
 }
 
 pub struct Limits {
-    claude: Option<Claude>,
+    home: PathBuf,
     asked_at: Option<Instant>,
     /// The last answer; none before it or when the last ask got none.
     known: Arc<Mutex<Option<Vec<Window>>>>,
 }
 
 impl Limits {
-    /// Limits of the account whose token `claude` keeps; none known without it.
-    pub fn new(claude: Option<Claude>) -> Limits {
-        Limits { claude, asked_at: None, known: Arc::default() }
+    /// Limits of the account Claude Code is signed in to in this home.
+    pub fn new(home: PathBuf) -> Limits {
+        Limits { home, asked_at: None, known: Arc::default() }
     }
 
     /// The limits as last answered; asks again in the background once that
     /// is old.
     pub fn read(&mut self) -> Option<Vec<Window>> {
-        if let Some(claude) = &self.claude
-            && self.asked_at.is_none_or(|at| at.elapsed() >= EVERY)
-        {
+        if self.asked_at.is_none_or(|at| at.elapsed() >= EVERY) {
             self.asked_at = Some(Instant::now());
-            let (claude, known) = (claude.clone(), Arc::clone(&self.known));
+            let (home, known) = (self.home.clone(), Arc::clone(&self.known));
             thread::spawn(move || {
-                let answer = ask(&claude).inspect_err(|why| crate::log!("reading the Claude account's limits: {why}")).ok();
+                let answer = ask(&home).inspect_err(|why| crate::log!("reading the Claude account's limits: {why}")).ok();
                 *known.lock().expect("an ask does not panic holding the limits") = answer;
             });
         }
@@ -56,8 +55,18 @@ impl Limits {
     }
 }
 
-fn ask(claude: &Claude) -> Result<Vec<Window>, String> {
-    let token = claude.token(Timestamp::now()).ok_or("no token that is still good")?;
+/// The token Claude Code signs in to claude.ai with, while it is good;
+/// refreshing it is Claude Code's own.
+fn token(home: &Path, now: Timestamp) -> Option<String> {
+    let text = fs::read_to_string(home.join(".claude/.credentials.json")).ok()?;
+    let json: Value = serde_json::from_str(&text).ok()?;
+    let oauth = &json["claudeAiOauth"];
+    let expires = Timestamp::from_millisecond(oauth["expiresAt"].as_i64()?).ok()?;
+    (expires > now).then(|| oauth["accessToken"].as_str().map(str::to_owned)).flatten()
+}
+
+fn ask(home: &Path) -> Result<Vec<Window>, String> {
+    let token = token(home, Timestamp::now()).ok_or("no token that is still good")?;
     let tls = TlsConfig::builder().provider(TlsProvider::NativeTls).root_certs(RootCerts::PlatformVerifier).build();
     let config = ureq::Agent::config_builder().tls_config(tls).http_status_as_error(false).user_agent("workit").timeout_global(Some(TIMEOUT)).build();
     let agent: ureq::Agent = config.into();
@@ -128,5 +137,17 @@ mod tests {
             Window { name: "5h".into(), used: 3, resets: None },
             Window { name: "monthly_spend".into(), used: 0, resets: None },
         ]);
+    }
+
+    #[test]
+    fn a_token_is_read_only_while_it_is_good() {
+        let home = tempfile::tempdir().unwrap();
+        let now: Timestamp = "2026-12-20T00:00:00Z".parse().unwrap();
+        assert_eq!(token(home.path(), now), None, "Claude Code never signed in");
+        fs::create_dir_all(home.path().join(".claude")).unwrap();
+        let expires = now.as_millisecond() + 60_000;
+        fs::write(home.path().join(".claude/.credentials.json"), format!(r#"{{"claudeAiOauth":{{"accessToken":"t","expiresAt":{expires}}}}}"#)).unwrap();
+        assert_eq!(token(home.path(), now).as_deref(), Some("t"));
+        assert_eq!(token(home.path(), now + jiff::SignedDuration::from_mins(1)), None, "expired");
     }
 }

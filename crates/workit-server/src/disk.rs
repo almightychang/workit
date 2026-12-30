@@ -38,7 +38,7 @@ impl Disk {
     /// What a sandbox in a workspace of the project may write.
     pub fn mounts(&self, project: &ProjectId, workspace: String) -> Result<Mounts, Error> {
         let git = Some(format!("{}/.git", self.clone_of(project)));
-        Ok(Mounts { workspace, git, home: user_home()?, server: self.server.clone() })
+        Ok(Mounts { workspace, git, server: self.server.clone() })
     }
 
     /// The Desk's folder, made if missing.
@@ -50,7 +50,7 @@ impl Disk {
 
     /// What the Desk's sandbox may write.
     pub fn desk_mounts(&self) -> Result<Mounts, Error> {
-        Ok(Mounts { workspace: self.desk()?, git: None, home: user_home()?, server: self.server.clone() })
+        Ok(Mounts { workspace: self.desk()?, git: None, server: self.server.clone() })
     }
 
     pub fn clone_project(&self, project: &ProjectId, url: &Url) -> Result<(), Error> {
@@ -81,9 +81,4 @@ pub(crate) fn git(cwd: &str, args: &[&str]) -> Result<String, Error> {
     } else {
         Err(Error::Git { args: args.join(" "), stderr: String::from_utf8_lossy(&output.stderr).trim().to_owned() })
     }
-}
-
-fn user_home() -> Result<String, Error> {
-    let home = std::env::home_dir().ok_or_else(|| Error::Path("~".into()))?;
-    home.into_os_string().into_string().map_err(|home| Error::Path(home.into()))
 }

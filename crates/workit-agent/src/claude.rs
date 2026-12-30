@@ -1,6 +1,6 @@
-//! Claude Code's own files, which an agent in a sandbox cannot keep: Claude
-//! saves its config by writing a new file beside it and renaming it over,
-//! and the sandbox mounts that folder, the home, read-only.
+//! Claude Code: how it runs, and its own files. An agent in a sandbox cannot
+//! keep them all: Claude saves its config by writing a new file beside it and
+//! renaming it over, and the sandbox mounts that folder, the home, read-only.
 
 use std::fs;
 use std::io;
@@ -8,20 +8,38 @@ use std::path::PathBuf;
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use jiff::Timestamp;
 use serde_json::Value;
 use workit_core::SessionId;
+
+use crate::{Access, Opening};
 
 /// How long to wait for Claude to let go of its config before giving up.
 const LOCK_PATIENCE: Duration = Duration::from_secs(5);
 
-/// The home whose `.claude.json` and `.claude/` Claude Code uses.
+/// Claude Code, and the home whose `.claude.json` and `.claude/` it uses.
 #[derive(Clone)]
 pub struct Claude {
+    pub program: String,
     pub home: PathBuf,
 }
 
 impl Claude {
+    /// The command line that opens a conversation on a terminal.
+    pub fn terminal(&self, opening: &Opening) -> Vec<String> {
+        let how = if opening.resumed { "--resume" } else { "--session-id" };
+        let session = opening.session.to_string();
+        let words = [&self.program, "--permission-mode", "auto", how, &session, "--append-system-prompt", opening.guide];
+        words.into_iter().chain(opening.first).map(str::to_owned).collect()
+    }
+
+    /// What a sandbox gives Claude Code, and a Codex it runs.
+    pub fn access(&self) -> Access {
+        Access {
+            writes: [".claude", ".claude.json", ".codex"].map(|own| self.home.join(own)).into(),
+            environment: vec![("DISABLE_AUTOUPDATER", "1".into()), ("CLAUDE_CODE_NO_FLICKER", "1".into())],
+        }
+    }
+
     /// Records the repository as trusted, so agents in its worktrees are not
     /// asked again; Claude trusts a whole repository at once.
     pub fn trust(&self, repository: &str) -> io::Result<()> {
@@ -41,16 +59,6 @@ impl Claude {
         let fresh = self.home.join(format!(".claude.json.tmp.workit.{}.{nanos}", std::process::id()));
         fs::write(&fresh, serde_json::to_vec_pretty(&json)?)?;
         fs::rename(&fresh, &config)
-    }
-
-    /// The token Claude Code signs in to claude.ai with, while it is good;
-    /// refreshing it is Claude Code's own.
-    pub fn token(&self, now: Timestamp) -> Option<String> {
-        let text = fs::read_to_string(self.home.join(".claude/.credentials.json")).ok()?;
-        let json: Value = serde_json::from_str(&text).ok()?;
-        let oauth = &json["claudeAiOauth"];
-        let expires = Timestamp::from_millisecond(oauth["expiresAt"].as_i64()?).ok()?;
-        (expires > now).then(|| oauth["accessToken"].as_str().map(str::to_owned)).flatten()
     }
 
     /// Whether Claude saved the conversation; it saves none until a message
@@ -95,7 +103,7 @@ mod tests {
         let home = tempfile::tempdir().unwrap();
         let config = home.path().join(".claude.json");
         fs::write(&config, r#"{"theme":"dark","projects":{"/r":{"allowedTools":["x"]}}}"#).unwrap();
-        let claude = Claude { home: home.path().into() };
+        let claude = Claude { program: "claude".into(), home: home.path().into() };
         claude.trust("/r").unwrap();
         claude.trust("/s").unwrap();
 
@@ -107,22 +115,9 @@ mod tests {
     }
 
     #[test]
-    fn a_token_is_read_only_while_it_is_good() {
-        let home = tempfile::tempdir().unwrap();
-        let claude = Claude { home: home.path().into() };
-        let now: Timestamp = "2026-12-20T00:00:00Z".parse().unwrap();
-        assert_eq!(claude.token(now), None, "Claude Code never signed in");
-        fs::create_dir_all(home.path().join(".claude")).unwrap();
-        let expires = now.as_millisecond() + 60_000;
-        fs::write(home.path().join(".claude/.credentials.json"), format!(r#"{{"claudeAiOauth":{{"accessToken":"t","expiresAt":{expires}}}}}"#)).unwrap();
-        assert_eq!(claude.token(now).as_deref(), Some("t"));
-        assert_eq!(claude.token(now + jiff::SignedDuration::from_mins(1)), None, "expired");
-    }
-
-    #[test]
     fn a_conversation_is_found_where_claude_saves_it() {
         let home = tempfile::tempdir().unwrap();
-        let claude = Claude { home: home.path().into() };
+        let claude = Claude { program: "claude".into(), home: home.path().into() };
         let session = SessionId::new();
         assert!(!claude.has_conversation("/a/.b/w1", &session));
         let folder = home.path().join(".claude/projects/-a--b-w1");

@@ -3357,6 +3357,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1ebf944e87a7c253233ad6766e082e3cd714b5d03812acc24c318f549614536e"
 
 [[package]]
+name = "workit-agent"
+version = "0.1.0"
+dependencies = [
+ "serde_json",
+ "tempfile",
+ "workit-core",
+]
+
+[[package]]
 name = "workit-cli"
 version = "0.1.0"
 dependencies = [
@@ -3368,6 +3377,7 @@ dependencies = [
  "serde-saphyr",
  "tempfile",
  "tokio",
+ "workit-agent",
  "workit-core",
  "workit-protocol",
  "workit-server",
@@ -3429,6 +3439,7 @@ dependencies = [
  "thiserror 2.0.21",
  "tokio",
  "ureq",
+ "workit-agent",
  "workit-core",
  "workit-forge",
  "workit-protocol",

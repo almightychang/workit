@@ -10,7 +10,7 @@ use tempfile::TempDir;
 use jiff::civil::date;
 use workit_server::{Action, Ended, Event, Workit};
 use workit_core::{Project, ProjectId, SandboxId, Work, WorkId};
-use workit_server::claude::Claude;
+use workit_agent::Claude;
 use workit_server::store::Text;
 use workit_server::sandbox::Programs;
 
@@ -41,42 +41,42 @@ pub fn project(dir: &TempDir, workit: &mut Workit) -> ProjectId {
     id
 }
 
-/// Starts the server in `dir`, or starts it again.
 pub fn text(body: &str) -> Text {
     Text { title: "title".into(), created: date(2026, 12, 1), body: body.into() }
 }
 
+/// Starts the server in `dir`, or starts it again.
 pub fn start(dir: &TempDir) -> Workit {
-    start_with(dir, None)
+    start_at(dir, dir.path().join("home"))
 }
 
-/// Starts the server, its agent standing in for Claude Code with this home.
-pub fn start_with(dir: &TempDir, claude: Option<Claude>) -> Workit {
-    start_at(dir, dir.path().join("home"), claude)
-}
-
-/// Starts the server on `home`, its agent kept in `dir`. The agent is
-/// written once: a server started again runs the same file, which a process
-/// still forking from the last server could hold open for writing.
-pub fn start_at(dir: &TempDir, home: PathBuf, claude: Option<Claude>) -> Workit {
-    let agent = dir.path().join("agent");
-    if !agent.exists() {
-        let script = "#!/bin/sh\necho \"agent $1 $2\"\nprintf '%s\\n' \"$4\" | grep -E 'Your Work is|You are the Desk'\n[ -n \"$5\" ] && printf 'told: %s\\n' \"$(printf '%s' \"$5\" | tr -s '\\n' ' ')\"\nexec sh\n";
-        std::fs::write(&agent, script).unwrap();
-        std::fs::set_permissions(&agent, std::fs::Permissions::from_mode(0o755)).unwrap();
+/// Starts the server on `home`; the person's own home, and a stand-in for
+/// Claude Code, are kept in `dir`. The stand-in says how it was run, saves
+/// its conversation as Claude Code does, and becomes a shell. It is written
+/// once: a server started again runs the same file, which a process still
+/// forking from the last server could hold open for writing.
+pub fn start_at(dir: &TempDir, home: PathBuf) -> Workit {
+    let claude = dir.path().join("claude");
+    if !claude.exists() {
+        std::fs::write(&claude, include_str!("claude.sh")).unwrap();
+        std::fs::set_permissions(&claude, std::fs::Permissions::from_mode(0o755)).unwrap();
     }
-    let programs = Programs { shell: vec!["bash".into(), "--norc".into(), "--noprofile".into()], agent: vec![agent.to_str().unwrap().into()], claude };
+    let person = person(dir);
+    std::fs::create_dir_all(person.join(".claude")).unwrap();
+    let claude = Claude { program: claude.to_str().unwrap().into(), home: person };
+    let programs = Programs { shell: vec!["bash".into(), "--norc".into(), "--noprofile".into()], claude };
     Workit::start(home, programs).unwrap()
+}
+
+/// The home of the person whose server it is.
+pub fn person(dir: &TempDir) -> PathBuf {
+    dir.path().join("person")
 }
 
 /// A server with one project and one Active Work in it, the shell that
 /// made its workspace already ended.
 pub fn active_work(dir: &TempDir) -> (Workit, WorkId) {
-    active_work_with(dir, None)
-}
-
-pub fn active_work_with(dir: &TempDir, claude: Option<Claude>) -> (Workit, WorkId) {
-    let mut workit = start_with(dir, claude);
+    let mut workit = start(dir);
     let id = WorkId::new();
     let work = Work::new(project(dir, &mut workit));
     workit.request(Action::CreateWork { id: id.clone(), work, text: text("") }).unwrap();

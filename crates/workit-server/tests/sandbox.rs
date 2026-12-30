@@ -8,11 +8,10 @@ mod fixture;
 
 use std::time::{Duration, Instant};
 
-use fixture::{active_work, active_work_with, close_exited, start, start_at};
+use fixture::{active_work, close_exited, person, start, start_at};
 use tempfile::TempDir;
 use workit_protocol::{Event, ImageKind, Input, Key, KeyCode, KeyModifiers, Line, Mouse, MouseAction, MouseButton, View};
 use workit_server::Workit;
-use workit_server::claude::Claude;
 use workit_server::status::Status;
 use workit_core::{Agent, SandboxId, SessionId};
 use workit_server::Action;
@@ -210,29 +209,21 @@ fn launching_starts_the_works_conversation_and_resumes_it_later() {
 }
 
 #[test]
-fn claude_code_trusts_the_project_and_resumes_only_a_conversation_it_saved() {
+fn claude_code_trusts_the_project_and_starts_over_a_conversation_it_never_saved() {
     let dir = workdir();
-    let home = dir.path().join("claude-home");
-    std::fs::create_dir(&home).unwrap();
-    let (mut workit, id) = active_work_with(&dir, Some(Claude { home: home.clone() }));
+    let (mut workit, id) = active_work(&dir);
     let session = SessionId::new();
     workit.request(Action::Launch { agent: Agent::Work(id.clone()), sandbox: "x1".into(), fresh: session.clone() }).unwrap();
-    let config = std::fs::read_to_string(home.join(".claude.json")).unwrap();
+    let config = std::fs::read_to_string(person(&dir).join(".claude.json")).unwrap();
     assert!(config.contains("hasTrustDialogAccepted"), "{config}");
-
-    workit.request(Action::Stop(Agent::Work(id.clone()))).unwrap();
-    workit.request(Action::Launch { agent: Agent::Work(id.clone()), sandbox: "x2".into(), fresh: SessionId::new() }).unwrap();
     let fresh = format!("agent --session-id {session}");
-    assert!(wait_for_screen(&workit, &"x2".into(), &fresh).contains(&fresh), "nothing was said, so nothing to resume");
+    assert!(wait_for_screen(&workit, &"x1".into(), "told:").contains(&fresh));
 
-    let workspace: String = dir.path().join("home/workspaces").join(id.to_string()).to_str().unwrap().into();
-    let folder: String = workspace.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect();
-    std::fs::create_dir_all(home.join(".claude/projects").join(&folder)).unwrap();
-    std::fs::write(home.join(".claude/projects").join(&folder).join(format!("{session}.jsonl")), "").unwrap();
     workit.request(Action::Stop(Agent::Work(id.clone()))).unwrap();
-    workit.request(Action::Launch { agent: Agent::Work(id.clone()), sandbox: "x3".into(), fresh: SessionId::new() }).unwrap();
-    let resumed = format!("agent --resume {session}");
-    assert!(wait_for_screen(&workit, &"x3".into(), &resumed).contains(&resumed));
+    std::fs::remove_dir_all(person(&dir).join(".claude/projects")).unwrap();
+    workit.request(Action::Launch { agent: Agent::Work(id.clone()), sandbox: "x2".into(), fresh: SessionId::new() }).unwrap();
+
+    assert!(wait_for_screen(&workit, &"x2".into(), &fresh).contains(&fresh), "nothing was saved, so nothing to resume");
 }
 
 #[test]
@@ -241,6 +232,7 @@ fn a_restarted_server_resumes_the_agents_that_were_running() {
     let (mut workit, id) = active_work(&dir);
     let session = SessionId::new();
     workit.request(Action::Launch { agent: Agent::Work(id.clone()), sandbox: "x1".into(), fresh: session.clone() }).unwrap();
+    wait_for_screen(&workit, &"x1".into(), "told:");
     drop(workit);
 
     let workit = start(&dir);
@@ -295,7 +287,7 @@ fn the_desk_greets_no_one_once_there_is_a_project() {
 #[test]
 fn a_sandbox_reaches_the_socket_its_server_makes_later_even_with_the_home_under_tmp() {
     let (dir, home) = (workdir(), tempfile::tempdir_in("/tmp").unwrap());
-    let mut workit = start_at(&dir, home.path().to_owned(), None);
+    let mut workit = start_at(&dir, home.path().to_owned());
     let sandbox = workit.launch(Agent::Desk).unwrap();
     wait_for_screen(&workit, &sandbox, "You are the Desk");
     let socket = workit_protocol::socket(home.path());

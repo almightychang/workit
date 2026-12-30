@@ -14,7 +14,6 @@ pub fn log_line(line: std::fmt::Arguments) {
     eprintln!("{} workit server: {line}", jiff::Timestamp::now());
 }
 
-pub mod claude;
 pub mod disk;
 mod doctor;
 mod event;
@@ -30,7 +29,7 @@ pub mod watch;
 mod workspace;
 
 use std::collections::BTreeMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::time::{Duration, Instant};
 
@@ -114,7 +113,7 @@ impl Workit {
         let workspaces = Workspaces::new(disk.workspaces(), &state.workspaces, inbox.clone())?;
         let sandboxes = Sandboxes::new(inbox.clone());
         let watcher = Watcher::new(inbox.clone());
-        let limits = Limits::new(programs.claude.clone());
+        let limits = Limits::new(programs.claude.home.clone());
         let mut workit = Workit { store, disk, workspaces, sandboxes, programs, meter: Meter::default(), limits, watcher, inbox, events };
         let sandboxes = state.running.into_keys().map(|agent| (agent, SandboxId::new())).collect();
         workit.request(Action::ServerRestarted { sandboxes })?;
@@ -247,13 +246,11 @@ impl Workit {
                     (mounts, folder)
                 }
             };
-            if let Some(claude) = &self.programs.claude
-                && let Err(error) = claude.trust(&repository)
-            {
+            if let Err(error) = self.programs.claude.trust(&repository) {
                 crate::log!("trusting {repository} for Claude Code: {error}");
             }
             let command = self.programs.command(before, after, program, &mounts.workspace, first);
-            started.push(self.sandboxes.start(sandbox, &mounts, &command)?);
+            started.push(self.sandboxes.start(sandbox, &mounts, &self.programs.claude.access(), &command)?);
         }
         let closed: Vec<SandboxId> = changed(&open, &was_open).map(|(sandbox, _)| sandbox.clone()).collect();
         let ended: Vec<(String, WorkId)> = before
@@ -280,7 +277,7 @@ impl Workit {
             .collect();
         let uses = self.meter.processes(&pids.values().copied().collect::<Vec<_>>()).clone();
         let disks = self.meter.disks(state.workspaces.iter().map(|id| self.workspaces.folder(id)).collect());
-        let program = self.programs.agent.first().map(|program| program.rsplit('/').next().unwrap_or(program).to_owned());
+        let program = Path::new(&self.programs.claude.program).file_name().map(|name| name.to_string_lossy().into_owned());
 
         let mut works: Vec<_> = state.works.iter().collect();
         works.sort_by_key(|(id, _)| std::cmp::Reverse(latest.get(*id).map(|latest| latest.changed)));

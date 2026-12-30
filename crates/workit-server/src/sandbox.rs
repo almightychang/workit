@@ -3,14 +3,15 @@
 //! they end with it.
 
 use std::collections::BTreeMap;
+use std::ffi::OsStr;
 use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex};
 
 use portable_pty::CommandBuilder;
 
 use crate::Error;
-use crate::claude::Claude;
 use crate::event::{Ended, Event};
+use workit_agent::{Access, Claude, Opening};
 use workit_core::{Agent, Program, SandboxId, State};
 use crate::terminal::{Handle, Terminal};
 use crate::usage;
@@ -29,9 +30,7 @@ pub const DESK_GUIDE: &str = include_str!("desk.md");
 /// What sandboxes run: a person's shell, or the agent on a session.
 pub struct Programs {
     pub shell: Vec<String>,
-    pub agent: Vec<String>,
-    /// Where Claude Code keeps its files, when the agent is Claude Code.
-    pub claude: Option<Claude>,
+    pub claude: Claude,
 }
 
 impl Programs {
@@ -44,31 +43,26 @@ impl Programs {
     pub fn command(&self, before: &State, after: &State, program: &Program, folder: &str, first: Option<&str>) -> Vec<String> {
         let Program::Agent(agent) = program else { return self.shell.clone() };
         let session = &after.sessions[agent];
-        let saved = self.claude.as_ref().is_none_or(|claude| claude.has_conversation(folder, session));
-        let how = if before.sessions.contains_key(agent) && saved { "--resume" } else { "--session-id" };
+        let resumed = before.sessions.contains_key(agent) && self.claude.has_conversation(folder, session);
         let guide = match agent {
             Agent::Work(id) => GUIDE.replace("{work}", &id.to_string()),
             Agent::Desk => DESK_GUIDE.into(),
         };
         let start = match agent {
-            Agent::Work(id) if how == "--session-id" => Some(START.replace("{work}", &id.to_string())),
-            Agent::Desk if how == "--session-id" && after.projects.is_empty() => Some(WELCOME.into()),
+            Agent::Work(id) if !resumed => Some(START.replace("{work}", &id.to_string())),
+            Agent::Desk if !resumed && after.projects.is_empty() => Some(WELCOME.into()),
             _ => None,
         };
-        let first = first.map(str::to_owned).or(start);
-        let session = [how.into(), session.to_string(), "--append-system-prompt".into(), guide];
-        [self.agent.as_slice(), &session, &first.into_iter().collect::<Vec<_>>()].concat()
+        self.claude.terminal(&Opening { session, resumed, guide: &guide, first: first.or(start.as_deref()) })
     }
 }
 
 /// What a sandbox may write: its folder, a Work's workspace or the Desk's;
-/// the project's git history, which a Work's commits go to; and the agents'
-/// own settings and transcripts, so sessions can resume. It also reaches
-/// the server's socket folder, wherever the home is.
+/// and the project's git history, which a Work's commits go to. It also
+/// reaches the server's socket folder, wherever the home is.
 pub struct Mounts {
     pub workspace: String,
     pub git: Option<String>,
-    pub home: String,
     pub server: String,
 }
 
@@ -97,7 +91,7 @@ impl Sandboxes {
 
     /// Runs `program` confined to the mounts. The sandbox counts as open
     /// only once `keep` takes it, so dropping it instead ends the program.
-    pub fn start(&mut self, sandbox: &SandboxId, mounts: &Mounts, program: &[String]) -> Result<Started, Error> {
+    pub fn start(&mut self, sandbox: &SandboxId, mounts: &Mounts, access: &Access, program: &[String]) -> Result<Started, Error> {
         self.runs += 1;
         let exit = Exit { sandbox: sandbox.clone(), run: self.runs };
         let (inbox, turns) = (self.inbox.clone(), self.inbox.clone());
@@ -105,7 +99,7 @@ impl Sandboxes {
         let turned = move || {
             let _ = turns.send(Event::TurnEnded(turning.clone()));
         };
-        let terminal = Terminal::spawn(bwrap(sandbox, mounts, program), turned, move || {
+        let terminal = Terminal::spawn(bwrap(sandbox, mounts, access, program), turned, move || {
             let _ = inbox.send(Event::Ended(Ended::Program(exit)));
         })?;
         Ok(Started { sandbox: sandbox.clone(), run: self.runs, terminal })
@@ -167,8 +161,8 @@ fn gpu_devices() -> Vec<String> {
     names.filter(|name| GPUS.iter().any(|gpu| name.starts_with(gpu))).map(|name| format!("/dev/{name}")).collect()
 }
 
-fn bwrap(sandbox: &SandboxId, mounts: &Mounts, program: &[String]) -> CommandBuilder {
-    let Mounts { workspace, git, home, server } = mounts;
+fn bwrap(sandbox: &SandboxId, mounts: &Mounts, access: &Access, program: &[String]) -> CommandBuilder {
+    let Mounts { workspace, git, server } = mounts;
     let mut command = CommandBuilder::new("bwrap");
     command.args(["--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc", "--tmpfs", "/tmp"]);
     for device in gpu_devices() {
@@ -180,16 +174,16 @@ fn bwrap(sandbox: &SandboxId, mounts: &Mounts, program: &[String]) -> CommandBui
     if let Some(git) = git {
         command.args(["--bind", git, git]);
     }
-    for own in [".claude", ".claude.json", ".codex"] {
-        let path = format!("{home}/{own}");
-        command.args(["--bind-try", &path, &path]);
+    for path in &access.writes {
+        command.args([OsStr::new("--bind-try"), path.as_os_str(), path.as_os_str()]);
     }
     command.args(["--chdir", workspace]);
     command.args(["--setenv", "WORKIT_SANDBOX", &sandbox.to_string()]);
     command.args(["--setenv", "PATH", &path_with_workit()]);
     command.args(["--setenv", "CARGO_TARGET_DIR", &format!("{workspace}/target")]);
-    command.args(["--setenv", "DISABLE_AUTOUPDATER", "1"]);
-    command.args(["--setenv", "CLAUDE_CODE_NO_FLICKER", "1"]);
+    for (variable, value) in &access.environment {
+        command.args(["--setenv", variable, value]);
+    }
     command.args(["--setenv", "TERM_PROGRAM", "ghostty"]);
     command.args(["--setenv", "TERM", "xterm-256color", "--"]);
     command.args(program);

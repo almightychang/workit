@@ -9,7 +9,7 @@ mod markdown;
 mod query;
 mod tui;
 
-use workit_server::claude::Claude;
+use workit_agent::Claude;
 use workit_server::sandbox::Programs;
 
 const SERVER: &str = "server";
@@ -57,7 +57,7 @@ fn home() -> Result<PathBuf, Box<dyn Error>> {
 /// Runs the server, which answers every client.
 fn serve(home: PathBuf) -> Result<(), Box<dyn Error>> {
     let shell = env::var("SHELL").unwrap_or_else(|_| "/bin/sh".into());
-    let claude = env::home_dir().map(|home| Claude { home });
-    let programs = Programs { shell: vec![shell], agent: vec!["claude".into(), "--permission-mode".into(), "auto".into()], claude };
+    let claude = Claude { program: "claude".into(), home: env::home_dir().ok_or("no home directory")? };
+    let programs = Programs { shell: vec![shell], claude };
     Ok(workit_server::serve(home, programs)?)
 }
