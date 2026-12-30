@@ -20,7 +20,6 @@ use tokio::net::{UnixListener, UnixStream};
 use tokio::sync::oneshot;
 use workit_protocol::{Ask, Input, Reply, Request, decode, encode};
 
-use workit_core::document::Reference;
 use workit_core::{Actor, SandboxId};
 
 use crate::sandbox::{Programs, Terminals};
@@ -154,32 +153,32 @@ fn try_answer(workit: &mut Workit, caller: Option<SandboxId>, ask: Ask) -> Resul
     match ask {
         Ask::Projects => workit.projects().map(Reply::Projects),
         Ask::AddProject(project) => workit.add_project(&project.name, &project.url).map(done),
-        Ask::New { title, project } => workit.create(title, &project).map(|id| Reply::Created(id.to_string())),
+        Ask::New { title, project } => workit.create(title, &project).map(Reply::Created),
         Ask::Works => workit.works().map(Reply::Works),
-        Ask::Show { work, at } => workit.show(&work.as_str().into(), at).map(|work| Reply::Work(Box::new(work))),
-        Ask::Revisions { work } => workit.revisions(&work.as_str().into()).map(Reply::Revisions),
-        Ask::Neighbors { work } => workit.neighbors(&work.as_str().into()).map(Reply::Neighbors),
+        Ask::Show { work, at } => workit.show(&work, at).map(|work| Reply::Work(Box::new(work))),
+        Ask::Revisions { work } => workit.revisions(&work).map(Reply::Revisions),
+        Ask::Neighbors { work } => workit.neighbors(&work).map(Reply::Neighbors),
         Ask::Overview => workit.overview().map(Reply::Overview),
         Ask::Search { query } => workit.search(&query).map(Reply::Found),
-        Ask::Edit { work, edit } => workit.edit(actor(caller), work.as_str().into(), *edit).map(done),
-        Ask::Watch { work, url } => workit.watch(work.as_str().into(), &url).map(|thread| Reply::Watching(thread.to_string())),
-        Ask::Unwatch { work, url } => workit.unwatch(work.as_str().into(), &url).map(done),
-        Ask::Changes { work } => workit.changed(&work.as_str().into()).map(Reply::Changes),
-        Ask::Document { work, name } => workit.document(&reference(&work, &name)?).map(Reply::Document),
-        Ask::WriteDocument { work, name, text } => workit.write_document(actor(caller), reference(&work, &name)?, text).map(done),
-        Ask::DeleteDocument { work, name } => workit.delete_document(actor(caller), reference(&work, &name)?).map(done),
+        Ask::Edit { work, edit } => workit.edit(actor(caller), work, *edit).map(done),
+        Ask::Watch { work, url } => workit.watch(work, &url).map(|thread| Reply::Watching(thread.to_string())),
+        Ask::Unwatch { work, url } => workit.unwatch(work, &url).map(done),
+        Ask::Changes { work } => workit.changed(&work).map(Reply::Changes),
+        Ask::Document(document) => workit.document(&document).map(Reply::Document),
+        Ask::WriteDocument { document, text } => workit.write_document(actor(caller), document, text).map(done),
+        Ask::DeleteDocument(document) => workit.delete_document(actor(caller), document).map(done),
         Ask::Me => workit.place(caller).map(Reply::Place),
-        Ask::Doctor => Ok(Reply::Needs(doctor::examine())),
-        Ask::Poke { sandbox, message } => workit.pass_on(caller, &sandbox.as_str().into(), &message).map(done),
-        Ask::Launch { agent } => workit.launch(agent.as_str().into()).map(opened),
-        Ask::Stop { agent } => workit.stop(agent.as_str().into()).map(done),
-        Ask::Release { work } => workit.release(work.as_str().into()).map(done),
-        Ask::Dismiss { work } => workit.dismiss(work.as_str().into()).map(done),
-        Ask::OpenShell { work } => workit.open_shell(work.as_str().into()).map(opened),
-        Ask::Brief { work } => workit.brief(&work.as_str().into()).map(Reply::Brief),
-        Ask::Peek { sandbox } => workit.peek(&sandbox.as_str().into()).map(Reply::Screen),
-        Ask::Screen { sandbox, cols, rows, since } => workit.screen(&sandbox.as_str().into(), cols, rows, since).map(Reply::View),
-        Ask::Send { sandbox, input } => workit.send(&sandbox.as_str().into(), input).map(done),
+        Ask::Doctor => Ok(Reply::Needs(doctor::examine(workit.accounts()))),
+        Ask::Poke { sandbox, message } => workit.pass_on(caller, &sandbox, &message).map(done),
+        Ask::Launch { workspace, account } => workit.launch(workspace, account).map(opened),
+        Ask::Stop { workspace } => workit.stop(workspace).map(done),
+        Ask::Release { work } => workit.release(work).map(done),
+        Ask::Dismiss { work } => workit.dismiss(work).map(done),
+        Ask::OpenShell { work } => workit.open_shell(work).map(opened),
+        Ask::Brief { work } => workit.brief(&work).map(Reply::Brief),
+        Ask::Peek { sandbox } => workit.peek(&sandbox).map(Reply::Screen),
+        Ask::Screen { sandbox, cols, rows, since } => workit.screen(&sandbox, cols, rows, since).map(Reply::View),
+        Ask::Send { sandbox, input } => workit.send(&sandbox, input).map(done),
     }
 }
 
@@ -187,12 +186,8 @@ fn actor(caller: Option<SandboxId>) -> Actor {
     caller.map_or(Actor::Outside, Actor::Inside)
 }
 
-fn reference(work: &str, name: &str) -> Result<Reference, Error> {
-    Ok(Reference { work: work.into(), name: name.parse()? })
-}
-
 fn opened(sandbox: SandboxId) -> Reply {
-    Reply::Opened { sandbox: sandbox.to_string() }
+    Reply::Opened { sandbox }
 }
 
 /// Answers the connection's requests until the client closes it.
@@ -241,7 +236,6 @@ async fn at_terminal(terminals: &Terminals, inbox: &Sender<Event>, ask: Ask) -> 
         Ask::Send { sandbox, input } => (sandbox, Reach::Send(input)),
         ask => return Err(ask),
     };
-    let sandbox = SandboxId::from(sandbox.as_str());
     let Some(terminal) = terminals.lock().unwrap().get(&sandbox).cloned() else {
         return Ok(Reply::Refused(format!("sandbox {sandbox} is not open")));
     };

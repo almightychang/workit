@@ -4,7 +4,9 @@
 //! the next: the CLI sends one, the TUI keeps asking.
 
 pub use workit_core::watch::{Change, Checks, State as ThreadState};
+use workit_core::document::Reference;
 use workit_core::work::Status;
+use workit_core::{Account, SandboxId, SessionId, WorkId, Workspace};
 use std::fs::File;
 use std::hash::{DefaultHasher, Hasher};
 use std::io::{self, Read, Write};
@@ -61,29 +63,29 @@ pub enum Ask {
     /// Every Work, by project, then status, then age: `Reply::Works`.
     Works,
     /// A Work as it is, or as its revision `at` left it: `Reply::Work`.
-    Show { work: String, at: Option<u32> },
+    Show { work: WorkId, at: Option<u32> },
     /// A Work's revisions, oldest first: `Reply::Revisions`.
-    Revisions { work: String },
+    Revisions { work: WorkId },
     /// The Works related to one either way: `Reply::Neighbors`.
-    Neighbors { work: String },
+    Neighbors { work: WorkId },
     /// The Desk and every Work, for the screens: `Reply::Overview`.
     Overview,
     /// The Works a person's words find: `Reply::Found`.
     Search { query: String },
     /// Changes a Work: `Reply::Done`.
-    Edit { work: String, edit: Box<Edit> },
+    Edit { work: WorkId, edit: Box<Edit> },
     /// Has a Work watch the issue or pull request at the URL:
     /// `Reply::Watching`.
-    Watch { work: String, url: String },
-    Unwatch { work: String, url: String },
+    Watch { work: WorkId, url: String },
+    Unwatch { work: WorkId, url: String },
     /// What changed on the threads a Work watches, oldest first:
     /// `Reply::Changes`.
-    Changes { work: String },
+    Changes { work: WorkId },
     /// A Work's document: `Reply::Document`.
-    Document { work: String, name: String },
+    Document(Reference),
     /// Keeps the text as a Work's document, in place of what it held.
-    WriteDocument { work: String, name: String, text: Vec<u8> },
-    DeleteDocument { work: String, name: String },
+    WriteDocument { document: Reference, text: Vec<u8> },
+    DeleteDocument(Reference),
     /// Where whoever asks runs, refused outside every sandbox:
     /// `Reply::Place`.
     Me,
@@ -92,31 +94,31 @@ pub enum Ask {
     Doctor,
     /// Pastes a message into a sandbox and presses Enter, naming whoever
     /// asks above it.
-    Poke { sandbox: String, message: String },
-    /// Runs an agent, a Work's by its id or `desk`, resuming its
-    /// conversation: `Reply::Opened`.
-    Launch { agent: String },
-    /// Ends an agent, keeping its conversation and a Work's workspace:
-    /// `Reply::Done`.
-    Stop { agent: String },
+    Poke { sandbox: SandboxId, message: String },
+    /// Runs the workspace's agent, resuming its conversation, or beginning
+    /// one on the account: `Reply::Opened`.
+    Launch { workspace: Workspace, account: Option<Account> },
+    /// Ends the workspace's agent, keeping its conversation and a Work's
+    /// workspace: `Reply::Done`.
+    Stop { workspace: Workspace },
     /// Ends a Work's workspace, keeping its branch; refused while the
     /// workspace holds uncommitted changes: `Reply::Done`.
-    Release { work: String },
+    Release { work: WorkId },
     /// A person took the Work out of the Inbox: `Reply::Done`.
-    Dismiss { work: String },
+    Dismiss { work: WorkId },
     /// Opens a person's shell in the Work's workspace: `Reply::Opened`.
-    OpenShell { work: String },
+    OpenShell { work: WorkId },
     /// A Work's brief and its documents for a person to read: `Reply::Brief`.
-    Brief { work: String },
+    Brief { work: WorkId },
     /// A sandbox's screen as it is, read without a person seeing it:
     /// `Reply::Screen`.
-    Peek { sandbox: String },
+    Peek { sandbox: SandboxId },
     /// A sandbox's screen at this size as a person sees it, and what its
     /// program did after `since`; nothing of that on a first look:
     /// `Reply::View`.
-    Screen { sandbox: String, cols: u16, rows: u16, since: Option<u64> },
+    Screen { sandbox: SandboxId, cols: u16, rows: u16, since: Option<u64> },
     /// What a person does to a sandbox: `Reply::Done`.
-    Send { sandbox: String, input: Input },
+    Send { sandbox: SandboxId, input: Input },
 }
 
 /// What to set of a Work; what is none stays as it is.
@@ -127,9 +129,9 @@ pub struct Edit {
     pub project: Option<String>,
     pub title: Option<String>,
     /// The Works it waits for, in place of those it did.
-    pub blocked_by: Option<Vec<String>>,
+    pub blocked_by: Option<Vec<WorkId>>,
     /// The Works it came from, in place of those before.
-    pub derives_from: Option<Vec<String>>,
+    pub derives_from: Option<Vec<WorkId>>,
     pub brief: Option<String>,
 }
 
@@ -228,7 +230,7 @@ pub enum MouseButton {
 pub enum Reply {
     Projects(Vec<Project>),
     /// The new Work's id.
-    Created(String),
+    Created(WorkId),
     Works(Vec<Listed>),
     Work(Box<Work>),
     Revisions(Vec<Revision>),
@@ -241,8 +243,8 @@ pub enum Reply {
     Needs(Vec<Need>),
     Overview(Overview),
     /// The ids of the Works found, in no order.
-    Found(Vec<String>),
-    Opened { sandbox: String },
+    Found(Vec<WorkId>),
+    Opened { sandbox: SandboxId },
     Screen(Frame),
     View(View),
     Brief(Brief),
@@ -299,7 +301,7 @@ pub struct Project {
 /// A Work among all of them.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Listed {
-    pub id: String,
+    pub id: WorkId,
     pub project: String,
     pub status: Status,
     pub title: String,
@@ -315,8 +317,8 @@ pub struct Work {
     pub status: Status,
     pub project: String,
     pub created: String,
-    pub blocked_by: Vec<String>,
-    pub derives_from: Vec<String>,
+    pub blocked_by: Vec<WorkId>,
+    pub derives_from: Vec<WorkId>,
     pub title: String,
     /// Markdown.
     pub body: String,
@@ -327,9 +329,11 @@ pub struct Work {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Now {
     /// The sandbox its agent runs in.
-    pub agent: Option<String>,
+    pub agent: Option<SandboxId>,
+    /// The account its agent's conversation is held on, once started.
+    pub account: Option<Account>,
     /// The sandboxes of a person's shells.
-    pub shells: Vec<String>,
+    pub shells: Vec<SandboxId>,
     pub threads: Vec<Thread>,
     pub documents: Vec<Kept>,
 }
@@ -355,7 +359,7 @@ pub struct Revision {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Neighbor {
     pub link: Link,
-    pub id: String,
+    pub id: WorkId,
     pub status: Status,
     pub title: String,
 }
@@ -383,11 +387,12 @@ pub struct Changed {
 /// The sandbox a process runs in.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Place {
-    pub sandbox: String,
-    /// The Work it is of; none for the Desk.
-    pub work: Option<String>,
+    pub sandbox: SandboxId,
+    pub workspace: Workspace,
+    /// The account of the agent in it; none in a person's shell.
+    pub account: Option<Account>,
     /// The conversation of the agent in it; none in a person's shell.
-    pub session: Option<String>,
+    pub session: Option<SessionId>,
 }
 
 /// Something workit needs, whether the machine has it, and how to get it.
@@ -403,22 +408,22 @@ pub struct Need {
 /// A Work as the screens show it.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Line {
-    pub id: String,
+    pub id: WorkId,
     pub project: String,
     pub status: Status,
     pub title: String,
     /// A Work it is blocked by is not finished.
     pub blocked: bool,
     /// The Works it waits for.
-    pub blocked_by: Vec<String>,
+    pub blocked_by: Vec<WorkId>,
     /// The Works it came out of.
-    pub derives_from: Vec<String>,
-    pub workspace: Option<Workspace>,
+    pub derives_from: Vec<WorkId>,
+    pub workspace: Option<Usage>,
     /// An agent conversation was started, so launching resumes it.
     pub conversation: bool,
     pub agent: Option<Agent>,
     /// The sandboxes of a person's shells open in its workspace.
-    pub shells: Vec<String>,
+    pub shells: Vec<SandboxId>,
     /// What a person is to check on it, if anything.
     pub inbox: Option<Notice>,
     /// The issues and pull requests it watches.
@@ -449,10 +454,10 @@ pub struct Notice {
     pub updates: Vec<(String, Change)>,
 }
 
-/// What a Work's workspace holds, as last measured; a measure is none until
+/// What a Work's workspace uses, as last measured; a measure is none until
 /// taken.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct Workspace {
+pub struct Usage {
     pub sandboxes: u16,
     /// Percent of one CPU its sandboxes used lately.
     pub cpu: Option<u16>,
@@ -465,9 +470,9 @@ pub struct Workspace {
 /// The Work's running agent.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Agent {
-    pub sandbox: String,
-    /// The program run as the agent, such as claude.
-    pub program: String,
+    pub sandbox: SandboxId,
+    /// The account it works on, such as `claude`.
+    pub account: Account,
     /// Seconds since it started.
     pub running: u64,
     /// What it last reported; none until it does.

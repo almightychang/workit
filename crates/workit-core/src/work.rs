@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 
-use crate::{Agent, Program, ProjectId, Refused, SandboxId, State, WorkId, project, refused, workspace};
+use crate::{ProjectId, Refused, SandboxId, State, WorkId, project, refused, workspace};
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Work {
@@ -22,7 +22,7 @@ impl Work {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 /// Where a Work is, as a person treats it: not wanted yet, meant to be done,
 /// being done, sent out and waiting for an answer, or done.
@@ -55,7 +55,7 @@ pub enum Relation {
     DerivesFrom(WorkId),
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum RelationKind {
     BlockedBy,
@@ -66,6 +66,14 @@ serde_plain::derive_display_from_serialize!(RelationKind);
 
 impl RelationKind {
     pub const ALL: [RelationKind; 2] = [RelationKind::BlockedBy, RelationKind::DerivesFrom];
+
+    /// The relation of this kind to the target.
+    pub fn to(self, target: WorkId) -> Relation {
+        match self {
+            RelationKind::BlockedBy => Relation::BlockedBy(target),
+            RelationKind::DerivesFrom => Relation::DerivesFrom(target),
+        }
+    }
 }
 
 impl Relation {
@@ -135,14 +143,14 @@ pub fn move_on(state: &mut State, id: &WorkId, from: &[Status], to: Status) -> R
 /// may change it.
 pub(crate) fn check_changer(state: &State, actor: &Actor, id: &WorkId) -> Result<(), Refused> {
     state.work(id)?;
-    if !state.is_idle(&Agent::Work(id.clone())) && !is_inside(state, actor, id) && *actor != Actor::System {
+    if state.is_running(id) && !is_inside(state, actor, id) && *actor != Actor::System {
         return Err(refused!("{id}'s agent is running; change it from one of its sandboxes"));
     }
     Ok(())
 }
 
 fn is_inside(state: &State, actor: &Actor, id: &WorkId) -> bool {
-    matches!(actor, Actor::Inside(sandbox) if state.program_in(sandbox).as_ref().and_then(Program::work) == Some(id))
+    matches!(actor, Actor::Inside(sandbox) if state.program_in(sandbox).is_some_and(|program| state.workspace_of(&program).work() == Some(id)))
 }
 
 /// Takes the Work as long as every relation leads to a Work and none leads

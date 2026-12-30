@@ -11,8 +11,8 @@ use portable_pty::CommandBuilder;
 
 use crate::Error;
 use crate::event::{Ended, Event};
-use workit_agent::{Access, Claude, Opening};
-use workit_core::{Agent, Program, SandboxId, State};
+use workit_agent::{Access, Accounts, Opening, TerminalAgent};
+use workit_core::{Agent, SandboxId, Workspace};
 use crate::terminal::{Handle, Terminal};
 use crate::usage;
 
@@ -27,34 +27,26 @@ const WELCOME: &str = include_str!("welcome.md");
 /// What the Desk is told on every launch, and by `workit me`.
 pub const DESK_GUIDE: &str = include_str!("desk.md");
 
-/// What sandboxes run: a person's shell, or the agent on a session.
+/// What sandboxes run: a person's shell, or an agent on an account.
 pub struct Programs {
     pub shell: Vec<String>,
-    pub claude: Claude,
+    pub accounts: Accounts,
 }
 
-impl Programs {
-    /// The command line for a program a request started in `folder`: the
-    /// shell, or the agent on its conversation, resumed if it was started
-    /// before and its transcript was saved. An agent given `first` reads it
-    /// before anything else; on a new conversation, given nothing, a Work's
-    /// agent prepares to discuss its Work, and the Desk with no project yet
-    /// greets the person.
-    pub fn command(&self, before: &State, after: &State, program: &Program, folder: &str, first: Option<&str>) -> Vec<String> {
-        let Program::Agent(agent) = program else { return self.shell.clone() };
-        let session = &after.sessions[agent];
-        let resumed = before.sessions.contains_key(agent) && self.claude.has_conversation(folder, session);
-        let guide = match agent {
-            Agent::Work(id) => GUIDE.replace("{work}", &id.to_string()),
-            Agent::Desk => DESK_GUIDE.into(),
-        };
-        let start = match agent {
-            Agent::Work(id) if !resumed => Some(START.replace("{work}", &id.to_string())),
-            Agent::Desk if !resumed && after.projects.is_empty() => Some(WELCOME.into()),
-            _ => None,
-        };
-        self.claude.terminal(&Opening { session, resumed, guide: &guide, first: first.or(start.as_deref()) })
-    }
+/// The command line that has the agent go on with its conversation in
+/// `folder`, resumed if it was `begun` before and its transcript was saved.
+/// Given `first`, it reads that before anything else; on a new conversation,
+/// given nothing, a Work's agent prepares to discuss its Work, and the Desk's
+/// with no project yet greets the person.
+pub fn conversation(terminal_agent: &dyn TerminalAgent, agent: &Agent, begun: bool, no_project: bool, folder: &str, first: Option<&str>) -> Vec<String> {
+    let session = &agent.session;
+    let resumed = begun && terminal_agent.has_conversation(folder, session);
+    let (guide, start) = match &agent.workspace {
+        Workspace::Work(id) => (GUIDE.replace("{work}", &id.to_string()), Some(START.replace("{work}", &id.to_string()))),
+        Workspace::Desk => (DESK_GUIDE.into(), no_project.then(|| WELCOME.into())),
+    };
+    let start = start.filter(|_| !resumed);
+    terminal_agent.command_line(&Opening { session, resumed, guide: &guide, first: first.or(start.as_deref()) })
 }
 
 /// What a sandbox may write: its folder, a Work's workspace or the Desk's;
@@ -182,7 +174,10 @@ fn bwrap(sandbox: &SandboxId, mounts: &Mounts, access: &Access, program: &[Strin
     command.args(["--setenv", "PATH", &path_with_workit()]);
     command.args(["--setenv", "CARGO_TARGET_DIR", &format!("{workspace}/target")]);
     for (variable, value) in &access.environment {
-        command.args(["--setenv", variable, value]);
+        match value {
+            Some(value) => command.args(["--setenv", variable, value]),
+            None => command.args(["--unsetenv", variable]),
+        };
     }
     command.args(["--setenv", "TERM_PROGRAM", "ghostty"]);
     command.args(["--setenv", "TERM", "xterm-256color", "--"]);

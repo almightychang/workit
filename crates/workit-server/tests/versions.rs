@@ -44,8 +44,8 @@ fn the_screens_list_the_most_recently_changed_work_first() {
     }
     apply(&mut workit, &older, Status::Queued, "changed last");
 
-    let order: Vec<String> = workit.overview().unwrap().works.into_iter().map(|line| line.id).collect();
-    assert_eq!(order, [older.to_string(), newer.to_string()]);
+    let order: Vec<WorkId> = workit.overview().unwrap().works.into_iter().map(|line| line.id).collect();
+    assert_eq!(order, [older, newer]);
 }
 
 #[test]
@@ -59,7 +59,7 @@ fn an_edit_sets_what_it_gives_and_keeps_the_rest_or_changes_nothing() {
     }
     let mut edit = |edit| workit.edit(Actor::Outside, id.clone(), edit).map_err(|error| error.to_string());
 
-    edit(Edit { blocked_by: Some(vec![blocker.to_string()]), ..Edit::default() }).unwrap();
+    edit(Edit { blocked_by: Some(vec![blocker.clone()]), ..Edit::default() }).unwrap();
     edit(Edit { status: Some(Status::Queued), title: Some("renamed".into()), ..Edit::default() }).unwrap();
     assert_eq!(edit(Edit { title: Some("two\nlines".into()), ..Edit::default() }), Err("a title is one line".into()));
     assert_eq!(edit(Edit { project: Some("other".into()), ..Edit::default() }), Err("no project named other".into()));

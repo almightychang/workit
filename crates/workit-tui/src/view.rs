@@ -13,7 +13,8 @@ use ratatui::widgets::{
     Block, BorderType, Cell, Clear, Padding, Paragraph, Row, Scrollbar, ScrollbarOrientation, ScrollbarState, Table, TableState, Tabs, Wrap,
 };
 use workit_core::work::Status;
-use workit_protocol::{Checks, Frame, Limit, Line, Thread, ThreadState, Workspace, ordered};
+use workit_core::{SandboxId, WorkId, Workspace};
+use workit_protocol::{Checks, Frame, Limit, Line, Thread, ThreadState, Usage, ordered};
 
 use crate::app::{App, Attention, COLUMNS, Details, Front, Interaction, OPEN, Page, Tab, attention};
 use crate::landing;
@@ -38,7 +39,7 @@ const SIDEBAR: u16 = 24;
 /// shell in it.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Spot {
-    Sandbox(String),
+    Sandbox(SandboxId),
     NewShell,
 }
 
@@ -97,7 +98,7 @@ pub fn draw(screen: &mut Screen, app: &App, tick: usize) {
                 ask_to_pause(screen, line);
             }
         }
-        Front::Sandbox(inside) if inside.work.is_none() => draw_desk(screen, app, inside, tick),
+        Front::Sandbox(inside) if inside.workspace == Workspace::Desk => draw_desk(screen, app, inside, tick),
         Front::Sandbox(inside) => draw_interacting(screen, app, inside, tick),
     }
 }
@@ -290,7 +291,7 @@ fn ask_to_pause(screen: &mut Screen, line: &Line) {
 }
 
 /// The Work whose row is under the pointer.
-pub fn work_at(app: &App, area: Rect, column: u16, row: u16) -> Option<String> {
+pub fn work_at(app: &App, area: Rect, column: u16, row: u16) -> Option<WorkId> {
     let [_, body, _] = areas(area);
     let at = Position { x: column, y: row };
     let layout = layout(app, body);
@@ -309,7 +310,7 @@ pub fn status_at(app: &App, area: Rect, column: u16, row: u16) -> Option<Status>
 }
 
 /// The Work whose own row is under the pointer, in an open list.
-pub fn row_at(app: &App, area: Rect, column: u16, row: u16) -> Option<String> {
+pub fn row_at(app: &App, area: Rect, column: u16, row: u16) -> Option<WorkId> {
     let [_, body, _] = areas(area);
     layout(app, body).panels.iter().find_map(|panel| panel.line_at(Position { x: column, y: row })).map(|line| line.id.clone())
 }
@@ -331,7 +332,7 @@ pub fn sandbox_area(app: &App, screen: Rect) -> Rect {
 
 /// The box around a Work's sandbox: right of the sidebar, above the bottom line.
 fn sandbox_box(app: &App, screen: Rect) -> Rect {
-    let side = if app.interaction().is_some_and(|inside| inside.work.is_some()) { SIDEBAR.min(screen.width) } else { 0 };
+    let side = if app.interaction().is_some_and(|inside| inside.workspace != Workspace::Desk) { SIDEBAR.min(screen.width) } else { 0 };
     Rect { x: screen.x + side, width: screen.width - side, height: screen.height.saturating_sub(1), ..screen }
 }
 
@@ -348,13 +349,13 @@ fn sidebar(app: &App, screen: Rect) -> (Rect, Vec<(Rect, Spot)>) {
 
 /// The sidebar's spot at a cell, if the cell is on one.
 pub fn spot_at(app: &App, screen: Rect, column: u16, row: u16) -> Option<Spot> {
-    app.interaction()?.work.as_ref()?;
+    app.interaction()?.workspace.work()?;
     let (_, rows) = sidebar(app, screen);
     rows.into_iter().find(|(row_area, _)| row_area.contains(Position { x: column, y: row })).map(|(_, spot)| spot)
 }
 
 fn layout<'a>(app: &'a App, body: Rect) -> Layout<'a> {
-    let selected = app.search().map_or(&app.cursor, |search| &search.cursor).selected.as_deref();
+    let selected = app.search().map_or(&app.cursor, |search| &search.cursor).selected.as_ref();
     let panel = |list: &'static List, name: &str, icon: Option<Span<'static>>, lines: Vec<&'a Line>, area: Rect| {
         let mut panel = Panel::new(list, name, icon, lines, selected, area);
         let widths = list.widths(panel.rows());
@@ -391,8 +392,8 @@ fn layout<'a>(app: &'a App, body: Rect) -> Layout<'a> {
 }
 
 impl<'a> Panel<'a> {
-    fn new(list: &'static List, name: &str, icon: Option<Span<'static>>, lines: Vec<&'a Line>, selected: Option<&str>, area: Rect) -> Panel<'a> {
-        let selected = lines.iter().position(|line| Some(line.id.as_str()) == selected);
+    fn new(list: &'static List, name: &str, icon: Option<Span<'static>>, lines: Vec<&'a Line>, selected: Option<&WorkId>, area: Rect) -> Panel<'a> {
+        let selected = lines.iter().position(|line| Some(&line.id) == selected);
         let heading = if selected.is_some() { bold(Color::Cyan) } else { bold(Color::Blue) };
         let mut title = vec![Span::raw(" ")];
         title.extend(icon.map(|icon| [icon, Span::raw(" ")]).into_iter().flatten());
@@ -544,7 +545,7 @@ fn until(seconds: u64) -> String {
 
 /// The Work's id, the name the CLI, briefs and Notes call it by.
 pub(crate) fn work_id(line: &Line) -> Span<'static> {
-    Span::styled(line.id.clone(), DIM)
+    Span::styled(line.id.to_string(), DIM)
 }
 
 /// The Work's id and title, as a box's title.
@@ -572,8 +573,8 @@ fn bold(color: Color) -> Style {
 
 /// The views as tabs, then the Desk and what the workspaces take.
 fn draw_header(screen: &mut Screen, app: &App, tick: usize, area: Rect) {
-    let workspaces: Vec<&Workspace> = app.lines.iter().filter_map(|line| line.workspace.as_ref()).collect();
-    let total = |of: fn(&Workspace) -> Option<u64>| bytes(workspaces.iter().filter_map(|workspace| of(workspace)).reduce(|a, b| a + b));
+    let workspaces: Vec<&Usage> = app.lines.iter().filter_map(|line| line.workspace.as_ref()).collect();
+    let total = |of: fn(&Usage) -> Option<u64>| bytes(workspaces.iter().filter_map(|workspace| of(workspace)).reduce(|a, b| a + b));
     let sandboxes: u16 = workspaces.iter().map(|workspace| workspace.sandboxes).sum();
     let status = Text::styled(format!("workspaces {}  sandboxes {sandboxes}  mem {}  disk {}", workspaces.len(), total(|w| w.memory), total(|w| w.disk)), DIM);
     let desk = Text::from(vec![icon(attention(app.desk.as_ref()), tick), Span::raw(" [Space] Desk")]);
@@ -664,11 +665,11 @@ fn draw_sidebar(screen: &mut Screen, app: &App, inside: &Interaction, line: &Lin
     let (area, rows) = sidebar(app, screen.area());
     let block = Block::bordered().border_type(BorderType::Rounded).border_style(DIM).title(Text::from(vec![Span::raw(" "), work_id(line), Span::raw(" ")]));
     screen.render_widget(block, area);
-    let agent = line.agent.as_ref().map(|agent| agent.sandbox.as_str());
+    let agent = line.agent.as_ref().map(|agent| &agent.sandbox);
     for (row, spot) in rows {
         let here = matches!(&spot, Spot::Sandbox(sandbox) if sandbox == &inside.sandbox);
         let text = match &spot {
-            Spot::Sandbox(sandbox) if Some(sandbox.as_str()) == agent => Text::from(vec![icon(attention(line.agent.as_ref()), tick), Span::raw(format!(" agent  {sandbox}"))]),
+            Spot::Sandbox(sandbox) if Some(sandbox) == agent => Text::from(vec![icon(attention(line.agent.as_ref()), tick), Span::raw(format!(" agent  {sandbox}"))]),
             Spot::Sandbox(sandbox) => Text::raw(format!("$ shell  {sandbox}")),
             Spot::NewShell => Text::styled("+ shell", DIM),
         };
@@ -800,7 +801,7 @@ mod tests {
     fn a_works_sandboxes_sit_left_of_the_one_a_person_interacts_with_and_are_clicked_to() {
         let mut app = app();
         app.lines.iter_mut().find(|line| line.id == "long").unwrap().shells = vec!["s1".into()];
-        app.enter("s1".into(), Some("long".into()));
+        app.enter("s1".into(), Workspace::Work("long".into()));
         let buffer = drawn(&app);
         let (_, agent) = find(&buffer, " agent  x-long").unwrap();
         let (x, shell) = find(&buffer, "$ shell  s1").unwrap();
@@ -861,7 +862,7 @@ mod tests {
         let (x, y) = find(&buffer, "proj").unwrap();
         assert_eq!(find(&buffer, "#12 ✗  #13 ⇡"), Some((x, y + 1)));
         assert_eq!(find(&buffer, "#1400 ✓  #15"), Some((x, y + 2)));
-        assert_eq!(work_at(&app, SCREEN, x, y + 2).as_deref(), Some("long"), "the row is as tall as its marks");
+        assert_eq!(work_at(&app, SCREEN, x, y + 2).as_ref().map(WorkId::as_str), Some("long"), "the row is as tall as its marks");
     }
 
     #[test]
@@ -934,8 +935,8 @@ mod tests {
 
         let (_, long) = find(&buffer, "long").unwrap();
         assert!(long > y + 2, "the next row comes after the opened one");
-        assert_eq!(work_at(&app, SCREEN, x, y + 2).as_deref(), Some("short"));
-        assert_eq!(work_at(&app, SCREEN, x, long).as_deref(), Some("long"));
+        assert_eq!(work_at(&app, SCREEN, x, y + 2).as_ref().map(WorkId::as_str), Some("short"));
+        assert_eq!(work_at(&app, SCREEN, x, long).as_ref().map(WorkId::as_str), Some("long"));
     }
 
     #[test]
@@ -1041,9 +1042,9 @@ mod tests {
         app.update(Input::Tab(Tab::Works));
         let buffer = drawn(&app);
         let (x, y) = find(&buffer, "p todo").unwrap();
-        assert_eq!(work_at(&app, SCREEN, x + 3, y).as_deref(), Some("todo"));
+        assert_eq!(work_at(&app, SCREEN, x + 3, y).as_ref().map(WorkId::as_str), Some("todo"));
         let (x, y) = find(&buffer, "◕").unwrap();
-        assert_eq!(work_at(&app, SCREEN, x, y).as_deref(), Some("short"), "the folded outbound column opens at its first Work");
+        assert_eq!(work_at(&app, SCREEN, x, y).as_ref().map(WorkId::as_str), Some("short"), "the folded outbound column opens at its first Work");
         let (x, y) = find(&buffer, "●").unwrap();
         assert_eq!(work_at(&app, SCREEN, x, y), None, "the folded done column holds no Work");
     }
@@ -1086,7 +1087,7 @@ mod tests {
         assert!(find(&buffer, "○ todo").is_some() && find(&buffer, "◔ long").is_none());
         assert!(find(&buffer, "[↑↓] pick  [Enter] go  [Esc] cancel").is_some());
         assert_eq!(short, query + 2);
-        assert_eq!(work_at(&app, SCREEN, short_x, short).as_deref(), Some("short"));
+        assert_eq!(work_at(&app, SCREEN, short_x, short).as_ref().map(WorkId::as_str), Some("short"));
         assert_eq!(work_at(&app, SCREEN, x, query), None, "the query is no result");
 
         app.receive(Ask::Search { query: "병목 dex".into() }, Reply::Found(Vec::new()));

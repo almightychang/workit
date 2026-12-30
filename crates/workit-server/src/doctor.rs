@@ -4,14 +4,16 @@
 
 use std::env;
 
+use workit_agent::{Accounts, Harness};
 use workit_protocol::Need;
 
 /// Each need, and whether this machine meets it.
-pub fn examine() -> Vec<Need> {
+pub fn examine(accounts: &Accounts) -> Vec<Need> {
+    let agent = accounts.own_agent(Harness::DEFAULT);
     let need = |what: &str, met, blocks, fix: &str| Need { what: what.into(), fix: fix.into(), blocks, met };
     vec![
         need("bwrap", on_path("bwrap"), true, "install bubblewrap with your package manager"),
-        need("claude", on_path("claude"), true, "install Claude Code: npm install -g @anthropic-ai/claude-code"),
+        need(agent.program(), on_path(agent.program()), true, agent.install_hint()),
         need("GitHub or GitLab token", workit_forge::signed_in(), false, "run `gh auth login` or set GITLAB_TOKEN to watch private repositories"),
     ]
 }

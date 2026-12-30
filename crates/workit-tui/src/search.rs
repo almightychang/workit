@@ -2,6 +2,7 @@
 //! server last found for it, and the one the cursor is on. It leaves the
 //! list it was opened over as it was.
 
+use workit_core::WorkId;
 use workit_protocol::Line;
 
 use crate::cursor::Cursor;
@@ -17,7 +18,7 @@ pub struct Search {
 #[derive(Debug, PartialEq)]
 struct Found {
     query: String,
-    works: Vec<String>,
+    works: Vec<WorkId>,
 }
 
 impl Search {
@@ -39,8 +40,8 @@ impl Search {
     }
 
     /// The Work the cursor is on, once the results are the query's.
-    pub fn chosen(&self) -> Option<&str> {
-        self.cursor.selected.as_deref().filter(|_| self.answered())
+    pub fn chosen(&self) -> Option<&WorkId> {
+        self.cursor.selected.as_ref().filter(|_| self.answered())
     }
 
     /// Adds typed or pasted text, which stays on one line.
@@ -57,7 +58,7 @@ impl Search {
 
     /// Takes in what the server found, unless it is for a query since
     /// changed; the cursor goes to the top of a new query's results.
-    pub fn receive(&mut self, query: String, works: Vec<String>, lines: &[Line]) {
+    pub fn receive(&mut self, query: String, works: Vec<WorkId>, lines: &[Line]) {
         if self.asks() != Some(&query) {
             return;
         }

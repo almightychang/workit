@@ -61,7 +61,7 @@ pub(crate) static AGENTS: List = List {
         ID,
         PROJECT,
         TITLE,
-        left(8, "agent", |row| Lines::raw(row.line.agent.as_ref().map_or("-".into(), |agent| agent.program.clone()))),
+        left(11, "account", |row| Lines::raw(row.line.agent.as_ref().map_or("-".into(), |agent| agent.account.to_string()))),
         right(3, "sbx", |row| Lines::raw(row.line.workspace.as_ref().map_or(0, |workspace| workspace.sandboxes).to_string())),
         right(5, "up", |row| Lines::raw(row.line.agent.as_ref().map_or("-".into(), |agent| ago(agent.running)))),
         right(5, "cpu", |row| Lines::raw(row.line.workspace.as_ref().and_then(|workspace| workspace.cpu).map_or("-".into(), |cpu| format!("{cpu}%")))),

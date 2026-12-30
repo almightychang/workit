@@ -1,28 +1,31 @@
-//! Keeps the state in SQLite. Tables follow the core's state, constraints
-//! hold what spec/work.qnt and spec/relations.qnt require of it, and a
-//! request writes only the rows its action changed. Every change to a Work
-//! is kept as a version, its facts and text whole, and never removed; the
-//! latest is its current text. The core never reads texts, so a request
-//! reads none and writes only the version it is given. The Desk's
-//! conversation and sandbox have a row of their own, apart from the Works'
-//! whose keys must name a Work. What changed on a watched thread is kept like
-//! a version: added, never removed. A Work's documents are kept as they were
-//! last written: a request that writes one carries its text, and one the
-//! state drops is deleted.
+//! Keeps the state in SQLite. Tables follow the core's state, each a `Row`
+//! whose fields are its columns; constraints hold what spec/work.qnt and
+//! spec/relations.qnt require of it, and a request writes only the rows its
+//! action changed. Every change to a Work is kept as a version, its facts and
+//! text whole, and never removed; the latest is its current text. The core
+//! never reads texts, so a request reads none and writes only the version it
+//! is given. What changed on a watched thread is kept like a version: added,
+//! never removed. A Work's documents are kept as they were last written: a
+//! request that writes one carries its text, and one the state drops is
+//! deleted.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
+use std::hash::Hash;
 use std::path::Path;
 
 use crate::action::Record;
 use crate::{Action, Error};
 use jiff::Timestamp;
 use jiff::civil::Date;
-use rusqlite::{Connection, OptionalExtension, Row, Transaction, TransactionBehavior, params};
+use rusqlite::{Connection, Transaction, TransactionBehavior};
 use rusqlite_migration::{M, Migrations};
+use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
+use serde_rusqlite::{from_rows, to_params_named};
 use workit_core::document::{Name, Reference};
 use workit_core::inbox::{Inbox, Notice};
-use workit_core::watch::{Change, Snapshot};
-use workit_core::{Agent, Project, Refused, Relation, RelationKind, SandboxId, SessionId, State, Url, Work, WorkId};
+use workit_core::watch::{self, Change, Checks, Snapshot};
+use workit_core::{Account, Agent, AgentId, Project, ProjectId, ProjectName, Refused, RelationKind, SandboxId, SessionId, State, Status, Url, Work, WorkId};
 
 /// What people write in a Work.
 #[derive(Debug, Clone, PartialEq)]
@@ -41,7 +44,7 @@ pub struct Latest {
 }
 
 /// Something that changed on a thread a Work watches.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Seen {
     pub at: Timestamp,
     pub thread: Url,
@@ -49,7 +52,7 @@ pub struct Seen {
 }
 
 /// A Work's document as it was last written.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct Document {
     pub name: Name,
     pub at: Timestamp,
@@ -71,6 +74,7 @@ const MIGRATIONS: &[M<'static>] = &[
     M::up(include_str!("migrations/1-schema.sql")),
     M::up(include_str!("migrations/2-documents.sql")),
     M::up(include_str!("migrations/3-inbox-news.sql")),
+    M::up(include_str!("migrations/4-agents.sql")),
 ];
 
 pub struct Store {
@@ -120,19 +124,20 @@ impl Store {
     }
 
     pub fn latest(&self) -> Result<BTreeMap<WorkId, Latest>, Error> {
-        rows(
+        let latest: Vec<(WorkId, String, Date, Timestamp)> = rows(
             &self.connection,
             "SELECT work, title, created, at FROM versions AS v
              WHERE revision = (SELECT MAX(revision) FROM versions WHERE work = v.work)",
-            |row| Ok((parsed(row, 0)?, Latest { title: row.get(1)?, created: parsed(row, 2)?, changed: parsed(row, 3)? })),
-        )
+            [],
+        )?;
+        Ok(latest.into_iter().map(|(work, title, created, changed)| (work, Latest { title, created, changed })).collect())
     }
 
     /// The ids of the Works that say every word of the query, in any case:
     /// in their id, project, current title and body, or a watched thread's URL.
-    pub fn search(&self, query: &str) -> Result<Vec<String>, Error> {
+    pub fn search(&self, query: &str) -> Result<Vec<WorkId>, Error> {
         let words = serde_json::json!(query.split_whitespace().collect::<Vec<_>>());
-        rows_with(
+        rows(
             &self.connection,
             "WITH said AS MATERIALIZED (
                  SELECT v.work, lower(concat_ws(char(10), v.work, projects.name, v.title, v.body,
@@ -142,51 +147,34 @@ impl Store {
              SELECT work FROM said
              WHERE NOT EXISTS (SELECT 1 FROM json_each(?1) WHERE instr(text, lower(value)) = 0)",
             [words.to_string()],
-            |row| Ok(row.get(0)?),
         )
     }
 
     /// Every version of the Work, oldest first.
     pub fn versions(&self, id: &WorkId) -> Result<Vec<Version>, Error> {
-        let mut versions: Vec<Version> = rows_with(
-            &self.connection,
-            "SELECT revision, at, status, project, title, created, body FROM versions WHERE work = ?1 ORDER BY revision",
-            [id.to_string()],
-            |row| {
-                Ok(Version {
-                    revision: row.get(0)?,
-                    at: parsed(row, 1)?,
-                    work: Work { status: parsed(row, 2)?, ..Work::new(text(row, 3)?) },
-                    text: Text { title: row.get(4)?, created: parsed(row, 5)?, body: row.get(6)? },
-                })
-            },
-        )?;
-        let relations: Vec<(u32, Relation)> = rows_with(
-            &self.connection,
-            "SELECT revision, kind, target FROM version_relations WHERE work = ?1",
-            [id.to_string()],
-            |row| Ok((row.get(0)?, relation(row)?)),
-        )?;
-        for (revision, relation) in relations {
-            versions[revision as usize - 1].work.relations.insert(relation);
-        }
-        Ok(versions)
+        let kept: Vec<VersionRow> = rows(&self.connection, "SELECT * FROM versions WHERE work = ?1 ORDER BY revision", [id.to_string()])?;
+        let relations: Vec<VersionRelationRow> = rows(&self.connection, "SELECT * FROM version_relations WHERE work = ?1", [id.to_string()])?;
+        let version = |row: VersionRow| {
+            let related = relations.iter().filter(|relation| relation.revision == row.revision);
+            Version {
+                revision: row.revision,
+                at: row.at,
+                work: Work { status: row.status, relations: related.map(|row| row.kind.to(row.target.clone())).collect(), ..Work::new(row.project) },
+                text: Text { title: row.title, created: row.created, body: row.body },
+            }
+        };
+        Ok(kept.into_iter().map(version).collect())
     }
 
     /// The Work's documents, by name.
     pub fn documents(&self, id: &WorkId) -> Result<Vec<Document>, Error> {
-        rows_with(
-            &self.connection,
-            "SELECT name, at, body FROM documents WHERE work = ?1 ORDER BY name",
-            [id.to_string()],
-            |row| Ok(Document { name: parsed(row, 0)?, at: parsed(row, 1)?, text: row.get(2)? }),
-        )
+        rows(&self.connection, "SELECT name, at, body AS text FROM documents WHERE work = ?1 ORDER BY name", [id.to_string()])
     }
 
     /// Whether the Work whose agent runs in the sandbox has news for a person.
     pub fn has_news(&self, sandbox: &SandboxId) -> Result<bool, Error> {
         let news = self.connection.query_row(
-            "SELECT EXISTS (SELECT 1 FROM inbox JOIN running ON running.work = inbox.work WHERE running.sandbox = ?1)",
+            "SELECT EXISTS (SELECT 1 FROM inbox JOIN agents ON agents.work = inbox.work WHERE agents.sandbox = ?1)",
             [sandbox.to_string()],
             |row| row.get(0),
         )?;
@@ -195,12 +183,11 @@ impl Store {
 
     /// What changed on the threads the Work watches, oldest first.
     pub fn changes(&self, id: &WorkId) -> Result<Vec<Seen>, Error> {
-        rows_with(
+        rows(
             &self.connection,
             "SELECT c.at, c.thread, c.change FROM changes AS c JOIN links AS l ON l.thread = c.thread
              WHERE l.work = ?1 ORDER BY c.at, c.rowid",
             [id.to_string()],
-            |row| Ok(Seen { at: parsed(row, 0)?, thread: text(row, 1)?, change: parsed(row, 2)? }),
         )
     }
 
@@ -222,8 +209,8 @@ impl Store {
                 add_version(&transaction, &id, &after.works[&id], &text)?;
                 revised = Some(id);
             }
-            Record::Changes(thread, changes) => add_changes(&transaction, &thread, &changes)?,
-            Record::Document(document, text) => write_document(&transaction, &document, &text)?,
+            Record::Changes(thread, changes) => add_changes(&transaction, &thread, changes)?,
+            Record::Document(document, text) => write_document(&transaction, document, text)?,
         }
         for (id, work) in changed(&before.works, &after.works).filter(|(id, _)| Some(*id) != revised.as_ref()) {
             add_version(&transaction, id, work, &current_text(&transaction, id)?.1)?;
@@ -254,258 +241,228 @@ pub fn changed<'a, K: Ord, V: PartialEq>(
     after.iter().filter(move |(key, value)| before.get(key) != Some(value))
 }
 
+// ---- rows ----
+
+/// A table that keeps a part of the state, each field its column.
+trait Row: Serialize + DeserializeOwned + Eq + Hash {
+    const TABLE: &'static str;
+
+    /// The rows that keep the state.
+    fn of(state: &State) -> Vec<Self>;
+}
+
+macro_rules! rows_of_the_state {
+    ($($table:literal $row:ident { $($column:ident: $type:ty),* } = |$state:ident| $rows:expr;)*) => {
+        $(
+            #[derive(PartialEq, Eq, Hash, Serialize, Deserialize)]
+            struct $row { $($column: $type),* }
+
+            impl Row for $row {
+                const TABLE: &'static str = $table;
+
+                fn of($state: &State) -> Vec<$row> {
+                    $rows.collect()
+                }
+            }
+        )*
+    };
+}
+
+rows_of_the_state! {
+    "projects" ProjectRow { id: ProjectId, name: ProjectName, url: Url } =
+        |state| state.projects.iter().map(|(id, project)| ProjectRow { id: id.clone(), name: project.name.clone(), url: project.url.clone() });
+
+    "works" WorkRow { id: WorkId, project: ProjectId, status: Status } =
+        |state| state.works.iter().map(|(id, work)| WorkRow { id: id.clone(), project: work.project.clone(), status: work.status });
+
+    "relations" RelationRow { work: WorkId, kind: RelationKind, target: WorkId } =
+        |state| state.works.iter().flat_map(|(id, work)| {
+            work.relations.iter().map(|relation| RelationRow { work: id.clone(), kind: relation.kind(), target: relation.target().clone() })
+        });
+
+    "agents" AgentRow { id: AgentId, work: Option<WorkId>, account: Account, session: SessionId, sandbox: Option<SandboxId> } =
+        |state| state.agents.iter().map(|(id, agent)| AgentRow {
+            id: id.clone(),
+            work: agent.workspace.work().cloned(),
+            account: agent.account.clone(),
+            session: agent.session.clone(),
+            sandbox: agent.sandbox.clone(),
+        });
+
+    "workspaces" WorkspaceRow { work: WorkId } =
+        |state| state.workspaces.iter().map(|work| WorkspaceRow { work: work.clone() });
+
+    "shells" ShellRow { sandbox: SandboxId, work: WorkId } =
+        |state| state.shells.iter().map(|(sandbox, work)| ShellRow { sandbox: sandbox.clone(), work: work.clone() });
+
+    "links" LinkRow { work: WorkId, thread: Url } =
+        |state| state.links.iter().map(|(work, thread)| LinkRow { work: work.clone(), thread: thread.clone() });
+
+    "snapshots" SnapshotRow { thread: Url, title: String, state: watch::State, updated: Timestamp, comments: u32, checks: Option<Checks> } =
+        |state| state.snapshots.iter().map(|(thread, seen)| SnapshotRow {
+            thread: thread.clone(),
+            title: seen.title.clone(),
+            state: seen.state,
+            updated: seen.updated,
+            comments: seen.comments,
+            checks: seen.checks,
+        });
+
+    "inbox" NoticeRow { work: WorkId, updated: Timestamp, finished: bool } =
+        |state| state.inbox.iter().map(|(work, notice)| NoticeRow { work: work.clone(), updated: notice.updated, finished: notice.finished });
+}
+
+/// What changed on a thread since a person checked the Work; the same can
+/// change again, so rows repeat and keep the order they came in.
+#[derive(Serialize, Deserialize)]
+struct UpdateRow {
+    work: WorkId,
+    thread: Url,
+    change: Change,
+}
+
+#[derive(Serialize, Deserialize)]
+struct VersionRow {
+    work: WorkId,
+    revision: u32,
+    at: Timestamp,
+    status: Status,
+    project: ProjectId,
+    title: String,
+    created: Date,
+    body: String,
+}
+
+#[derive(Serialize, Deserialize)]
+struct VersionRelationRow {
+    work: WorkId,
+    revision: u32,
+    kind: RelationKind,
+    target: WorkId,
+}
+
+#[derive(Serialize)]
+struct DocumentRow {
+    work: WorkId,
+    name: Name,
+    at: Timestamp,
+    body: String,
+}
+
 // ---- reading ----
 
 fn read(connection: &Connection) -> Result<State, Error> {
-    let mut works: BTreeMap<WorkId, Work> = rows(connection, "SELECT id, project, status FROM works", |row| {
-        let work = Work { status: parsed(row, 2)?, ..Work::new(text(row, 1)?) };
-        Ok((parsed(row, 0)?, work))
-    })?;
-    let relations: Vec<(WorkId, Relation)> =
-        rows(connection, "SELECT work, kind, target FROM relations", |row| Ok((parsed(row, 0)?, relation(row)?)))?;
-    for (id, relation) in relations {
-        works.get_mut(&id).ok_or_else(|| Error::Unreadable(id.to_string()))?.relations.insert(relation);
+    let mut works: BTreeMap<WorkId, Work> =
+        all(connection)?.into_iter().map(|WorkRow { id, project, status }| (id, Work { status, ..Work::new(project) })).collect();
+    for RelationRow { work, kind, target } in all(connection)? {
+        works.get_mut(&work).ok_or_else(|| Error::Diverged(format!("{work} is related to {target} but is no Work")))?.relations.insert(kind.to(target));
     }
-    let desk: Option<(SessionId, Option<SandboxId>)> = rows::<Vec<_>, _>(connection, "SELECT session, sandbox FROM desk", |row| {
-        let sandbox: Option<String> = row.get(1)?;
-        Ok((text(row, 0)?, sandbox.map(|id| id.as_str().into())))
-    })?
-    .pop();
-    let mut sessions: BTreeMap<Agent, SessionId> =
-        rows(connection, "SELECT work, id FROM sessions", |row| Ok((Agent::Work(parsed(row, 0)?), text(row, 1)?)))?;
-    let mut running: BTreeMap<Agent, SandboxId> =
-        rows(connection, "SELECT work, sandbox FROM running", |row| Ok((Agent::Work(parsed(row, 0)?), text(row, 1)?)))?;
-    if let Some((session, sandbox)) = desk {
-        sessions.insert(Agent::Desk, session);
-        running.extend(sandbox.map(|sandbox| (Agent::Desk, sandbox)));
-    }
+    let agent = |AgentRow { id, work, account, session, sandbox }| (id, Agent { workspace: work.into(), account, session, sandbox });
+    let snapshot = |SnapshotRow { thread, title, state, updated, comments, checks }| (thread, Snapshot { title, state, updated, comments, checks });
     Ok(State {
-        projects: rows(connection, "SELECT id, name, url FROM projects", |row| {
-            Ok((parsed(row, 0)?, Project { name: parsed(row, 1)?, url: text::<Url>(row, 2)? }))
-        })?,
+        projects: all(connection)?.into_iter().map(|ProjectRow { id, name, url }| (id, Project { name, url })).collect(),
         works,
-        sessions,
-        workspaces: rows(connection, "SELECT work FROM workspaces", |row| parsed(row, 0))?,
-        running,
-        shells: rows(connection, "SELECT sandbox, work FROM shells", |row| Ok((text(row, 0)?, parsed(row, 1)?)))?,
-        links: rows(connection, "SELECT work, thread FROM links", |row| Ok((parsed(row, 0)?, text(row, 1)?)))?,
-        snapshots: rows(connection, "SELECT thread, title, state, updated, comments, checks FROM snapshots", |row| {
-            let checks: Option<String> = row.get(5)?;
-            let checks = checks.map(|checks| checks.parse().map_err(|_| Error::Unreadable(checks))).transpose()?;
-            let snapshot = Snapshot { title: row.get(1)?, state: parsed(row, 2)?, updated: parsed(row, 3)?, comments: row.get(4)?, checks };
-            Ok((text(row, 0)?, snapshot))
-        })?,
+        agents: all(connection)?.into_iter().map(agent).collect(),
+        workspaces: all(connection)?.into_iter().map(|WorkspaceRow { work }| work).collect(),
+        shells: all(connection)?.into_iter().map(|ShellRow { sandbox, work }| (sandbox, work)).collect(),
+        links: all(connection)?.into_iter().map(|LinkRow { work, thread }| (work, thread)).collect(),
+        snapshots: all(connection)?.into_iter().map(snapshot).collect(),
         inbox: inbox(connection)?,
-        documents: rows(connection, "SELECT work, name FROM documents", |row| Ok(Reference { work: parsed(row, 0)?, name: parsed(row, 1)? }))?,
+        documents: rows::<Reference>(connection, "SELECT work, name FROM documents", [])?.into_iter().collect(),
     })
 }
 
 fn inbox(connection: &Connection) -> Result<Inbox, Error> {
-    let mut inbox: Inbox = rows(connection, "SELECT work, updated, finished FROM inbox", |row| {
-        Ok((parsed(row, 0)?, Notice { updated: parsed(row, 1)?, finished: row.get(2)?, updates: Vec::new() }))
-    })?;
-    let updates: Vec<(WorkId, Url, Change)> = rows(connection, "SELECT work, thread, change FROM inbox_updates ORDER BY rowid", |row| {
-        Ok((parsed(row, 0)?, text(row, 1)?, parsed(row, 2)?))
-    })?;
-    for (work, thread, change) in updates {
-        inbox.get_mut(&work).ok_or_else(|| Error::Unreadable(work.to_string()))?.updates.push((thread, change));
+    let notice = |NoticeRow { work, updated, finished }| (work, Notice { updated, finished, updates: Vec::new() });
+    let mut inbox: Inbox = all(connection)?.into_iter().map(notice).collect();
+    for UpdateRow { work, thread, change } in rows(connection, "SELECT * FROM inbox_updates ORDER BY rowid", [])? {
+        inbox.get_mut(&work).ok_or_else(|| Error::Diverged(format!("{work} has updates but no news")))?.updates.push((thread, change));
     }
     Ok(inbox)
 }
 
-fn rows<C: FromIterator<T>, T>(
-    connection: &Connection,
-    query: &str,
-    each: impl Fn(&Row) -> Result<T, Error>,
-) -> Result<C, Error> {
-    rows_with(connection, query, [], each)
+fn all<T: Row>(connection: &Connection) -> Result<Vec<T>, Error> {
+    rows(connection, &format!("SELECT * FROM {}", T::TABLE), [])
 }
 
-fn rows_with<C: FromIterator<T>, T>(
-    connection: &Connection,
-    query: &str,
-    values: impl rusqlite::Params,
-    each: impl Fn(&Row) -> Result<T, Error>,
-) -> Result<C, Error> {
+fn rows<T: DeserializeOwned>(connection: &Connection, query: &str, values: impl rusqlite::Params) -> Result<Vec<T>, Error> {
     let mut statement = connection.prepare(query)?;
-    let mut found = statement.query(values)?;
-    let mut items = Vec::new();
-    while let Some(row) = found.next()? {
-        items.push(each(row)?);
-    }
-    Ok(items.into_iter().collect())
-}
-
-fn parsed<T: std::str::FromStr>(row: &Row, column: usize) -> Result<T, Error> {
-    let stored: String = row.get(column)?;
-    stored.parse().map_err(|_| Error::Unreadable(stored))
-}
-
-fn text<T: for<'a> From<&'a str>>(row: &Row, column: usize) -> Result<T, Error> {
-    Ok(T::from(row.get::<_, String>(column)?.as_str()))
-}
-
-fn relation(row: &Row) -> Result<Relation, Error> {
-    let kind: String = row.get(1)?;
-    let target = parsed(row, 2)?;
-    match RelationKind::ALL.into_iter().find(|known| known.to_string() == kind) {
-        Some(RelationKind::BlockedBy) => Ok(Relation::BlockedBy(target)),
-        Some(RelationKind::DerivesFrom) => Ok(Relation::DerivesFrom(target)),
-        None => Err(Error::Unreadable(kind)),
-    }
+    let rows = from_rows(statement.query(values)?).collect::<Result<_, _>>()?;
+    Ok(rows)
 }
 
 // ---- writing ----
 
-/// Deletes children before their parents and puts parents before their
-/// children, so the foreign keys hold after every statement. Projects, Works
-/// and sessions are never deleted.
+/// Writes the rows that changed. The foreign keys are to hold once it
+/// commits, not in between.
 fn write(transaction: &Transaction, before: &State, after: &State) -> Result<(), Error> {
-    let one = |rows: usize, what: String| if rows == 1 { Ok(()) } else { Err(Error::Diverged(what)) };
-    let execute = |sql: &str, values: &[&str]| -> Result<(), Error> {
-        let rows = transaction.execute(sql, rusqlite::params_from_iter(values))?;
-        one(rows, format!("{sql} {values:?}"))
-    };
-
-    for (work, _) in works_of(changed(&after.running, &before.running)) {
-        execute("DELETE FROM running WHERE work = ?1", &[&work.to_string()])?;
-    }
-    for (sandbox, _) in changed(&after.shells, &before.shells) {
-        execute("DELETE FROM shells WHERE sandbox = ?1", &[&sandbox.to_string()])?;
-    }
-    for work in before.workspaces.difference(&after.workspaces) {
-        execute("DELETE FROM workspaces WHERE work = ?1", &[&work.to_string()])?;
-    }
-    for (work, thread) in before.links.difference(&after.links) {
-        execute("DELETE FROM links WHERE work = ?1 AND thread = ?2", &[&work.to_string(), &thread.to_string()])?;
-    }
-    for work in before.inbox.keys().filter(|work| after.inbox.get(*work) != before.inbox.get(*work)) {
+    transaction.pragma_update(None, "defer_foreign_keys", true)?;
+    write_rows::<ProjectRow>(transaction, before, after)?;
+    write_rows::<WorkRow>(transaction, before, after)?;
+    write_rows::<RelationRow>(transaction, before, after)?;
+    write_rows::<AgentRow>(transaction, before, after)?;
+    write_rows::<WorkspaceRow>(transaction, before, after)?;
+    write_rows::<ShellRow>(transaction, before, after)?;
+    write_rows::<LinkRow>(transaction, before, after)?;
+    write_rows::<SnapshotRow>(transaction, before, after)?;
+    write_rows::<NoticeRow>(transaction, before, after)?;
+    for (work, _) in changed(&after.inbox, &before.inbox) {
         transaction.execute("DELETE FROM inbox_updates WHERE work = ?1", [work.to_string()])?;
     }
-    for work in before.inbox.keys().filter(|work| !after.inbox.contains_key(*work)) {
-        execute("DELETE FROM inbox WHERE work = ?1", &[&work.to_string()])?;
+    for (work, notice) in changed(&before.inbox, &after.inbox) {
+        for (thread, change) in notice.updates.iter().cloned() {
+            insert(transaction, "inbox_updates", &UpdateRow { work: work.clone(), thread, change })?;
+        }
     }
     for document in before.documents.difference(&after.documents) {
-        execute("DELETE FROM documents WHERE work = ?1 AND name = ?2", &[&document.work.to_string(), &document.name.to_string()])?;
-    }
-    for thread in before.snapshots.keys().filter(|thread| !after.snapshots.contains_key(*thread)) {
-        execute("DELETE FROM snapshots WHERE thread = ?1", &[&thread.to_string()])?;
-    }
-
-    for (id, project) in changed(&before.projects, &after.projects) {
-        execute(
-            "INSERT INTO projects (id, name, url) VALUES (?1, ?2, ?3)
-             ON CONFLICT (id) DO UPDATE SET name = excluded.name, url = excluded.url",
-            &[&id.to_string(), &project.name.to_string(), &project.url.to_string()],
-        )?;
-    }
-    let works: Vec<_> = changed(&before.works, &after.works).collect();
-    for (id, work) in &works {
-        transaction.execute(
-            "INSERT INTO works (id, project, status) VALUES (?1, ?2, ?3)
-             ON CONFLICT (id) DO UPDATE SET project = excluded.project, status = excluded.status",
-            params![id.to_string(), work.project.to_string(), work.status.to_string()],
-        )?;
-    }
-    for (id, work) in &works {
-        transaction.execute("DELETE FROM relations WHERE work = ?1", [id.to_string()])?;
-        for relation in &work.relations {
-            transaction.execute(
-                "INSERT INTO relations (work, kind, target) VALUES (?1, ?2, ?3)",
-                params![id.to_string(), relation.kind().to_string(), relation.target().to_string()],
-            )?;
-        }
-    }
-    for (work, id) in works_of(changed(&before.sessions, &after.sessions)) {
-        execute("INSERT INTO sessions (work, id) VALUES (?1, ?2)", &[&work.to_string(), &id.to_string()])?;
-    }
-    for work in after.workspaces.difference(&before.workspaces) {
-        execute("INSERT INTO workspaces (work) VALUES (?1)", &[&work.to_string()])?;
-    }
-    for (work, sandbox) in works_of(changed(&before.running, &after.running)) {
-        execute("INSERT INTO running (work, sandbox) VALUES (?1, ?2)", &[&work.to_string(), &sandbox.to_string()])?;
-    }
-    for (sandbox, work) in changed(&before.shells, &after.shells) {
-        execute("INSERT INTO shells (sandbox, work) VALUES (?1, ?2)", &[&sandbox.to_string(), &work.to_string()])?;
-    }
-    for (work, thread) in after.links.difference(&before.links) {
-        execute("INSERT INTO links (work, thread) VALUES (?1, ?2)", &[&work.to_string(), &thread.to_string()])?;
-    }
-    for (work, notice) in changed(&before.inbox, &after.inbox) {
-        transaction.execute(
-            "INSERT INTO inbox (work, updated, finished) VALUES (?1, ?2, ?3)
-             ON CONFLICT (work) DO UPDATE SET updated = excluded.updated, finished = excluded.finished",
-            params![work.to_string(), notice.updated.to_string(), notice.finished],
-        )?;
-        for (thread, change) in &notice.updates {
-            execute("INSERT INTO inbox_updates (work, thread, change) VALUES (?1, ?2, ?3)", &[&work.to_string(), &thread.to_string(), &change.to_string()])?;
-        }
-    }
-    for (thread, snapshot) in changed(&before.snapshots, &after.snapshots) {
-        transaction.execute(
-            "INSERT INTO snapshots (thread, title, state, updated, comments, checks) VALUES (?1, ?2, ?3, ?4, ?5, ?6)
-             ON CONFLICT (thread) DO UPDATE SET title = excluded.title, state = excluded.state,
-                 updated = excluded.updated, comments = excluded.comments, checks = excluded.checks",
-            params![
-                thread.to_string(),
-                snapshot.title,
-                snapshot.state.to_string(),
-                snapshot.updated.to_string(),
-                snapshot.comments,
-                snapshot.checks.map(|checks| checks.to_string()),
-            ],
-        )?;
-    }
-    let desk = |state: &State| (state.sessions.get(&Agent::Desk).cloned(), state.running.get(&Agent::Desk).cloned());
-    if desk(before) != desk(after)
-        && let (Some(session), sandbox) = desk(after)
-    {
-        transaction.execute(
-            "INSERT INTO desk (one, session, sandbox) VALUES (1, ?1, ?2)
-             ON CONFLICT (one) DO UPDATE SET session = excluded.session, sandbox = excluded.sandbox",
-            params![session.to_string(), sandbox.as_ref().map(ToString::to_string)],
-        )?;
+        delete(transaction, "documents", document)?;
     }
     Ok(())
 }
 
-/// The Works' entries of an agent's map; the Desk's row is written apart.
-fn works_of<'a, V: 'a>(entries: impl Iterator<Item = (&'a Agent, &'a V)>) -> impl Iterator<Item = (&'a WorkId, &'a V)> {
-    entries.filter_map(|(agent, value)| match agent {
-        Agent::Work(id) => Some((id, value)),
-        Agent::Desk => None,
-    })
+fn write_rows<T: Row>(transaction: &Transaction, before: &State, after: &State) -> Result<(), Error> {
+    let (was, is): (HashSet<T>, HashSet<T>) = (T::of(before).into_iter().collect(), T::of(after).into_iter().collect());
+    was.difference(&is).try_for_each(|row| delete(transaction, T::TABLE, row))?;
+    is.difference(&was).try_for_each(|row| insert(transaction, T::TABLE, row))
 }
 
-fn add_changes(transaction: &Transaction, thread: &Url, changes: &[Change]) -> Result<(), Error> {
-    let at = Timestamp::now().to_string();
-    for change in changes {
-        transaction.execute("INSERT INTO changes (thread, at, change) VALUES (?1, ?2, ?3)", params![thread.to_string(), at, change.to_string()])?;
-    }
+fn insert(transaction: &Transaction, table: &str, row: &impl Serialize) -> Result<(), Error> {
+    let values = to_params_named(row)?;
+    let named = values.to_slice();
+    let names: Vec<&str> = named.iter().map(|(name, _)| *name).collect();
+    let columns: Vec<&str> = names.iter().map(|name| &name[1..]).collect();
+    transaction.execute(&format!("INSERT INTO {table} ({}) VALUES ({})", columns.join(", "), names.join(", ")), &*named)?;
     Ok(())
+}
+
+/// Deletes the one row that holds these values.
+fn delete(transaction: &Transaction, table: &str, row: &impl Serialize) -> Result<(), Error> {
+    let values = to_params_named(row)?;
+    let named = values.to_slice();
+    let same: Vec<String> = named.iter().map(|(name, _)| format!("{} IS {name}", &name[1..])).collect();
+    let sql = format!("DELETE FROM {table} WHERE {}", same.join(" AND "));
+    match transaction.execute(&sql, &*named)? {
+        1 => Ok(()),
+        rows => Err(Error::Diverged(format!("{sql} deleted {rows} rows"))),
+    }
+}
+
+fn add_changes(transaction: &Transaction, thread: &Url, changes: Vec<Change>) -> Result<(), Error> {
+    let at = Timestamp::now();
+    changes.into_iter().try_for_each(|change| insert(transaction, "changes", &Seen { at, thread: thread.clone(), change }))
 }
 
 /// Puts the document's text in place of what it held.
-fn write_document(transaction: &Transaction, document: &Reference, text: &str) -> Result<(), Error> {
-    transaction.execute(
-        "INSERT INTO documents (work, name, at, body) VALUES (?1, ?2, ?3, ?4)
-         ON CONFLICT (work, name) DO UPDATE SET at = excluded.at, body = excluded.body",
-        params![document.work.to_string(), document.name.to_string(), Timestamp::now().to_string(), text],
-    )?;
-    Ok(())
+fn write_document(transaction: &Transaction, Reference { work, name }: Reference, body: String) -> Result<(), Error> {
+    transaction.execute("DELETE FROM documents WHERE work = ?1 AND name = ?2", [work.to_string(), name.to_string()])?;
+    insert(transaction, "documents", &DocumentRow { work, name, at: Timestamp::now(), body })
 }
 
 /// The Work's current revision and text.
 fn current_text(connection: &Connection, id: &WorkId) -> Result<(u32, Text), Error> {
-    let found = connection
-        .query_row(
-            "SELECT revision, title, created, body FROM versions WHERE work = ?1 ORDER BY revision DESC LIMIT 1",
-            [id.to_string()],
-            |row| Ok((row.get(0)?, row.get(1)?, row.get::<_, String>(2)?, row.get(3)?)),
-        )
-        .optional()?;
-    let (revision, title, created, body) = found.ok_or(Refused(format!("no Work {id}")))?;
-    Ok((revision, Text { title, created: created.parse().map_err(|_| Error::Unreadable(created))?, body }))
+    let current: Vec<VersionRow> = rows(connection, "SELECT * FROM versions WHERE work = ?1 ORDER BY revision DESC LIMIT 1", [id.to_string()])?;
+    let VersionRow { revision, title, created, body, .. } = current.into_iter().next().ok_or(Refused(format!("no Work {id}")))?;
+    Ok((revision, Text { title, created, body }))
 }
 
 /// Adds the next version of the Work: its facts as the action left them and
@@ -514,25 +471,12 @@ fn add_version(transaction: &Transaction, id: &WorkId, work: &Work, text: &Text)
     let latest: Option<u32> =
         transaction.query_row("SELECT MAX(revision) FROM versions WHERE work = ?1", [id.to_string()], |row| row.get(0))?;
     let revision = latest.unwrap_or(0) + 1;
-    transaction.execute(
-        "INSERT INTO versions (work, revision, at, status, project, title, created, body)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
-        params![
-            id.to_string(),
-            revision,
-            Timestamp::now().to_string(),
-            work.status.to_string(),
-            work.project.to_string(),
-            text.title,
-            text.created.to_string(),
-            text.body,
-        ],
-    )?;
+    let Text { title, created, body } = text.clone();
+    let version = VersionRow { work: id.clone(), revision, at: Timestamp::now(), status: work.status, project: work.project.clone(), title, created, body };
+    insert(transaction, "versions", &version)?;
     for relation in &work.relations {
-        transaction.execute(
-            "INSERT INTO version_relations (work, revision, kind, target) VALUES (?1, ?2, ?3, ?4)",
-            params![id.to_string(), revision, relation.kind().to_string(), relation.target().to_string()],
-        )?;
+        let related = VersionRelationRow { work: id.clone(), revision, kind: relation.kind(), target: relation.target().clone() };
+        insert(transaction, "version_relations", &related)?;
     }
     Ok(())
 }
@@ -540,6 +484,7 @@ fn add_version(transaction: &Transaction, id: &WorkId, work: &Work, text: &Text)
 #[cfg(test)]
 mod tests {
     use super::*;
+    use workit_core::Workspace;
 
     #[test]
     fn every_migration_runs_on_an_empty_database() {
@@ -565,6 +510,37 @@ mod tests {
         let notices: Vec<(String, bool, usize)> =
             inbox(&store.connection).unwrap().into_iter().map(|(work, notice)| (work.to_string(), notice.finished, notice.updates.len())).collect();
         assert_eq!(notices, [("a".into(), false, 0), ("b".into(), true, 1)]);
+    }
+
+    #[test]
+    fn conversations_from_before_agents_had_ids_go_on_where_they_were_on_claude() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("workit.db");
+        let mut connection = Connection::open(&path).unwrap();
+        Migrations::from_slice(&MIGRATIONS[..3]).to_latest(&mut connection).unwrap();
+        connection
+            .execute_batch(
+                "INSERT INTO projects VALUES ('p', 'repo', 'url');
+                 INSERT INTO works VALUES ('a', 'p', 'processing');
+                 INSERT INTO sessions VALUES ('a', 's1');
+                 INSERT INTO workspaces VALUES ('a');
+                 INSERT INTO running VALUES ('a', 'x1');
+                 INSERT INTO desk VALUES (1, 's2', 'x2');",
+            )
+            .unwrap();
+        drop(connection);
+
+        let state = Store::open(&path).unwrap().load().unwrap();
+
+        let mut agents: Vec<Agent> = state.agents.into_values().collect();
+        agents.sort_by(|a, b| a.session.cmp(&b.session));
+        let held = |workspace, session: &str, sandbox: &str| Agent {
+            workspace,
+            account: "claude".parse().unwrap(),
+            session: session.into(),
+            sandbox: Some(sandbox.into()),
+        };
+        assert_eq!(agents, [held(Workspace::Work("a".into()), "s1", "x1"), held(Workspace::Desk, "s2", "x2")]);
     }
 
     #[test]

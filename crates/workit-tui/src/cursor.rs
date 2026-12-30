@@ -1,17 +1,18 @@
 //! The cursor a person moves over a list of Works.
 
+use workit_core::WorkId;
 use workit_protocol::Line;
 
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Cursor {
-    pub selected: Option<String>,
+    pub selected: Option<WorkId>,
     /// Where the selected Work is in its list, kept for when it leaves.
     row: usize,
 }
 
 impl Cursor {
     /// On the Work, or at the top of a list without it.
-    pub fn on(work: Option<String>) -> Cursor {
+    pub fn on(work: Option<WorkId>) -> Cursor {
         Cursor { selected: work, row: 0 }
     }
 

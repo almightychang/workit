@@ -12,7 +12,6 @@ use std::fmt;
 use std::str::FromStr;
 
 use jiff::Timestamp;
-use serde::{Deserialize, Serialize};
 
 use crate::work::{self, Actor, Status};
 use crate::{Refused, State as Workit, Url, WorkId, refused};
@@ -29,7 +28,7 @@ pub struct Snapshot {
     pub checks: Option<Checks>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum State {
     Open,
     Closed,
@@ -37,7 +36,7 @@ pub enum State {
     Merged,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Checks {
     Pending,
     Passed,
@@ -46,7 +45,7 @@ pub enum Checks {
 }
 
 /// What changed on a thread between two looks.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum Change {
     State { from: State, to: State },
     Comments { added: u32 },
@@ -212,6 +211,9 @@ macro_rules! words {
                 }
             }
         }
+
+        serde_plain::derive_serialize_from_display!($type);
+        serde_plain::derive_deserialize_from_fromstr!($type, stringify!($type));
     };
 }
 
@@ -235,6 +237,9 @@ impl fmt::Display for Change {
     }
 }
 
+serde_plain::derive_serialize_from_display!(Change);
+serde_plain::derive_deserialize_from_fromstr!(Change, "what changed on a thread");
+
 impl FromStr for Change {
     type Err = Refused;
 
@@ -253,7 +258,7 @@ impl FromStr for Change {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{Project, Status, Work};
+    use crate::{Project, Status, Work, Workspace, workspace};
 
     const THREAD: &str = "https://github.com/owner/name/pull/1";
 
@@ -405,8 +410,8 @@ mod tests {
     fn a_work_finishes_while_its_agent_runs() {
         let mut state = outbound();
         observe(&mut state, THREAD.into(), snapshot(State::Merged, 0, None));
-        state.sessions.insert(crate::Agent::Work("a".into()), "s".into());
-        state.running.insert(crate::Agent::Work("a".into()), "x".into());
+        workspace::begin(&mut state, "g".into(), Workspace::Work("a".into()), "claude".parse().unwrap(), "s".into()).unwrap();
+        workspace::run(&mut state, &"g".into(), "x".into()).unwrap();
         finish(&mut state, "a".into()).unwrap();
         assert_eq!(state.works[&WorkId::from("a")].status, Status::Done);
     }

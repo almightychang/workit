@@ -33,7 +33,7 @@ workit doctor
 ```
 
 This puts `workit` in `~/.cargo/bin`. `workit doctor` checks bwrap, claude and a
-forge token.
+forge token, and shows who is signed in to each account.
 
 ## Start
 
@@ -60,7 +60,8 @@ resume their conversations.
 ## Where things are
 
 - `~/.local/share/workit/` (or `$XDG_DATA_HOME/workit/`): the database
-  `workit.db`, the repositories, the workspaces and `server.log`.
+  `workit.db`, the repositories, the workspaces, the accounts you added with
+  `workit login` and `server.log`.
 - `workit server stop` ends the server and its agents; nothing else runs in the
   background.
 

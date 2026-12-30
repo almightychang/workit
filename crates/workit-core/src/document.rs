@@ -6,6 +6,8 @@
 use std::fmt;
 use std::str::FromStr;
 
+use serde::{Deserialize, Serialize};
+
 use crate::work::{self, Actor};
 use crate::{Refused, State, WorkId, refused};
 
@@ -34,8 +36,11 @@ impl fmt::Display for Name {
     }
 }
 
+serde_plain::derive_serialize_from_display!(Name);
+serde_plain::derive_deserialize_from_fromstr!(Name, "a document's name");
+
 /// A Work's document as others point to it: `<work>/<name>`.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub struct Reference {
     pub work: WorkId,
     pub name: Name,
@@ -95,7 +100,7 @@ fn check_writer(state: &State, actor: &Actor, id: &WorkId) -> Result<(), Refused
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{Agent, ProjectId, Project, Status, Work};
+    use crate::{Project, ProjectId, Status, Work, Workspace, workspace};
 
     #[test]
     fn a_reference_is_a_work_and_a_plain_file_name() {
@@ -143,11 +148,12 @@ mod tests {
         let (mut state, id) = with_a_work();
         assert!(check_writer(&state, &Actor::Outside, &id).is_ok());
 
-        state.running.insert(Agent::Work(id.clone()), "s1".into());
+        workspace::begin(&mut state, "g".into(), Workspace::Work(id.clone()), "claude".parse().unwrap(), "s".into()).unwrap();
+        workspace::run(&mut state, &"g".into(), "s1".into()).unwrap();
         assert!(check_writer(&state, &Actor::Outside, &id).is_err(), "its agent runs");
         assert!(check_writer(&state, &Actor::Inside("s1".into()), &id).is_ok());
 
-        state.running.clear();
+        workspace::stop(&mut state, &"g".into()).unwrap();
         state.works.get_mut(&id).unwrap().status = Status::Done;
         assert!(check_writer(&state, &Actor::Outside, &id).is_err(), "finished");
         assert!(check_writer(&state, &Actor::Outside, &WorkId::new()).is_err(), "no such Work");

@@ -1,15 +1,16 @@
 use std::env;
 use std::error::Error;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
+mod account;
 mod client;
 mod command;
 mod markdown;
 mod query;
 mod tui;
 
-use workit_agent::Claude;
+use workit_agent::Accounts;
 use workit_server::sandbox::Programs;
 
 const SERVER: &str = "server";
@@ -29,7 +30,7 @@ fn main() -> ExitCode {
         } else if args.is_empty() {
             Ok(tui::run(&home)?)
         } else {
-            Ok(command::run(&home, args)?)
+            Ok(command::run(&home, &accounts(&home)?, args)?)
         }
     });
     match outcome {
@@ -54,10 +55,16 @@ fn home() -> Result<PathBuf, Box<dyn Error>> {
     Ok(data.join("workit"))
 }
 
+/// The accounts on this machine, those workit keeps in its folder and each
+/// program's own.
+fn accounts(home: &Path) -> Result<Accounts, Box<dyn Error>> {
+    let user_home = env::home_dir().ok_or("no home directory")?;
+    Ok(Accounts { user_home, folder: home.join("accounts"), programs: PathBuf::new() })
+}
+
 /// Runs the server, which answers every client.
 fn serve(home: PathBuf) -> Result<(), Box<dyn Error>> {
     let shell = env::var("SHELL").unwrap_or_else(|_| "/bin/sh".into());
-    let claude = Claude { program: "claude".into(), home: env::home_dir().ok_or("no home directory")? };
-    let programs = Programs { shell: vec![shell], claude };
+    let programs = Programs { shell: vec![shell], accounts: accounts(&home)? };
     Ok(workit_server::serve(home, programs)?)
 }

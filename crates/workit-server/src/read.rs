@@ -1,7 +1,7 @@
 //! What a client may read of Works, as the protocol has it.
 
 use workit_core::document::Reference;
-use workit_core::{Agent, Program, Relation, RelationKind, SandboxId, State, WorkId, refused};
+use workit_core::{Program, Relation, RelationKind, SandboxId, State, WorkId, Workspace, refused};
 use workit_protocol::{Changed, Kept, Link, Listed, Neighbor, Now, Place, Project, Revision, Work};
 
 use crate::store::Version;
@@ -24,7 +24,7 @@ impl Workit {
         let mut works: Vec<_> = state.works.iter().collect();
         works.sort_by_key(|(id, work)| (project_of(work), work.status, latest[*id].created));
         let listed = |(id, work): (&WorkId, &workit_core::Work)| Listed {
-            id: id.to_string(),
+            id: id.clone(),
             project: project_of(work).to_string(),
             status: work.status,
             title: latest[id].title.clone(),
@@ -66,9 +66,11 @@ impl Workit {
             bytes: document.text.len() as u64,
             at: document.at,
         });
+        let agent = state.agent_in(&Workspace::Work(id.clone())).map(|(_, agent)| agent);
         Ok(Now {
-            agent: state.running.get(&Agent::Work(id.clone())).map(ToString::to_string),
-            shells: state.shells_of(id).map(ToString::to_string).collect(),
+            agent: agent.and_then(|agent| agent.sandbox.clone()),
+            account: agent.map(|agent| agent.account.clone()),
+            shells: state.shells_of(id).cloned().collect(),
             threads: threads(state, id),
             documents: kept.collect(),
         })
@@ -99,7 +101,7 @@ impl Workit {
         links.sort();
         let neighbor = |(link, other): (Link, &WorkId)| Neighbor {
             link,
-            id: other.to_string(),
+            id: other.clone(),
             status: state.works[other].status,
             title: latest[other].title.clone(),
         };
@@ -124,10 +126,11 @@ impl Workit {
         let sandbox = caller.ok_or(refused!("not in a sandbox"))?;
         let state = self.load()?;
         let program = state.program_in(&sandbox).ok_or(refused!("sandbox {sandbox} is not open"))?;
-        let session = match &program {
-            Program::Agent(agent) => state.sessions.get(agent).map(ToString::to_string),
+        let workspace = state.workspace_of(&program);
+        let agent = match &program {
+            Program::Agent(id) => Some(state.agent(id)?),
             Program::Shell(_) => None,
         };
-        Ok(Place { sandbox: sandbox.to_string(), work: program.work().map(ToString::to_string), session })
+        Ok(Place { sandbox, workspace, account: agent.map(|agent| agent.account.clone()), session: agent.map(|agent| agent.session.clone()) })
     }
 }

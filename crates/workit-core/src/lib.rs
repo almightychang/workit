@@ -2,6 +2,7 @@
 //! An action changes a `State` or refuses; it does no IO. The server stores
 //! what changed and makes the disk and the sandboxes follow.
 
+pub mod account;
 mod agent;
 pub mod document;
 mod id;
@@ -14,8 +15,9 @@ pub mod workspace;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
-pub use agent::{Agent, Program};
-pub use id::{ProjectId, SandboxId, SessionId, Url, WorkId};
+pub use account::Account;
+pub use agent::{Agent, Program, Workspace};
+pub use id::{AgentId, ProjectId, SandboxId, SessionId, Url, WorkId};
 pub use project::{InvalidProjectName, Project, ProjectName};
 pub use work::{Actor, Relation, RelationKind, Status, Work};
 
@@ -30,11 +32,9 @@ pub use work::{Actor, Relation, RelationKind, Status, Work};
 pub struct State {
     pub projects: BTreeMap<ProjectId, Project>,
     pub works: BTreeMap<WorkId, Work>,
-    /// Each agent's conversation, once started.
-    pub sessions: BTreeMap<Agent, SessionId>,
+    /// The agents once begun, one for a workspace.
+    pub agents: BTreeMap<AgentId, Agent>,
     pub workspaces: BTreeSet<WorkId>,
-    /// The agents that run, and the sandbox each runs in.
-    pub running: BTreeMap<Agent, SandboxId>,
     /// A person's shells, and the Work each is open in.
     pub shells: BTreeMap<SandboxId, WorkId>,
     /// The forge threads each Work watches.
@@ -74,13 +74,28 @@ impl State {
         self.projects.iter().find(|(_, project)| &project.name == name).map(|(id, _)| id.clone())
     }
 
-    pub fn is_idle(&self, agent: &Agent) -> bool {
-        !self.running.contains_key(agent)
+    pub fn agent(&self, id: &AgentId) -> Result<&Agent, Refused> {
+        self.agents.get(id).ok_or(refused!("no agent {id}"))
+    }
+
+    /// The workspace's agent, once begun.
+    pub fn agent_in(&self, workspace: &Workspace) -> Option<(&AgentId, &Agent)> {
+        self.agents.iter().find(|(_, agent)| agent.workspace == *workspace)
+    }
+
+    /// The agents that run, and the sandbox each runs in.
+    pub fn running(&self) -> impl Iterator<Item = (&AgentId, &SandboxId)> {
+        self.agents.iter().filter_map(|(id, agent)| Some((id, agent.sandbox.as_ref()?)))
+    }
+
+    /// Whether the Work's agent runs.
+    pub fn is_running(&self, id: &WorkId) -> bool {
+        self.agent_in(&Workspace::Work(id.clone())).is_some_and(|(_, agent)| agent.sandbox.is_some())
     }
 
     /// Every open sandbox and the program it runs.
     pub fn sandboxes(&self) -> BTreeMap<SandboxId, Program> {
-        let agents = self.running.iter().map(|(agent, sandbox)| (sandbox.clone(), Program::Agent(agent.clone())));
+        let agents = self.running().map(|(agent, sandbox)| (sandbox.clone(), Program::Agent(agent.clone())));
         let shells = self.shells.iter().map(|(sandbox, id)| (sandbox.clone(), Program::Shell(id.clone())));
         agents.chain(shells).collect()
     }
@@ -88,6 +103,14 @@ impl State {
     /// The program the sandbox runs, if it is open.
     pub fn program_in(&self, sandbox: &SandboxId) -> Option<Program> {
         self.sandboxes().remove(sandbox)
+    }
+
+    /// Where the program runs.
+    pub fn workspace_of(&self, program: &Program) -> Workspace {
+        match program {
+            Program::Agent(agent) => self.agents[agent].workspace.clone(),
+            Program::Shell(id) => Workspace::Work(id.clone()),
+        }
     }
 
     pub(crate) fn check_free(&self, sandbox: &SandboxId) -> Result<(), Refused> {
@@ -98,7 +121,7 @@ impl State {
     }
 
     pub(crate) fn check_unused(&self, session: &SessionId) -> Result<(), Refused> {
-        match self.sessions.values().any(|used| used == session) {
+        match self.agents.values().any(|used| used.session == *session) {
             true => Err(refused!("session {session} is already another's")),
             false => Ok(()),
         }
@@ -111,7 +134,7 @@ impl State {
 
     /// Kept from release by its agent or a shell running in it.
     pub fn is_held(&self, id: &WorkId) -> bool {
-        !self.is_idle(&Agent::Work(id.clone())) || self.shells_of(id).next().is_some()
+        self.is_running(id) || self.shells_of(id).next().is_some()
     }
 }
 

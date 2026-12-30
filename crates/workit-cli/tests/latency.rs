@@ -45,7 +45,7 @@ impl Client {
         workit_protocol::receive(&mut self.stream).unwrap()
     }
 
-    fn create(&mut self, title: &str) -> String {
+    fn create(&mut self, title: &str) -> workit_core::WorkId {
         match self.ask(Ask::New { title: title.into(), project: "p".into() }) {
             Reply::Created(id) => id,
             other => panic!("{other:?}"),
@@ -134,7 +134,7 @@ fn how_long_interacting_waits_under_load() {
     let home = data.path().join("workit");
     let build = build();
     let mut client = Client::connect(&home, build);
-    let Reply::Opened { sandbox } = client.ask(Ask::OpenShell { work }) else { panic!("no shell") };
+    let Reply::Opened { sandbox } = client.ask(Ask::OpenShell { work: work.as_str().into() }) else { panic!("no shell") };
 
     let scenarios: [(&str, &[Load]); 5] = [
         ("idle", &[]),

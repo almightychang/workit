@@ -9,8 +9,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use tempfile::TempDir;
 use jiff::civil::date;
-use workit_core::{Actor, Agent, Project, ProjectId, SandboxId, SessionId, State, Work};
-use workit_server::{Action, Error};
+use workit_core::{Account, Actor, Agent, AgentId, Project, ProjectId, SandboxId, SessionId, State, Work, Workspace};
+use workit_server::{Action, Error, Fresh};
 use workit_server::store::{Store, Text};
 use quint_connect::*;
 use serde::Deserialize;
@@ -35,35 +35,67 @@ struct Db {
     projects: BTreeSet<Id>,
     works: BTreeMap<Id, SpecStatus>,
     project_of: BTreeMap<Id, Id>,
-    sessions: BTreeMap<SpecAgent, Id>,
+    agents: BTreeMap<Id, SpecAgent>,
+}
+
+#[derive(Debug, PartialEq, Deserialize)]
+struct SpecAgent {
+    workspace: SpecWorkspace,
+    account: Id,
+    session: Id,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(tag = "tag", content = "value")]
+enum Wish {
+    Any,
+    On(Id),
+}
+
+fn account(wish: Wish) -> Option<Account> {
+    match wish {
+        Wish::Any => None,
+        Wish::On(account) => Some(account.parse().expect("the spec's accounts are accounts")),
+    }
 }
 
 #[derive(Debug, PartialEq, Deserialize)]
 struct Host {
     workspaces: BTreeSet<Id>,
-    running: BTreeMap<SpecAgent, Id>,
+    running: BTreeMap<Id, Id>,
     shells: BTreeMap<Id, Id>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Deserialize)]
+#[derive(Debug, PartialEq, Deserialize)]
 #[serde(tag = "tag", content = "value")]
-enum SpecAgent {
-    AgentOf(Id),
+enum SpecWorkspace {
+    OfWork(Id),
     Desk,
 }
 
-fn agent(spec: SpecAgent) -> Agent {
+fn workspace(spec: SpecWorkspace) -> Workspace {
     match spec {
-        SpecAgent::AgentOf(w) => Agent::Work(work_id(&w)),
-        SpecAgent::Desk => Agent::Desk,
+        SpecWorkspace::OfWork(w) => Workspace::Work(work_id(&w)),
+        SpecWorkspace::Desk => Workspace::Desk,
     }
 }
 
 fn spec_agent(agent: &Agent) -> SpecAgent {
-    match agent {
-        Agent::Work(id) => SpecAgent::AgentOf(spec_id(id)),
-        Agent::Desk => SpecAgent::Desk,
+    SpecAgent {
+        workspace: agent.workspace.work().map_or(SpecWorkspace::Desk, |id| SpecWorkspace::OfWork(spec_id(id))),
+        account: agent.account.to_string(),
+        session: agent.session.to_string(),
     }
+}
+
+fn agent(g: &Id) -> AgentId {
+    g.as_str().into()
+}
+
+/// A launch as the spec asks for it: `g` and `s` name the agent it begins.
+fn launch(g: Id, v: SpecWorkspace, x: Id, s: Id, wish: Wish) -> Action {
+    let fresh = Fresh { id: agent(&g), session: session(&s), account: "claude".parse().expect("the spec's default account") };
+    Action::Launch { workspace: workspace(v), account: account(wish), fresh, sandbox: sandbox(&x) }
 }
 
 #[derive(Debug, Deserialize)]
@@ -156,11 +188,11 @@ impl quint_connect::State<WorkDriver> for SpecState {
                 projects: state.projects.keys().map(spec_project_name).collect(),
                 project_of: state.works.iter().map(|(id, w)| (spec_id(id), spec_project_name(&w.project))).collect(),
                 works: state.works.iter().map(|(id, w)| (spec_id(id), spec_status(w.status))).collect(),
-                sessions: state.sessions.iter().map(|(a, s)| (spec_agent(a), s.to_string())).collect(),
+                agents: state.agents.iter().map(|(g, agent)| (g.to_string(), spec_agent(agent))).collect(),
             },
             host: Host {
                 workspaces: state.workspaces.iter().map(spec_id).collect(),
-                running: state.running.iter().map(|(a, x)| (spec_agent(a), x.to_string())).collect(),
+                running: state.running().map(|(g, x)| (g.to_string(), x.to_string())).collect(),
                 shells: state.shells.iter().map(|(x, id)| (x.to_string(), spec_id(id))).collect(),
             },
         })
@@ -218,28 +250,16 @@ impl Driver for WorkDriver {
                 let (sandbox, id) = (sandbox(&x), work_id(&w));
                 self.refused(Action::OpenShell { sandbox, work: id })?
             },
-            launch(a, x, s) => {
-                let (agent, sandbox, fresh) = (agent(a), sandbox(&x), session(&s));
-                self.request(Action::Launch { agent, sandbox, fresh })?
-            },
-            launchRefused(a, x, s) => {
-                let (agent, sandbox, fresh) = (agent(a), sandbox(&x), session(&s));
-                self.refused(Action::Launch { agent, sandbox, fresh })?
-            },
-            stop(a) => {
-                let agent = agent(a);
-                self.request(Action::Stop(agent))?
-            },
-            stopRefused(a) => {
-                let agent = agent(a);
-                self.refused(Action::Stop(agent))?
-            },
+            launch(g, v, x, s, wish) => self.request(self::launch(g, v, x, s, wish))?,
+            launchRefused(g, v, x, s, wish) => self.refused(self::launch(g, v, x, s, wish))?,
+            stop(g) => self.request(Action::Stop(agent(&g)))?,
+            stopRefused(g) => self.refused(Action::Stop(agent(&g)))?,
             closeSandbox(x) => {
                 let sandbox = sandbox(&x);
                 self.request(Action::SandboxExited(sandbox))?
             },
             restart => {
-                let sandboxes = self.state()?.running;
+                let sandboxes = self.state()?.running().map(|(g, x)| (g.clone(), x.clone())).collect();
                 self.request(Action::ServerRestarted { sandboxes })?
             },
         })

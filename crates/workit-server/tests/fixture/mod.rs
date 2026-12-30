@@ -9,8 +9,8 @@ use std::time::{Duration, Instant};
 use tempfile::TempDir;
 use jiff::civil::date;
 use workit_server::{Action, Ended, Event, Workit};
-use workit_core::{Project, ProjectId, SandboxId, Work, WorkId};
-use workit_agent::Claude;
+use workit_core::{Agent, Project, ProjectId, SandboxId, Work, WorkId, Workspace};
+use workit_agent::Accounts;
 use workit_server::store::Text;
 use workit_server::sandbox::Programs;
 
@@ -61,16 +61,16 @@ pub fn start_at(dir: &TempDir, home: PathBuf) -> Workit {
         std::fs::write(&claude, include_str!("claude.sh")).unwrap();
         std::fs::set_permissions(&claude, std::fs::Permissions::from_mode(0o755)).unwrap();
     }
-    let person = person(dir);
-    std::fs::create_dir_all(person.join(".claude")).unwrap();
-    let claude = Claude { program: claude.to_str().unwrap().into(), home: person };
-    let programs = Programs { shell: vec!["bash".into(), "--norc".into(), "--noprofile".into()], claude };
+    let user_home = user_home(dir);
+    std::fs::create_dir_all(user_home.join(".claude")).unwrap();
+    let accounts = Accounts { user_home, folder: home.join("accounts"), programs: dir.path().into() };
+    let programs = Programs { shell: vec!["bash".into(), "--norc".into(), "--noprofile".into()], accounts };
     Workit::start(home, programs).unwrap()
 }
 
 /// The home of the person whose server it is.
-pub fn person(dir: &TempDir) -> PathBuf {
-    dir.path().join("person")
+pub fn user_home(dir: &TempDir) -> PathBuf {
+    dir.path().join("user_home")
 }
 
 /// A server with one project and one Active Work in it, the shell that
@@ -118,4 +118,9 @@ pub fn until_ended<T>(workit: &mut Workit, patience: Duration, wanted: impl Fn(&
             return found;
         }
     }
+}
+
+/// The workspace's agent, once begun.
+pub fn agent_in(workit: &Workit, workspace: &Workspace) -> Option<Agent> {
+    workit.load().unwrap().agent_in(workspace).map(|(_, agent)| agent.clone())
 }
