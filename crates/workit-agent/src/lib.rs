@@ -6,6 +6,7 @@
 mod accounts;
 mod claude;
 mod codex;
+mod connection;
 mod harness;
 
 use std::io;
@@ -13,6 +14,7 @@ use std::path::PathBuf;
 use std::process::Command;
 
 pub use accounts::Accounts;
+pub use connection::{Cause, Connection, Connector, Event, Outcome, Progress};
 pub use harness::Harness;
 use workit_core::SessionId;
 
@@ -34,6 +36,11 @@ pub trait Agent {
 
     /// The agent on a terminal, if workit runs it on one.
     fn on_terminal(self: Box<Self>) -> Option<Box<dyn TerminalAgent>>;
+
+    /// What opens the conversation without a terminal, in `folder`, whose
+    /// commits are written to `git`: a worktree's own git folder, and the
+    /// repository's.
+    fn connector(&self, opening: &Opening, folder: &str, git: &[&str]) -> Connector;
 }
 
 /// How a harness keeps an account's files.

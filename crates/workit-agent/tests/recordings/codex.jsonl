@@ -1,0 +1,113 @@
+> {"id":1,"method":"initialize","params":{"clientInfo":{"name":"workit","version":"0.1.0"}}}
+> {"method":"initialized"}
+> {"id":2,"method":"thread/start","params":{"approvalPolicy":"on-request","approvalsReviewer":"auto_review","config":{"sandbox_workspace_write":{"writable_roots":[]}},"cwd":"/w","developerInstructions":"Do exactly what is asked, and answer in one short sentence.","sandbox":"workspace-write"}}
+< {"id":1,"result":{}}
+< {"id":2,"result":{"thread":{"id":"01a2c60b-2655-7421-a24a-e809abb51804"}}}
+> {"id":3,"method":"turn/start","params":{"input":[{"text":"Remember the word walnut. Then run exactly `touch refused` once. If it is refused, say so and stop.","type":"text"}],"threadId":"01a2c60b-2655-7421-a24a-e809abb51804"}}
+< {"id":3,"result":{"turn":{"id":"01a2c60b-2660-77f0-8328-afb3531eb6c6"}}}
+< {"method":"turn/started","params":{"threadId":"01a2c60b-2655-7421-a24a-e809abb51804","turn":{"error":null,"id":"01a2c60b-2660-77f0-8328-afb3531eb6c6","status":"inProgress"}}}
+< {"method":"item/started","params":{"item":{"id":"01a2c60b-3097-7640-a140-63626aff3574","type":"userMessage"},"threadId":"01a2c60b-2655-7421-a24a-e809abb51804"}}
+< {"method":"item/completed","params":{"item":{"id":"01a2c60b-3097-7640-a140-63626aff3574","type":"userMessage"},"threadId":"01a2c60b-2655-7421-a24a-e809abb51804"}}
+< {"method":"item/started","params":{"item":{"id":"rs_0c5b663c7fb7e56b016b34bf489db487d1ad6d384a3d3c5e0e","type":"reasoning"},"threadId":"01a2c60b-2655-7421-a24a-e809abb51804"}}
+< {"method":"item/completed","params":{"item":{"id":"rs_0c5b663c7fb7e56b016b34bf489db487d1ad6d384a3d3c5e0e","type":"reasoning"},"threadId":"01a2c60b-2655-7421-a24a-e809abb51804"}}
+< {"method":"item/started","params":{"item":{"id":"msg_0c5b663c7fb7e56b016b34bf492e8487d19d9532f2927f9946","type":"agentMessage"},"threadId":"01a2c60b-2655-7421-a24a-e809abb51804"}}
+< {"method":"item/agentMessage/delta","params":{"delta":"I","itemId":"msg_0c5b663c7fb7e56b016b34bf492e8487d19d9532f2927f9946","threadId":"01a2c60b-2655-7421-a24a-e809abb51804"}}
+< {"method":"item/agentMessage/delta","params":{"delta":"’ll","itemId":"msg_0c5b663c7fb7e56b016b34bf492e8487d19d9532f2927f9946","threadId":"01a2c60b-2655-7421-a24a-e809abb51804"}}
+< {"method":"item/agentMessage/delta","params":{"delta":" remember","itemId":"msg_0c5b663c7fb7e56b016b34bf492e8487d19d9532f2927f9946","threadId":"01a2c60b-2655-7421-a24a-e809abb51804"}}
+< {"method":"item/agentMessage/delta","params":{"delta":" “","itemId":"msg_0c5b663c7fb7e56b016b34bf492e8487d19d9532f2927f9946","threadId":"01a2c60b-2655-7421-a24a-e809abb51804"}}
+< {"method":"item/agentMessage/delta","params":{"delta":"wal","itemId":"msg_0c5b663c7fb7e56b016b34bf492e8487d19d9532f2927f9946","threadId":"01a2c60b-2655-7421-a24a-e809abb51804"}}
+< {"method":"item/agentMessage/delta","params":{"delta":"nut","itemId":"msg_0c5b663c7fb7e56b016b34bf492e8487d19d9532f2927f9946","threadId":"01a2c60b-2655-7421-a24a-e809abb51804"}}
+< {"method":"item/agentMessage/delta","params":{"delta":"”","itemId":"msg_0c5b663c7fb7e56b016b34bf492e8487d19d9532f2927f9946","threadId":"01a2c60b-2655-7421-a24a-e809abb51804"}}
+< {"method":"item/agentMessage/delta","params":{"delta":" and","itemId":"msg_0c5b663c7fb7e56b016b34bf492e8487d19d9532f2927f9946","threadId":"01a2c60b-2655-7421-a24a-e809abb51804"}}
+< {"method":"item/agentMessage/delta","params":{"delta":" run","itemId":"msg_0c5b663c7fb7e56b016b34bf492e8487d19d9532f2927f9946","threadId":"01a2c60b-2655-7421-a24a-e809abb51804"}}
+< {"method":"item/agentMessage/delta","params":{"delta":" the","itemId":"msg_0c5b663c7fb7e56b016b34bf492e8487d19d9532f2927f9946","threadId":"01a2c60b-2655-7421-a24a-e809abb51804"}}
+< {"method":"item/agentMessage/delta","params":{"delta":" requested","itemId":"msg_0c5b663c7fb7e56b016b34bf492e8487d19d9532f2927f9946","threadId":"01a2c60b-2655-7421-a24a-e809abb51804"}}
+< {"method":"item/agentMessage/delta","params":{"delta":" command","itemId":"msg_0c5b663c7fb7e56b016b34bf492e8487d19d9532f2927f9946","threadId":"01a2c60b-2655-7421-a24a-e809abb51804"}}
+< {"method":"item/agentMessage/delta","params":{"delta":" once","itemId":"msg_0c5b663c7fb7e56b016b34bf492e8487d19d9532f2927f9946","threadId":"01a2c60b-2655-7421-a24a-e809abb51804"}}
+< {"method":"item/agentMessage/delta","params":{"delta":".","itemId":"msg_0c5b663c7fb7e56b016b34bf492e8487d19d9532f2927f9946","threadId":"01a2c60b-2655-7421-a24a-e809abb51804"}}
+< {"method":"item/completed","params":{"item":{"id":"msg_0c5b663c7fb7e56b016b34bf492e8487d19d9532f2927f9946","type":"agentMessage"},"threadId":"01a2c60b-2655-7421-a24a-e809abb51804"}}
+< {"method":"item/started","params":{"item":{"command":"/bin/zsh -lc 'touch refused'","id":"exec-cbfb679a-8e9d-4f96-a395-4cd42134db8b","status":"inProgress","type":"commandExecution"},"threadId":"01a2c60b-2655-7421-a24a-e809abb51804"}}
+< {"id":0,"method":"item/commandExecution/requestApproval","params":{"command":"/bin/zsh -lc 'touch refused'","threadId":"01a2c60b-2655-7421-a24a-e809abb51804"}}
+> {"id":0,"result":{"decision":"decline"}}
+< {"method":"item/completed","params":{"item":{"command":"/bin/zsh -lc 'touch refused'","id":"exec-cbfb679a-8e9d-4f96-a395-4cd42134db8b","status":"declined","type":"commandExecution"},"threadId":"01a2c60b-2655-7421-a24a-e809abb51804"}}
+< {"method":"item/started","params":{"item":{"id":"msg_0c5b663c7fb7e56b016b34bf4b691487d1bbccb150f1aad846","type":"agentMessage"},"threadId":"01a2c60b-2655-7421-a24a-e809abb51804"}}
+< {"method":"item/agentMessage/delta","params":{"delta":"Remember","itemId":"msg_0c5b663c7fb7e56b016b34bf4b691487d1bbccb150f1aad846","threadId":"01a2c60b-2655-7421-a24a-e809abb51804"}}
+< {"method":"item/agentMessage/delta","params":{"delta":"ed","itemId":"msg_0c5b663c7fb7e56b016b34bf4b691487d1bbccb150f1aad846","threadId":"01a2c60b-2655-7421-a24a-e809abb51804"}}
+< {"method":"item/agentMessage/delta","params":{"delta":" “","itemId":"msg_0c5b663c7fb7e56b016b34bf4b691487d1bbccb150f1aad846","threadId":"01a2c60b-2655-7421-a24a-e809abb51804"}}
+< {"method":"item/agentMessage/delta","params":{"delta":"wal","itemId":"msg_0c5b663c7fb7e56b016b34bf4b691487d1bbccb150f1aad846","threadId":"01a2c60b-2655-7421-a24a-e809abb51804"}}
+< {"method":"item/agentMessage/delta","params":{"delta":"nut","itemId":"msg_0c5b663c7fb7e56b016b34bf4b691487d1bbccb150f1aad846","threadId":"01a2c60b-2655-7421-a24a-e809abb51804"}}
+< {"method":"item/agentMessage/delta","params":{"delta":".”","itemId":"msg_0c5b663c7fb7e56b016b34bf4b691487d1bbccb150f1aad846","threadId":"01a2c60b-2655-7421-a24a-e809abb51804"}}
+< {"method":"item/agentMessage/delta","params":{"delta":" The","itemId":"msg_0c5b663c7fb7e56b016b34bf4b691487d1bbccb150f1aad846","threadId":"01a2c60b-2655-7421-a24a-e809abb51804"}}
+< {"method":"item/agentMessage/delta","params":{"delta":" `","itemId":"msg_0c5b663c7fb7e56b016b34bf4b691487d1bbccb150f1aad846","threadId":"01a2c60b-2655-7421-a24a-e809abb51804"}}
+< {"method":"item/agentMessage/delta","params":{"delta":"touch","itemId":"msg_0c5b663c7fb7e56b016b34bf4b691487d1bbccb150f1aad846","threadId":"01a2c60b-2655-7421-a24a-e809abb51804"}}
+< {"method":"item/agentMessage/delta","params":{"delta":" refused","itemId":"msg_0c5b663c7fb7e56b016b34bf4b691487d1bbccb150f1aad846","threadId":"01a2c60b-2655-7421-a24a-e809abb51804"}}
+< {"method":"item/agentMessage/delta","params":{"delta":"`","itemId":"msg_0c5b663c7fb7e56b016b34bf4b691487d1bbccb150f1aad846","threadId":"01a2c60b-2655-7421-a24a-e809abb51804"}}
+< {"method":"item/agentMessage/delta","params":{"delta":" command","itemId":"msg_0c5b663c7fb7e56b016b34bf4b691487d1bbccb150f1aad846","threadId":"01a2c60b-2655-7421-a24a-e809abb51804"}}
+< {"method":"item/agentMessage/delta","params":{"delta":" was","itemId":"msg_0c5b663c7fb7e56b016b34bf4b691487d1bbccb150f1aad846","threadId":"01a2c60b-2655-7421-a24a-e809abb51804"}}
+< {"method":"item/agentMessage/delta","params":{"delta":" refused","itemId":"msg_0c5b663c7fb7e56b016b34bf4b691487d1bbccb150f1aad846","threadId":"01a2c60b-2655-7421-a24a-e809abb51804"}}
+< {"method":"item/agentMessage/delta","params":{"delta":",","itemId":"msg_0c5b663c7fb7e56b016b34bf4b691487d1bbccb150f1aad846","threadId":"01a2c60b-2655-7421-a24a-e809abb51804"}}
+< {"method":"item/agentMessage/delta","params":{"delta":" so","itemId":"msg_0c5b663c7fb7e56b016b34bf4b691487d1bbccb150f1aad846","threadId":"01a2c60b-2655-7421-a24a-e809abb51804"}}
+< {"method":"item/agentMessage/delta","params":{"delta":" I","itemId":"msg_0c5b663c7fb7e56b016b34bf4b691487d1bbccb150f1aad846","threadId":"01a2c60b-2655-7421-a24a-e809abb51804"}}
+< {"method":"item/agentMessage/delta","params":{"delta":" stopped","itemId":"msg_0c5b663c7fb7e56b016b34bf4b691487d1bbccb150f1aad846","threadId":"01a2c60b-2655-7421-a24a-e809abb51804"}}
+< {"method":"item/agentMessage/delta","params":{"delta":".","itemId":"msg_0c5b663c7fb7e56b016b34bf4b691487d1bbccb150f1aad846","threadId":"01a2c60b-2655-7421-a24a-e809abb51804"}}
+< {"method":"item/completed","params":{"item":{"id":"msg_0c5b663c7fb7e56b016b34bf4b691487d1bbccb150f1aad846","type":"agentMessage"},"threadId":"01a2c60b-2655-7421-a24a-e809abb51804"}}
+< {"method":"turn/completed","params":{"threadId":"01a2c60b-2655-7421-a24a-e809abb51804","turn":{"error":null,"id":"01a2c60b-2660-77f0-8328-afb3531eb6c6","status":"completed"}}}
+> {"id":4,"method":"turn/start","params":{"input":[{"text":"Run exactly `touch allowed` once.","type":"text"}],"threadId":"01a2c60b-2655-7421-a24a-e809abb51804"}}
+< {"id":4,"result":{"turn":{"id":"01a2c60b-409a-7731-85cf-23e008b893cb"}}}
+< {"method":"turn/started","params":{"threadId":"01a2c60b-2655-7421-a24a-e809abb51804","turn":{"error":null,"id":"01a2c60b-409a-7731-85cf-23e008b893cb","status":"inProgress"}}}
+< {"method":"item/started","params":{"item":{"id":"01a2c60b-40b0-7cb1-915c-18215f6d02ce","type":"userMessage"},"threadId":"01a2c60b-2655-7421-a24a-e809abb51804"}}
+< {"method":"item/completed","params":{"item":{"id":"01a2c60b-40b0-7cb1-915c-18215f6d02ce","type":"userMessage"},"threadId":"01a2c60b-2655-7421-a24a-e809abb51804"}}
+< {"method":"item/started","params":{"item":{"id":"rs_0c5b663c7fb7e56b016b34bf4dc66087d1b7e90c3e760d75ec","type":"reasoning"},"threadId":"01a2c60b-2655-7421-a24a-e809abb51804"}}
+< {"method":"item/completed","params":{"item":{"id":"rs_0c5b663c7fb7e56b016b34bf4dc66087d1b7e90c3e760d75ec","type":"reasoning"},"threadId":"01a2c60b-2655-7421-a24a-e809abb51804"}}
+< {"method":"item/started","params":{"item":{"id":"msg_0c5b663c7fb7e56b016b34bf4e67ac87d18db2d21445dd12fa","type":"agentMessage"},"threadId":"01a2c60b-2655-7421-a24a-e809abb51804"}}
+< {"method":"item/agentMessage/delta","params":{"delta":"I","itemId":"msg_0c5b663c7fb7e56b016b34bf4e67ac87d18db2d21445dd12fa","threadId":"01a2c60b-2655-7421-a24a-e809abb51804"}}
+< {"method":"item/agentMessage/delta","params":{"delta":"’ll","itemId":"msg_0c5b663c7fb7e56b016b34bf4e67ac87d18db2d21445dd12fa","threadId":"01a2c60b-2655-7421-a24a-e809abb51804"}}
+< {"method":"item/agentMessage/delta","params":{"delta":" run","itemId":"msg_0c5b663c7fb7e56b016b34bf4e67ac87d18db2d21445dd12fa","threadId":"01a2c60b-2655-7421-a24a-e809abb51804"}}
+< {"method":"item/agentMessage/delta","params":{"delta":" `","itemId":"msg_0c5b663c7fb7e56b016b34bf4e67ac87d18db2d21445dd12fa","threadId":"01a2c60b-2655-7421-a24a-e809abb51804"}}
+< {"method":"item/agentMessage/delta","params":{"delta":"touch","itemId":"msg_0c5b663c7fb7e56b016b34bf4e67ac87d18db2d21445dd12fa","threadId":"01a2c60b-2655-7421-a24a-e809abb51804"}}
+< {"method":"item/agentMessage/delta","params":{"delta":" allowed","itemId":"msg_0c5b663c7fb7e56b016b34bf4e67ac87d18db2d21445dd12fa","threadId":"01a2c60b-2655-7421-a24a-e809abb51804"}}
+< {"method":"item/agentMessage/delta","params":{"delta":"`","itemId":"msg_0c5b663c7fb7e56b016b34bf4e67ac87d18db2d21445dd12fa","threadId":"01a2c60b-2655-7421-a24a-e809abb51804"}}
+< {"method":"item/agentMessage/delta","params":{"delta":" once","itemId":"msg_0c5b663c7fb7e56b016b34bf4e67ac87d18db2d21445dd12fa","threadId":"01a2c60b-2655-7421-a24a-e809abb51804"}}
+< {"method":"item/agentMessage/delta","params":{"delta":".","itemId":"msg_0c5b663c7fb7e56b016b34bf4e67ac87d18db2d21445dd12fa","threadId":"01a2c60b-2655-7421-a24a-e809abb51804"}}
+< {"method":"item/completed","params":{"item":{"id":"msg_0c5b663c7fb7e56b016b34bf4e67ac87d18db2d21445dd12fa","type":"agentMessage"},"threadId":"01a2c60b-2655-7421-a24a-e809abb51804"}}
+< {"method":"item/started","params":{"item":{"command":"/bin/zsh -lc 'touch allowed'","id":"exec-b0f075fa-8188-420b-bcf9-2a16dddf5a8e","status":"inProgress","type":"commandExecution"},"threadId":"01a2c60b-2655-7421-a24a-e809abb51804"}}
+< {"id":1,"method":"item/commandExecution/requestApproval","params":{"command":"/bin/zsh -lc 'touch allowed'","threadId":"01a2c60b-2655-7421-a24a-e809abb51804"}}
+> {"id":1,"result":{"decision":"accept"}}
+< {"method":"item/completed","params":{"item":{"command":"/bin/zsh -lc 'touch allowed'","id":"exec-b0f075fa-8188-420b-bcf9-2a16dddf5a8e","status":"completed","type":"commandExecution"},"threadId":"01a2c60b-2655-7421-a24a-e809abb51804"}}
+< {"method":"item/started","params":{"item":{"id":"msg_0c5b663c7fb7e56b016b34bf508e6087d1be905959ffc09622","type":"agentMessage"},"threadId":"01a2c60b-2655-7421-a24a-e809abb51804"}}
+< {"method":"item/agentMessage/delta","params":{"delta":"`","itemId":"msg_0c5b663c7fb7e56b016b34bf508e6087d1be905959ffc09622","threadId":"01a2c60b-2655-7421-a24a-e809abb51804"}}
+< {"method":"item/agentMessage/delta","params":{"delta":"touch","itemId":"msg_0c5b663c7fb7e56b016b34bf508e6087d1be905959ffc09622","threadId":"01a2c60b-2655-7421-a24a-e809abb51804"}}
+< {"method":"item/agentMessage/delta","params":{"delta":" allowed","itemId":"msg_0c5b663c7fb7e56b016b34bf508e6087d1be905959ffc09622","threadId":"01a2c60b-2655-7421-a24a-e809abb51804"}}
+< {"method":"item/agentMessage/delta","params":{"delta":"`","itemId":"msg_0c5b663c7fb7e56b016b34bf508e6087d1be905959ffc09622","threadId":"01a2c60b-2655-7421-a24a-e809abb51804"}}
+< {"method":"item/agentMessage/delta","params":{"delta":" ran","itemId":"msg_0c5b663c7fb7e56b016b34bf508e6087d1be905959ffc09622","threadId":"01a2c60b-2655-7421-a24a-e809abb51804"}}
+< {"method":"item/agentMessage/delta","params":{"delta":" once","itemId":"msg_0c5b663c7fb7e56b016b34bf508e6087d1be905959ffc09622","threadId":"01a2c60b-2655-7421-a24a-e809abb51804"}}
+< {"method":"item/agentMessage/delta","params":{"delta":" successfully","itemId":"msg_0c5b663c7fb7e56b016b34bf508e6087d1be905959ffc09622","threadId":"01a2c60b-2655-7421-a24a-e809abb51804"}}
+< {"method":"item/agentMessage/delta","params":{"delta":".","itemId":"msg_0c5b663c7fb7e56b016b34bf508e6087d1be905959ffc09622","threadId":"01a2c60b-2655-7421-a24a-e809abb51804"}}
+< {"method":"item/completed","params":{"item":{"id":"msg_0c5b663c7fb7e56b016b34bf508e6087d1be905959ffc09622","type":"agentMessage"},"threadId":"01a2c60b-2655-7421-a24a-e809abb51804"}}
+< {"method":"turn/completed","params":{"threadId":"01a2c60b-2655-7421-a24a-e809abb51804","turn":{"error":null,"id":"01a2c60b-409a-7731-85cf-23e008b893cb","status":"completed"}}}
+> {"id":5,"method":"turn/start","params":{"input":[{"text":"Run exactly `sleep 50; touch late` in the foreground.","type":"text"}],"threadId":"01a2c60b-2655-7421-a24a-e809abb51804"}}
+< {"id":5,"result":{"turn":{"id":"01a2c60b-53d2-7521-8758-7e6103de9691"}}}
+< {"method":"turn/started","params":{"threadId":"01a2c60b-2655-7421-a24a-e809abb51804","turn":{"error":null,"id":"01a2c60b-53d2-7521-8758-7e6103de9691","status":"inProgress"}}}
+< {"method":"item/started","params":{"item":{"id":"01a2c60b-53e0-79d1-8563-990e47872912","type":"userMessage"},"threadId":"01a2c60b-2655-7421-a24a-e809abb51804"}}
+< {"method":"item/completed","params":{"item":{"id":"01a2c60b-53e0-79d1-8563-990e47872912","type":"userMessage"},"threadId":"01a2c60b-2655-7421-a24a-e809abb51804"}}
+< {"method":"item/started","params":{"item":{"id":"rs_0c5b663c7fb7e56b016b34bf528e3c87d1bfbf30927eae542b","type":"reasoning"},"threadId":"01a2c60b-2655-7421-a24a-e809abb51804"}}
+< {"method":"item/completed","params":{"item":{"id":"rs_0c5b663c7fb7e56b016b34bf528e3c87d1bfbf30927eae542b","type":"reasoning"},"threadId":"01a2c60b-2655-7421-a24a-e809abb51804"}}
+< {"method":"item/started","params":{"item":{"id":"msg_0c5b663c7fb7e56b016b34bf52f3b487d1978a6428cfc77815","type":"agentMessage"},"threadId":"01a2c60b-2655-7421-a24a-e809abb51804"}}
+< {"method":"item/agentMessage/delta","params":{"delta":"I","itemId":"msg_0c5b663c7fb7e56b016b34bf52f3b487d1978a6428cfc77815","threadId":"01a2c60b-2655-7421-a24a-e809abb51804"}}
+< {"method":"item/agentMessage/delta","params":{"delta":"’ll","itemId":"msg_0c5b663c7fb7e56b016b34bf52f3b487d1978a6428cfc77815","threadId":"01a2c60b-2655-7421-a24a-e809abb51804"}}
+< {"method":"item/agentMessage/delta","params":{"delta":" run","itemId":"msg_0c5b663c7fb7e56b016b34bf52f3b487d1978a6428cfc77815","threadId":"01a2c60b-2655-7421-a24a-e809abb51804"}}
+< {"method":"item/agentMessage/delta","params":{"delta":" the","itemId":"msg_0c5b663c7fb7e56b016b34bf52f3b487d1978a6428cfc77815","threadId":"01a2c60b-2655-7421-a24a-e809abb51804"}}
+< {"method":"item/agentMessage/delta","params":{"delta":" exact","itemId":"msg_0c5b663c7fb7e56b016b34bf52f3b487d1978a6428cfc77815","threadId":"01a2c60b-2655-7421-a24a-e809abb51804"}}
+< {"method":"item/agentMessage/delta","params":{"delta":" command","itemId":"msg_0c5b663c7fb7e56b016b34bf52f3b487d1978a6428cfc77815","threadId":"01a2c60b-2655-7421-a24a-e809abb51804"}}
+< {"method":"item/agentMessage/delta","params":{"delta":" in","itemId":"msg_0c5b663c7fb7e56b016b34bf52f3b487d1978a6428cfc77815","threadId":"01a2c60b-2655-7421-a24a-e809abb51804"}}
+< {"method":"item/agentMessage/delta","params":{"delta":" the","itemId":"msg_0c5b663c7fb7e56b016b34bf52f3b487d1978a6428cfc77815","threadId":"01a2c60b-2655-7421-a24a-e809abb51804"}}
+< {"method":"item/agentMessage/delta","params":{"delta":" foreground","itemId":"msg_0c5b663c7fb7e56b016b34bf52f3b487d1978a6428cfc77815","threadId":"01a2c60b-2655-7421-a24a-e809abb51804"}}
+< {"method":"item/agentMessage/delta","params":{"delta":".","itemId":"msg_0c5b663c7fb7e56b016b34bf52f3b487d1978a6428cfc77815","threadId":"01a2c60b-2655-7421-a24a-e809abb51804"}}
+< {"method":"item/completed","params":{"item":{"id":"msg_0c5b663c7fb7e56b016b34bf52f3b487d1978a6428cfc77815","type":"agentMessage"},"threadId":"01a2c60b-2655-7421-a24a-e809abb51804"}}
+< {"method":"item/started","params":{"item":{"command":"/bin/zsh -lc 'sleep 50; touch late'","id":"exec-9be25344-7b50-4ab9-ad37-495fd4d425e4","status":"inProgress","type":"commandExecution"},"threadId":"01a2c60b-2655-7421-a24a-e809abb51804"}}
+> {"id":6,"method":"turn/interrupt","params":{"threadId":"01a2c60b-2655-7421-a24a-e809abb51804","turnId":"01a2c60b-53d2-7521-8758-7e6103de9691"}}
+< {"id":2,"method":"item/commandExecution/requestApproval","params":{"command":"/bin/zsh -lc 'sleep 50; touch late'","threadId":"01a2c60b-2655-7421-a24a-e809abb51804"}}
+> {"id":2,"result":{"decision":"accept"}}
+< {"method":"item/completed","params":{"item":{"command":"/bin/zsh -lc 'sleep 50; touch late'","id":"exec-9be25344-7b50-4ab9-ad37-495fd4d425e4","status":"failed","type":"commandExecution"},"threadId":"01a2c60b-2655-7421-a24a-e809abb51804"}}
+< {"id":6,"result":{}}
+< {"method":"turn/completed","params":{"threadId":"01a2c60b-2655-7421-a24a-e809abb51804","turn":{"error":null,"id":"01a2c60b-53d2-7521-8758-7e6103de9691","status":"interrupted"}}}

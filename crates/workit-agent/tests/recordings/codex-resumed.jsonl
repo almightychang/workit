@@ -1,0 +1,16 @@
+> {"id":1,"method":"initialize","params":{"clientInfo":{"name":"workit","version":"0.1.0"}}}
+> {"method":"initialized"}
+> {"id":2,"method":"thread/resume","params":{"approvalPolicy":"on-request","approvalsReviewer":"auto_review","config":{"sandbox_workspace_write":{"writable_roots":[]}},"cwd":"/w","developerInstructions":"Do exactly what is asked, and answer in one short sentence.","sandbox":"workspace-write","threadId":"01a2c60b-2655-7421-a24a-e809abb51804"}}
+< {"id":1,"result":{}}
+< {"id":2,"result":{"thread":{"id":"01a2c60b-2655-7421-a24a-e809abb51804"}}}
+> {"id":3,"method":"turn/start","params":{"input":[{"text":"Which word were you to remember?","type":"text"}],"threadId":"01a2c60b-2655-7421-a24a-e809abb51804"}}
+< {"id":3,"result":{"turn":{"id":"01a2c60b-6845-7052-a7d4-374d1f927082"}}}
+< {"method":"turn/started","params":{"threadId":"01a2c60b-2655-7421-a24a-e809abb51804","turn":{"error":null,"id":"01a2c60b-6845-7052-a7d4-374d1f927082","status":"inProgress"}}}
+< {"method":"item/started","params":{"item":{"id":"01a2c60b-73c6-7b22-be1f-d6fd4d4417e5","type":"userMessage"},"threadId":"01a2c60b-2655-7421-a24a-e809abb51804"}}
+< {"method":"item/completed","params":{"item":{"id":"01a2c60b-73c6-7b22-be1f-d6fd4d4417e5","type":"userMessage"},"threadId":"01a2c60b-2655-7421-a24a-e809abb51804"}}
+< {"method":"item/started","params":{"item":{"id":"msg_02c26a82c6c6cce0016b34bf59fc2487d29f892e22d50147a3","type":"agentMessage"},"threadId":"01a2c60b-2655-7421-a24a-e809abb51804"}}
+< {"method":"item/agentMessage/delta","params":{"delta":"Wal","itemId":"msg_02c26a82c6c6cce0016b34bf59fc2487d29f892e22d50147a3","threadId":"01a2c60b-2655-7421-a24a-e809abb51804"}}
+< {"method":"item/agentMessage/delta","params":{"delta":"nut","itemId":"msg_02c26a82c6c6cce0016b34bf59fc2487d29f892e22d50147a3","threadId":"01a2c60b-2655-7421-a24a-e809abb51804"}}
+< {"method":"item/agentMessage/delta","params":{"delta":".","itemId":"msg_02c26a82c6c6cce0016b34bf59fc2487d29f892e22d50147a3","threadId":"01a2c60b-2655-7421-a24a-e809abb51804"}}
+< {"method":"item/completed","params":{"item":{"id":"msg_02c26a82c6c6cce0016b34bf59fc2487d29f892e22d50147a3","type":"agentMessage"},"threadId":"01a2c60b-2655-7421-a24a-e809abb51804"}}
+< {"method":"turn/completed","params":{"threadId":"01a2c60b-2655-7421-a24a-e809abb51804","turn":{"error":null,"id":"01a2c60b-6845-7052-a7d4-374d1f927082","status":"completed"}}}

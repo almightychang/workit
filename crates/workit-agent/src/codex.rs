@@ -3,7 +3,11 @@
 use std::io;
 use std::process::Command;
 
-use crate::{Agent, Files, Home, TerminalAgent};
+use serde_json::json;
+
+use crate::{Agent, Connector, Files, Home, Opening, TerminalAgent};
+
+pub(crate) mod protocol;
 
 pub(crate) struct Codex {
     pub program: String,
@@ -37,6 +41,29 @@ impl Agent for Codex {
     /// app server, which draws nothing.
     fn on_terminal(self: Box<Self>) -> Option<Box<dyn TerminalAgent>> {
         None
+    }
+
+    /// Codex confines what it runs to `folder`, so the commits it makes need
+    /// `git` opened, each folder by name: it closes a worktree's own even
+    /// where the repository's is open. What goes past that its own reviewer allows or not.
+    fn connector(&self, opening: &Opening, folder: &str, git: &[&str]) -> Connector {
+        let mut params = json!({
+            "cwd": folder,
+            "approvalPolicy": "on-request",
+            "approvalsReviewer": "auto_review",
+            "sandbox": "workspace-write",
+            "config": {"sandbox_workspace_write": {"writable_roots": git}},
+            "developerInstructions": opening.guide,
+        });
+        if opening.resumed {
+            params["threadId"] = opening.session.to_string().into();
+        }
+        let method = if opening.resumed { "thread/resume" } else { "thread/start" };
+        Connector {
+            command_line: vec![self.program.clone(), "app-server".into()],
+            protocol: Box::new(protocol::AppServer::new(protocol::Request { method, params })),
+            first: opening.first.map(str::to_owned),
+        }
     }
 }
 
