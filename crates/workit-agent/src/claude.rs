@@ -12,7 +12,9 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use serde_json::Value;
 use workit_core::SessionId;
 
-use crate::{Agent, Files, Home, Opening, TerminalAgent};
+use crate::{Agent, Connector, Files, Home, Opening, TerminalAgent};
+
+pub(crate) mod protocol;
 
 /// How long to wait for Claude to let go of its config before giving up.
 const LOCK_PATIENCE: Duration = Duration::from_secs(5);
@@ -87,6 +89,15 @@ impl Agent for Claude {
 
     fn on_terminal(self: Box<Self>) -> Option<Box<dyn TerminalAgent>> {
         Some(self)
+    }
+
+    fn connector(&self, opening: &Opening, _: &str, _: &[&str]) -> Connector {
+        let spoken = ["-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--include-partial-messages", "--permission-prompt-tool", "stdio"];
+        Connector {
+            command_line: [self.words(opening), spoken.map(str::to_owned).into()].concat(),
+            protocol: Box::new(protocol::StreamJson::new(opening.session.clone())),
+            first: opening.first.map(str::to_owned),
+        }
     }
 }
 

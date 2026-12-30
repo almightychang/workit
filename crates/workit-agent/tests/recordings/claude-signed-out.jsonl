@@ -1,0 +1,6 @@
+> {"request":{"subtype":"initialize"},"request_id":"workit-1","type":"control_request"}
+< {"response":{"request_id":"workit-1","subtype":"success"},"type":"control_response"}
+> {"message":{"content":"hi","role":"user"},"type":"user"}
+< {"permissionMode":"auto","subtype":"init","type":"system"}
+< {"error":"authentication_failed","message":{"content":[{"type":"text"}]},"parent_tool_use_id":null,"type":"assistant"}
+< {"is_error":true,"result":"Not logged in · Please run /login","subtype":"success","type":"result"}

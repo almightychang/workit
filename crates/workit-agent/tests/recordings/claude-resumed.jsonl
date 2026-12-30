@@ -1,0 +1,8 @@
+> {"request":{"subtype":"initialize"},"request_id":"workit-1","type":"control_request"}
+< {"response":{"request_id":"workit-1","subtype":"success"},"type":"control_response"}
+> {"message":{"content":"Which word were you to remember?","role":"user"},"type":"user"}
+< {"permissionMode":"auto","subtype":"init","type":"system"}
+< {"event":{"message":{"id":"msg_011CiXaxcFphY48pEetGhV8w"},"type":"message_start"},"parent_tool_use_id":null,"type":"stream_event"}
+< {"event":{"delta":{"text":"Walnut.","type":"text_delta"},"index":0,"type":"content_block_delta"},"parent_tool_use_id":null,"type":"stream_event"}
+< {"message":{"content":[{"type":"text"}]},"parent_tool_use_id":null,"type":"assistant"}
+< {"is_error":false,"result":"Walnut.","subtype":"success","type":"result"}
