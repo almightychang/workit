@@ -10,7 +10,7 @@ use std::io::{Read, Write};
 use std::rc::Rc;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use libghostty_vt::mouse::{self, EncoderSize, Position};
 use libghostty_vt::paste;
@@ -23,7 +23,7 @@ use terminput::{Encoding, KittyFlags};
 use portable_pty::{ChildKiller, CommandBuilder, MasterPty, PtySize, native_pty_system};
 
 use crate::Error;
-use crate::status::{Heard, Reader, Report, ends_turn};
+use crate::status::{Heard, Reader, Report, ends_turn, find};
 
 const COLS: u16 = 80;
 const ROWS: u16 = 24;
@@ -34,6 +34,12 @@ const CELL: (u32, u32) = (8, 16);
 const KEPT: usize = 16;
 /// The most text a program may put on a person's clipboard at once.
 const CLIPBOARD: usize = 1 << 20;
+/// How a program turns synchronized output on before it draws a screen, and
+/// off once the screen is whole.
+const SYNC_ON: &[u8] = b"\x1b[?2026h";
+const SYNC_OFF: &[u8] = b"\x1b[?2026l";
+/// How long a program may take to draw a screen, as Ghostty allows.
+const SYNC_TIMEOUT: Duration = Duration::from_secs(1);
 
 pub struct Terminal {
     pub handle: Handle,
@@ -229,7 +235,7 @@ fn own(
                         }
                     }
                 }
-                screen.vt_write(&bytes);
+                painter.write(&mut screen, &bytes);
             }
             Message::Input(bytes) => {
                 let _ = writer.borrow_mut().write_all(&bytes);
@@ -256,6 +262,7 @@ fn own(
                     return;
                 }
                 current = (cols, rows);
+                painter.shown = Shown::Live;
             }
             Message::Resize { .. } => {}
             Message::Frame { reply, seen } => {
@@ -381,8 +388,18 @@ fn inside(bwrap: u32) -> Option<u32> {
     children.split_whitespace().next()?.parse().ok()
 }
 
-/// libghostty's render objects, kept to turn the screen into frames.
+/// What a person is shown: the screen as it is, or as it was before the
+/// program began to draw the next.
+enum Shown {
+    Live,
+    Snapshot { frame: Frame, since: Instant },
+}
+
+/// Writes the program's output to the screen and turns the screen into
+/// frames, with libghostty's render objects.
 struct Painter {
+    shown: Shown,
+    splitter: Splitter,
     state: RenderState<'static>,
     rows: RowIterator<'static>,
     cells: CellIterator<'static>,
@@ -390,10 +407,30 @@ struct Painter {
 
 impl Painter {
     fn new() -> Result<Painter, Error> {
-        Ok(Painter { state: RenderState::new()?, rows: RowIterator::new()?, cells: CellIterator::new()? })
+        Ok(Painter { shown: Shown::Live, splitter: Splitter::default(), state: RenderState::new()?, rows: RowIterator::new()?, cells: CellIterator::new()? })
+    }
+
+    fn write(&mut self, screen: &mut Screen<'static, 'static>, output: &[u8]) {
+        let (whole, drawing) = self.splitter.split(output);
+        screen.vt_write(&whole);
+        if !screen.mode(Mode::SYNC_OUTPUT).unwrap_or(false) {
+            self.shown = if drawing.is_empty() { Shown::Live } else { self.snapshot(screen) };
+        }
+        screen.vt_write(&drawing);
+    }
+
+    fn snapshot(&mut self, screen: &Screen<'static, 'static>) -> Shown {
+        self.paint(screen).map_or(Shown::Live, |frame| Shown::Snapshot { frame, since: Instant::now() })
     }
 
     fn frame(&mut self, screen: &Screen<'static, 'static>) -> Result<Frame, Error> {
+        match &self.shown {
+            Shown::Snapshot { frame, since } if since.elapsed() < SYNC_TIMEOUT => Ok(frame.clone()),
+            Shown::Snapshot { .. } | Shown::Live => self.paint(screen),
+        }
+    }
+
+    fn paint(&mut self, screen: &Screen<'static, 'static>) -> Result<Frame, Error> {
         let snapshot = self.state.update(screen)?;
         let (cols, rows) = (snapshot.cols()?, snapshot.rows()?);
         let cursor = match snapshot.cursor_viewport()? {
@@ -431,6 +468,30 @@ impl Painter {
         let scrolled = scrollbar.total.saturating_sub(scrollbar.offset + scrollbar.len);
         Ok(Frame { cols, rows, cells, cursor, mouse: screen.is_mouse_tracking()?, links: links.uris, scrolled: u32::try_from(scrolled).unwrap_or(u32::MAX) })
     }
+}
+
+/// Splits a program's output where it begins a screen it has not finished.
+#[derive(Default)]
+struct Splitter {
+    /// The start of a sequence the last read cut off.
+    cut: Vec<u8>,
+}
+
+impl Splitter {
+    /// The output up to the unfinished screen, and that screen's.
+    fn split(&mut self, output: &[u8]) -> (Vec<u8>, Vec<u8>) {
+        let mut whole = [&self.cut, output].concat();
+        self.cut = whole.split_off(whole.len() - cut_off(&whole));
+        let finished = whole.windows(SYNC_OFF.len()).rposition(|window| window == SYNC_OFF).map_or(0, |at| at + SYNC_OFF.len());
+        let drawing = find(&whole[finished..], SYNC_ON).map_or_else(Vec::new, |at| whole.split_off(finished + at));
+        (whole, drawing)
+    }
+}
+
+/// How many bytes at the output's end may begin a synchronized output
+/// sequence.
+fn cut_off(output: &[u8]) -> usize {
+    (1..SYNC_ON.len()).rev().find(|&length| output.ends_with(&SYNC_ON[..length])).unwrap_or(0)
 }
 
 /// The links a frame's cells point into, each once.
@@ -513,4 +574,41 @@ fn pty(error: impl Display) -> Error {
 
 fn stopped() -> Error {
     Error::Pty("the terminal stopped".into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn output_splits_where_an_unfinished_screen_begins() {
+        let cases = [
+            ("a", "a", ""),
+            ("a<b>c", "a<b>c", ""),
+            ("a<b", "a", "<b"),
+            ("a<b>c<d", "a<b>c", "<d"),
+            ("a<b<c", "a", "<b<c"),
+            ("a>b", "a>b", ""),
+        ];
+        let bytes = |text: &str| text.replace('<', "\x1b[?2026h").replace('>', "\x1b[?2026l").into_bytes();
+        for (output, whole, drawing) in cases {
+            assert_eq!(Splitter::default().split(&bytes(output)), (bytes(whole), bytes(drawing)), "{output}");
+        }
+    }
+
+    #[test]
+    fn a_screen_is_shown_whole_wherever_a_read_cuts_the_output() {
+        let mut output = b"\x1b[Hone\x1b[?2026h\x1b[Htwo\x1b[?2026l".to_vec();
+        output.extend(b"\x1b[?2026h\x1b[Hsix\x1b[?2026l");
+        for cut in 0..output.len() {
+            let mut screen = Screen::new(Options { cols: 3, rows: 1, max_scrollback: 0 }).unwrap();
+            let mut painter = Painter::new().unwrap();
+            painter.write(&mut screen, b"\x1b[?2026h\x1b[Hone\x1b[?2026l");
+            painter.write(&mut screen, &output[..cut]);
+            let shown = painter.frame(&screen).unwrap().lines().join("");
+            assert!(["one", "two", "six"].contains(&shown.as_str()), "{shown} at {cut}");
+            painter.write(&mut screen, &output[cut..]);
+            assert_eq!(painter.frame(&screen).unwrap().lines(), ["six"], "cut at {cut}");
+        }
+    }
 }
