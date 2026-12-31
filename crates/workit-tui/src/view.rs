@@ -785,7 +785,7 @@ mod tests {
         short.threads = vec![pull(12, ThreadState::Open, Some(Checks::Failed)), pull(3, ThreadState::Open, None)];
         app.update(Input::Tab(Tab::Inbox));
         app.cursor.selected = Some("short".into());
-        app.said.insert("x-short".into(), vec!["The store test races.".into(), "Shall I fix it?".into()]);
+        app.last_lines.insert("x-short".into(), vec!["The store test races.".into(), "Shall I fix it?".into()]);
         app
     }
 
@@ -1025,7 +1025,7 @@ mod tests {
     #[test]
     fn every_inbox_row_stays_open_with_a_rule_under_it() {
         let mut app = inbox();
-        app.said.insert("x-long".into(), vec!["Which name?".into()]);
+        app.last_lines.insert("x-long".into(), vec!["Which name?".into()]);
         let buffer = drawn(&app);
         let (x, long) = find(&buffer, "long ").unwrap();
         assert_eq!(find(&buffer, "│ Which name?").map(|(_, y)| y), Some(long + 1), "open though not selected");

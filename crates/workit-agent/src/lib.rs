@@ -1,7 +1,7 @@
 //! Agents, run through the harness of their account: how to sign in to it,
-//! how to run its program, and how to speak to it. Nothing outside this
-//! crate goes by which harness it is, but the usage limits, read for Claude
-//! alone.
+//! how to run its program, and how to exchange messages with it. Nothing
+//! outside this crate goes by which harness it is, but the usage limits,
+//! read for Claude alone.
 
 mod account;
 mod accounts;
@@ -38,8 +38,9 @@ pub trait Agent {
     /// where workit cannot show it.
     fn interactive_command(&self, opening: &Opening) -> Result<Vec<String>, Refused>;
 
-    /// What runs it with no screen, for workit to speak to. Its commits are
-    /// written to `git`: a worktree's own git folder, and the repository's.
+    /// What runs it with no screen, for workit to exchange messages with.
+    /// Its commits are written to `git`: a worktree's own git folder, and the
+    /// repository's.
     fn connector(&self, opening: &Opening, git: &[&str]) -> Connector;
 }
 
@@ -80,7 +81,7 @@ trait Program {
     }
 
     /// What of its own home every account shares: how a person set the
-    /// program up, and nothing of who signed in or what was said.
+    /// program up, and nothing of sign-ins or conversations.
     fn shared_settings(&self) -> &'static [&'static str];
 
     /// The arguments that sign a person in.

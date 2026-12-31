@@ -26,7 +26,7 @@ const CONFIG: &str = ".claude.json";
 pub(crate) struct Claude;
 
 impl Claude {
-    /// Claude Code's config: in its folder when it is told of one, and
+    /// Claude Code's config: in its folder when it is given one, and
     /// beside its own.
     fn config(home: &Home) -> PathBuf {
         let folder = &home.folder;
@@ -149,10 +149,10 @@ impl Agent for ClaudeAgent {
     }
 
     fn connector(&self, opening: &Opening, _: &[&str]) -> Connector {
-        let spoken = ["-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--include-partial-messages", "--permission-prompt-tool", "stdio"];
+        let stream_json = ["-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--include-partial-messages", "--permission-prompt-tool", "stdio"];
         let (words, first) = self.words(opening);
         Connector {
-            command_line: [words, spoken.map(str::to_owned).into()].concat(),
+            command_line: [words, stream_json.map(str::to_owned).into()].concat(),
             protocol: Box::new(protocol::StreamJson::new(self.session.clone())),
             first,
         }
@@ -232,7 +232,7 @@ mod tests {
         fs::create_dir_all(&folder).unwrap();
         fs::write(folder.join("s.jsonl"), "").unwrap();
         assert_eq!(agent.interactive_command(&opening).unwrap(), words("--resume"));
-        let told = Opening { first: Some("news"), ..opening };
-        assert_eq!(agent.interactive_command(&told).unwrap(), [words("--resume"), vec!["news".into()]].concat());
+        let given_first = Opening { first: Some("news"), ..opening };
+        assert_eq!(agent.interactive_command(&given_first).unwrap(), [words("--resume"), vec!["news".into()]].concat());
     }
 }

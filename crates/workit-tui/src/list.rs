@@ -162,7 +162,7 @@ fn details(app: &App, line: &Line) -> Vec<Text<'static>> {
             .collect(),
         (false, None) => vec![Text::styled("its agent stopped", DIM)],
         (false, Some(agent)) => {
-            app.said.get(&agent.sandbox).into_iter().flatten().map(|said| Text::styled(format!("│ {said}"), DIM)).collect()
+            app.last_lines.get(&agent.sandbox).into_iter().flatten().map(|line| Text::styled(format!("│ {line}"), DIM)).collect()
         }
     };
     updates.chain(middle).collect()

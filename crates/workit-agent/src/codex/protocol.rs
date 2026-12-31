@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use serde_json::{Value, json};
 use workit_core::SessionId;
 
-use crate::connection::{Cause, Event, Heard, Outcome, Progress, Protocol};
+use crate::connection::{Cause, Event, Received, Outcome, Progress, Protocol};
 
 pub struct AppServer {
     /// What starts or resumes the conversation.
@@ -25,8 +25,8 @@ pub struct Request {
 }
 
 enum Purpose {
-    /// Says who speaks, before the conversation opens.
-    Greet,
+    /// Names the client, before the conversation opens.
+    Initialize,
     Open,
     Turn,
     Interrupt,
@@ -58,34 +58,34 @@ impl AppServer {
     }
 
     /// The program answered a request.
-    fn answered(&mut self, message: &Value) -> Heard {
+    fn response(&mut self, message: &Value) -> Received {
         let failed = message.get("error").map(|error| text(&error["message"]));
         let purpose = message["id"].as_u64().and_then(|id| self.waiting.remove(&id));
         match (purpose, failed) {
-            (Some(Purpose::Greet | Purpose::Open), Some(why)) => Heard { opened: Some(Err(why)), ..Heard::default() },
+            (Some(Purpose::Initialize | Purpose::Open), Some(why)) => Received { opened: Some(Err(why)), ..Received::default() },
             (Some(Purpose::Open), None) => match message["result"]["thread"]["id"].as_str() {
                 Some(thread) => {
                     self.session = Some(thread.into());
-                    Heard { opened: Some(Ok(thread.into())), ..Heard::default() }
+                    Received { opened: Some(Ok(thread.into())), ..Received::default() }
                 }
-                None => Heard { opened: Some(Err("Codex named no conversation".into())), ..Heard::default() },
+                None => Received { opened: Some(Err("Codex named no conversation".into())), ..Received::default() },
             },
             (Some(Purpose::Turn), Some(message)) => {
                 self.turn = Turn::None;
                 Event::TurnEnded(Outcome::Failed { cause: Cause::Other, message }).into()
             }
-            _ => Heard::default(),
+            _ => Received::default(),
         }
     }
 
     /// The turn has its id, by which it is interrupted.
-    fn began(&mut self, turn: String) -> Heard {
+    fn turn_started(&mut self, turn: String) -> Received {
         let interrupt = matches!(self.turn, Turn::Asked { interrupt: true });
         self.turn = Turn::Running(turn);
-        Heard { replies: if interrupt { self.interrupt() } else { Vec::new() }, ..Heard::default() }
+        Received { replies: if interrupt { self.interrupt() } else { Vec::new() }, ..Received::default() }
     }
 
-    fn asks(&mut self, method: &str, message: &Value) -> Heard {
+    fn request_received(&mut self, method: &str, message: &Value) -> Received {
         let params = &message["params"];
         let (question, permissions) = match method {
             "item/commandExecution/requestApproval" => (text(&params["command"]), None),
@@ -93,7 +93,7 @@ impl AppServer {
             "item/permissions/requestApproval" => (params["reason"].as_str().unwrap_or("more permissions").to_owned(), Some(params["permissions"].clone())),
             _ => {
                 let refusal = json!({"id": message["id"], "error": {"code": -32601, "message": "workit does not do this"}});
-                return Heard { replies: vec![refusal], ..Heard::default() };
+                return Received { replies: vec![refusal], ..Received::default() };
             }
         };
         let id = message["id"].to_string();
@@ -104,17 +104,17 @@ impl AppServer {
 
 impl Protocol for AppServer {
     fn open(&mut self) -> Vec<Value> {
-        let hello = json!({"clientInfo": {"name": "workit", "version": env!("CARGO_PKG_VERSION")}});
+        let client = json!({"clientInfo": {"name": "workit", "version": env!("CARGO_PKG_VERSION")}});
         let (method, params) = (self.opening.method, self.opening.params.clone());
-        vec![self.request(Purpose::Greet, "initialize", hello), json!({"method": "initialized"}), self.request(Purpose::Open, method, params)]
+        vec![self.request(Purpose::Initialize, "initialize", client), json!({"method": "initialized"}), self.request(Purpose::Open, method, params)]
     }
 
     fn send(&mut self, text: &str) -> Vec<Value> {
         if !matches!(self.turn, Turn::Running(_)) {
             self.turn = Turn::Asked { interrupt: false };
         }
-        let said = json!({"threadId": self.session, "input": [{"type": "text", "text": text}]});
-        vec![self.request(Purpose::Turn, "turn/start", said)]
+        let params = json!({"threadId": self.session, "input": [{"type": "text", "text": text}]});
+        vec![self.request(Purpose::Turn, "turn/start", params)]
     }
 
     fn answer(&mut self, question: &str, allow: bool) -> Vec<Value> {
@@ -141,30 +141,30 @@ impl Protocol for AppServer {
         }
     }
 
-    /// What a subagent's thread says is its own agent's to hear; what it
-    /// asks is the person's.
-    fn hear(&mut self, message: &Value) -> Heard {
-        let Some(method) = message["method"].as_str() else { return self.answered(message) };
+    /// A subagent's text and tools are left out; its questions are the
+    /// person's to answer.
+    fn receive(&mut self, message: &Value) -> Received {
+        let Some(method) = message["method"].as_str() else { return self.response(message) };
         if message.get("id").is_some() {
-            return self.asks(method, message);
+            return self.request_received(method, message);
         }
         let params = &message["params"];
         if self.session.as_ref().is_none_or(|session| params["threadId"] != session.to_string()) {
-            return Heard::default();
+            return Received::default();
         }
         match method {
-            "turn/started" => self.began(text(&params["turn"]["id"])),
+            "turn/started" => self.turn_started(text(&params["turn"]["id"])),
             "item/agentMessage/delta" => Event::Text { id: text(&params["itemId"]), delta: text(&params["delta"]) }.into(),
             "item/started" | "item/completed" => match title(&params["item"]) {
                 Some(title) => Event::Tool { id: text(&params["item"]["id"]), title, state: state(method, &params["item"]["status"]) }.into(),
-                None => Heard::default(),
+                None => Received::default(),
             },
             "turn/completed" => {
                 self.turn = Turn::None;
                 self.asked.clear();
                 Event::TurnEnded(outcome(&params["turn"])).into()
             }
-            _ => Heard::default(),
+            _ => Received::default(),
         }
     }
 }

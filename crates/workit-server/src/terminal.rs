@@ -23,7 +23,7 @@ use terminput::{Encoding, KittyFlags};
 use portable_pty::{ChildKiller, CommandBuilder, MasterPty, PtySize, native_pty_system};
 
 use crate::Error;
-use crate::status::{Heard, Reader, Report, ends_turn};
+use crate::status::{self, Reader, Report, ends_turn};
 
 const COLS: u16 = 80;
 const ROWS: u16 = 24;
@@ -215,14 +215,14 @@ fn own(
     for message in messages {
         match message {
             Message::Output(bytes) => {
-                for heard in reader.read(&bytes) {
-                    match heard {
-                        Heard::Query(answer) => {
+                for message in reader.read(&bytes) {
+                    match message {
+                        status::Message::Query(answer) => {
                             let _ = writer.borrow_mut().write_all(&answer);
                         }
-                        Heard::Report(heard) => {
+                        status::Message::Report(reported) => {
                             let last = status.map(|report| report.status);
-                            status = Report::heard(status, heard, Instant::now());
+                            status = Report::updated(status, reported, Instant::now());
                             if ends_turn(last, status.map(|report| report.status)) {
                                 turned();
                             }

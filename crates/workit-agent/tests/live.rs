@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::mpsc::{self, Receiver};
 
-use person::{ALLOWS, ASKS_BACK, GREETS, GUIDE, INTERRUPTS, REFUSES, Turn, failure, said};
+use person::{ALLOWS, ASKS_BACK, GREETS, GUIDE, INTERRUPTS, REFUSES, Turn, failure, text};
 use tempfile::TempDir;
 use workit_agent::{Access, Accounts, Cause, Connection, Event, Harness, Opening, Outcome};
 use workit_core::{AccountName, Agent, SessionId};
@@ -59,8 +59,8 @@ fn open(account: &AccountName, folder: &Path, session: &SessionId, more: &[&str]
     let recorded = ["sh", "-c", RECORDED, "sh", recording.to_str().unwrap()];
     let words: Vec<&str> = recorded.into_iter().chain(connector.command_line.iter().map(String::as_str)).chain(more.iter().copied()).collect();
     let command = program(&words, agent.access(), folder);
-    let (events, heard) = mpsc::channel();
-    (connector.connect(command, events).unwrap(), heard)
+    let (sender, events) = mpsc::channel();
+    (connector.connect(command, sender).unwrap(), events)
 }
 
 fn a_whole_conversation(harness: Harness, more: &[&str]) {
@@ -69,8 +69,8 @@ fn a_whole_conversation(harness: Harness, more: &[&str]) {
     let ended = |events: &[Event]| (events.last().cloned(), events.iter().filter(|event| matches!(event, Event::Ask { .. })).count());
     let done = |asked| (Some(Event::TurnEnded(Outcome::Done)), asked);
 
-    let (mut connection, heard) = open(&account, dir.path(), &SessionId::new(), more, &account.to_string());
-    let mut hold = |turn: &Turn| person::hold(turn, &mut connection, &heard);
+    let (mut connection, events) = open(&account, dir.path(), &SessionId::new(), more, &account.to_string());
+    let mut hold = |turn: &Turn| person::hold(turn, &mut connection, &events);
     assert_eq!(ended(&hold(&REFUSES)), done(1));
     assert!(!dir.path().join("refused").exists());
     assert_eq!(ended(&hold(&ALLOWS)), done(1));
@@ -79,10 +79,10 @@ fn a_whole_conversation(harness: Harness, more: &[&str]) {
     let session = connection.session.clone();
     drop(connection);
 
-    let (mut connection, heard) = open(&account, dir.path(), &session, more, &format!("{account}-resumed"));
-    let events = person::hold(&ASKS_BACK, &mut connection, &heard);
+    let (mut connection, events) = open(&account, dir.path(), &session, more, &format!("{account}-resumed"));
+    let events = person::hold(&ASKS_BACK, &mut connection, &events);
     assert_eq!(ended(&events), done(0));
-    assert!(said(&events).to_lowercase().contains("walnut"), "{events:?}");
+    assert!(text(&events).to_lowercase().contains("walnut"), "{events:?}");
     assert_eq!(connection.session, session);
 }
 
@@ -103,8 +103,8 @@ fn signed_out(harness: Harness, more: &[&str], name: &str) -> Cause {
     let dir = workdir();
     let account = "empty".parse().unwrap();
     accounts(dir.path()).add(harness, &account).unwrap();
-    let (mut connection, heard) = open(&account, dir.path(), &SessionId::new(), more, name);
-    failure(&person::hold(&GREETS, &mut connection, &heard))
+    let (mut connection, events) = open(&account, dir.path(), &SessionId::new(), more, name);
+    failure(&person::hold(&GREETS, &mut connection, &events))
 }
 
 #[test]
@@ -163,10 +163,10 @@ fn codex_commits_in_a_workspace_by_itself() {
     let connector = agent.connector(&opening, &folders.lines().collect::<Vec<_>>());
     let words: Vec<&str> = connector.command_line.iter().map(String::as_str).chain(SMALL_CODEX).collect();
     let command = program(&words, agent.access(), &workspace);
-    let (events, heard) = mpsc::channel();
-    let mut connection = connector.connect(command, events).unwrap();
+    let (sender, events) = mpsc::channel();
+    let mut connection = connector.connect(command, sender).unwrap();
     let commits = Turn { says: "Run exactly `git -c user.name=t -c user.email=t@t commit --allow-empty -m made` once.", allows: false, interrupts: false };
-    let events = person::hold(&commits, &mut connection, &heard);
+    let events = person::hold(&commits, &mut connection, &events);
     assert!(!events.iter().any(|event| matches!(event, Event::Ask { .. })), "{events:?}");
     assert_eq!(git(&workspace, &["log", "-1", "--format=%s"]).trim(), "made");
 }

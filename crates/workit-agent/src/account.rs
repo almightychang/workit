@@ -19,7 +19,7 @@ pub struct Account {
 }
 
 /// Where an account's sign-in and conversations are kept: a folder the
-/// program is told of, or its own, which it finds by itself.
+/// program is given, or its own, which it finds by itself.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Home {
     pub folder: PathBuf,

@@ -5,13 +5,13 @@ use std::collections::BTreeMap;
 use serde_json::{Value, json};
 use workit_core::SessionId;
 
-use crate::connection::{Cause, Event, Heard, Outcome, Progress, Protocol};
+use crate::connection::{Cause, Event, Received, Outcome, Progress, Protocol};
 
 pub struct StreamJson {
     session: SessionId,
     /// How many requests it was sent, which number them.
     requests: usize,
-    /// The message being said.
+    /// The message being written.
     message: String,
     /// What each tool in use is called on screen.
     titles: BTreeMap<String, String>,
@@ -34,20 +34,20 @@ impl StreamJson {
         vec![json!({"type": "control_request", "request_id": format!("workit-{}", self.requests), "request": {"subtype": subtype}})]
     }
 
-    fn said(&mut self, event: &Value) -> Heard {
+    fn stream_event(&mut self, event: &Value) -> Received {
         match event["type"].as_str() {
             Some("message_start") => {
                 self.message = text(&event["message"]["id"]);
-                Heard::default()
+                Received::default()
             }
             Some("content_block_delta") if event["delta"]["type"] == "text_delta" => {
                 Event::Text { id: format!("{}/{}", self.message, event["index"]), delta: text(&event["delta"]["text"]) }.into()
             }
-            _ => Heard::default(),
+            _ => Received::default(),
         }
     }
 
-    fn tools(&mut self, content: &Value) -> Heard {
+    fn tools(&mut self, content: &Value) -> Received {
         let blocks = content.as_array().into_iter().flatten();
         let events = blocks.filter_map(|block| match block["type"].as_str()? {
             "tool_use" => {
@@ -62,14 +62,14 @@ impl StreamJson {
             }
             _ => None,
         });
-        Heard { events: events.collect(), ..Heard::default() }
+        Received { events: events.collect(), ..Received::default() }
     }
 
-    fn asks(&mut self, message: &Value) -> Heard {
+    fn control_request(&mut self, message: &Value) -> Received {
         let (id, request) = (text(&message["request_id"]), &message["request"]);
         if request["subtype"] != "can_use_tool" {
             let refusal = json!({"subtype": "error", "request_id": id, "error": "workit does not do this"});
-            return Heard { replies: vec![json!({"type": "control_response", "response": refusal})], ..Heard::default() };
+            return Received { replies: vec![json!({"type": "control_response", "response": refusal})], ..Received::default() };
         }
         self.asked.insert(id.clone(), request["input"].clone());
         Event::Ask { id, question: title(&request["tool_name"], &request["input"]) }.into()
@@ -116,33 +116,33 @@ impl Protocol for StreamJson {
         self.request("interrupt")
     }
 
-    /// What a subagent says is its own agent's to hear; what it asks is the
-    /// person's.
-    fn hear(&mut self, message: &Value) -> Heard {
+    /// A subagent's text and tools are left out; its questions are the
+    /// person's to answer.
+    fn receive(&mut self, message: &Value) -> Received {
         let is_own = message["parent_tool_use_id"].is_null();
         match message["type"].as_str() {
             Some("control_response") if message["response"]["request_id"] == OPENING => {
                 let response = &message["response"];
                 let opened = if response["subtype"] == "success" { Ok(self.session.clone()) } else { Err(text(&response["error"])) };
-                Heard { opened: Some(opened), ..Heard::default() }
+                Received { opened: Some(opened), ..Received::default() }
             }
-            Some("stream_event") if is_own => self.said(&message["event"]),
+            Some("stream_event") if is_own => self.stream_event(&message["event"]),
             Some("assistant") if is_own => {
                 self.error = message["error"].as_str().map(str::to_owned);
                 self.tools(&message["message"]["content"])
             }
             Some("user") if is_own => self.tools(&message["message"]["content"]),
-            Some("control_request") => self.asks(message),
+            Some("control_request") => self.control_request(message),
             Some("control_cancel_request") => {
                 self.asked.remove(&text(&message["request_id"]));
-                Heard::default()
+                Received::default()
             }
             Some("result") => {
                 let outcome = self.outcome(message);
                 self.asked.clear();
                 Event::TurnEnded(outcome).into()
             }
-            _ => Heard::default(),
+            _ => Received::default(),
         }
     }
 }

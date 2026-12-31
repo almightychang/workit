@@ -41,8 +41,8 @@ impl Program for Codex {
     }
 
     fn who(&self, answer: Output) -> io::Result<Option<String>> {
-        let said = [answer.stdout, answer.stderr].concat();
-        Ok(answer.status.success().then(|| String::from_utf8_lossy(&said).trim().to_owned()))
+        let output = [answer.stdout, answer.stderr].concat();
+        Ok(answer.status.success().then(|| String::from_utf8_lossy(&output).trim().to_owned()))
     }
 
     fn agent(&self, account: Account, session: SessionId, reach: Reach) -> Box<dyn Agent> {

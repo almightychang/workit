@@ -26,11 +26,11 @@ pub const ASKS_BACK: Turn = Turn { says: "Which word were you to remember?", all
 pub const GREETS: Turn = Turn { says: "hi", allows: false, interrupts: false };
 
 /// Holds the turn, and returns what the agent did in it.
-pub fn hold(turn: &Turn, connection: &mut Connection, heard: &Receiver<Event>) -> Vec<Event> {
+pub fn hold(turn: &Turn, connection: &mut Connection, events: &Receiver<Event>) -> Vec<Event> {
     connection.send(turn.says).unwrap();
     let mut done = Vec::new();
     while !matches!(done.last(), Some(Event::TurnEnded(_))) {
-        let event = heard.recv_timeout(PATIENCE).unwrap();
+        let event = events.recv_timeout(PATIENCE).unwrap();
         match &event {
             Event::Ask { id, .. } => connection.answer(id, turn.allows).unwrap(),
             Event::Tool { state: Progress::Running, .. } if turn.interrupts => connection.interrupt().unwrap(),
@@ -41,7 +41,7 @@ pub fn hold(turn: &Turn, connection: &mut Connection, heard: &Receiver<Event>) -
     done
 }
 
-pub fn said(events: &[Event]) -> String {
+pub fn text(events: &[Event]) -> String {
     events.iter().filter_map(|event| if let Event::Text { delta, .. } = event { Some(delta.as_str()) } else { None }).collect()
 }
 

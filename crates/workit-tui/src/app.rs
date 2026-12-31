@@ -274,7 +274,7 @@ pub struct App {
     pub first_open: usize,
     /// What each agent the Inbox waits on last said, by its sandbox, read
     /// without counting as seen.
-    pub said: BTreeMap<SandboxId, Vec<String>>,
+    pub last_lines: BTreeMap<SandboxId, Vec<String>>,
     last_click: Option<(WorkId, Instant)>,
     pub dragging: Option<Drag>,
     /// Works moved by dragging that the server does not show moved yet:
@@ -287,7 +287,7 @@ pub struct App {
 }
 
 /// How many lines of what an agent last said the Inbox shows.
-const SAID: usize = 3;
+const LAST_LINES: usize = 3;
 /// How many lines a turn of the wheel scrolls.
 const WHEEL: i16 = 3;
 /// The key that pastes the person's clipboard, as Claude Code takes an image.
@@ -432,8 +432,8 @@ impl App {
         let tail = lines.len().saturating_sub(PROMPT);
         let prompt = lines.iter().skip(tail).position(|line| is_box(line)).map_or(lines.len(), |at| tail + at);
         let written: Vec<String> = lines[..prompt].iter().filter(|line| !line.trim().is_empty()).cloned().collect();
-        let said = written[written.len().saturating_sub(SAID)..].to_vec();
-        self.said.insert(sandbox, said);
+        let lines = written[written.len().saturating_sub(LAST_LINES)..].to_vec();
+        self.last_lines.insert(sandbox, lines);
     }
 
     /// Shows the Work in its new column at once, until the server shows it
@@ -640,7 +640,7 @@ impl App {
             self.set_status(&work, to);
         }
         let waited = self.waited_on();
-        self.said.retain(|sandbox, _| waited.contains(sandbox));
+        self.last_lines.retain(|sandbox, _| waited.contains(sandbox));
         self.step_vertical(0);
         self.step_search(0);
         let last = self.details().map(|details| self.graph_rows(&details.root).len().saturating_sub(1));
@@ -863,8 +863,8 @@ pub(crate) mod tests {
         let screen = Frame { cols: 30, rows: text.len() as u16, cells: cells.collect(), cursor: None, mouse: false, links: Vec::new(), scrolled: 0 };
         let mut app = app();
         app.receive(Ask::Peek { sandbox: "x".into() }, Reply::Screen(screen));
-        let said = ["● Fixed the test.", "The store test races.", "Shall I fix it?"].map(String::from).to_vec();
-        assert_eq!(app.said.get(&"x".into()), Some(&said));
+        let lines = ["● Fixed the test.", "The store test races.", "Shall I fix it?"].map(String::from).to_vec();
+        assert_eq!(app.last_lines.get(&"x".into()), Some(&lines));
     }
 
     #[test]
