@@ -26,24 +26,23 @@ If anything is missing, stop. Tell the user what you need, why you need it, and 
 
 ## 2. Collect candidates
 
-Use `ast-grep` and `rg` to list every candidate of each kind. Go through all the kinds before you study any one of them.
+First list what must always stay true in this repository, and pick the ones that would do the most damage if they broke. For each one, use `ast-grep` and `rg` to list every place that can break it, such as code that saves state, builds a value, or converts it. Read all of them before you go on. One place that breaks the rule is enough to break it everywhere. If that is too much to read, pick fewer, and name the ones you left out in the report.
 
-- **Writes:** for each piece of stored state, every function that changes it
+Then list the candidates of each other kind. Go through all the kinds before you study any one of them.
+
 - **States and kinds:** enums, sets of allowed values, state strings
 - **Rules:** defaults, limits, validation, conversions
 - **Boundaries:** endpoints, events, config keys, file formats
 - **Lifecycles:** code that creates, initializes, and ends things
 - **Tests:** places that repeat a value from the code to pin it down
 
-Read the body of every function that writes stored state before you go on. Problems hide in the ones that look unrelated. If there are too many to read in one pass, ask the user to pick an area to audit first.
-
-For each kind, keep count of how many you found and how many you read. If you skip some, the report has to show it.
+For each invariant and each kind, keep count of how many you found and how many you read. If you skip some, the report has to show it.
 
 ## 3. Find the shared concepts
 
 Read the candidates and group the ones that mean the same thing. If two share a name but not a meaning, keep them apart. Keep only the concepts that live in two or more places, and compare their rules.
 
-- **For writes,** compare the condition, the timing, and what else changes along with it. When several things have to change together, treat that whole change as one concept.
+- **For places that can break an invariant,** compare the condition, the timing, and what else changes along with it. When several things have to change together, treat that whole change as one concept.
 - **For everything else,** compare the values and the conditions.
 - Check whether an API for the job already exists and the code goes around it.
 - Check whether a test is the only thing keeping two places in step.
@@ -80,5 +79,5 @@ Follow `${CLAUDE_PLUGIN_ROOT}/skills/explain/SKILL.md`, and write the report in 
 3. A small text graph that shows when the number of places changed
 4. The weakest area, why the copies appeared, and why they are still there
 5. What to merge first. Separate what can be merged now from what needs a decision about the rule.
-6. A table of candidates: for each kind, how many you found and how many you read
+6. A table of candidates: for each invariant and each kind, how many you found and how many you read
 7. What you left out and what you couldn't confirm
