@@ -148,4 +148,10 @@ mod tests {
         assert_eq!(next_page(link).as_deref(), Some("https://api.github.com/x?page=3"));
         assert_eq!(next_page(r#"<https://api.github.com/x?page=1>; rel="first""#), None);
     }
+
+    #[test]
+    fn a_graphql_query_past_githubs_limit_is_refused_though_answered_with_200() {
+        let response = Response::builder().status(StatusCode::OK).header("x-ratelimit-remaining", "0").body(Body::builder().data("{}")).unwrap();
+        assert!(matches!(answered("https://api.github.com/graphql", response), Err(Error::Limited { .. })));
+    }
 }
