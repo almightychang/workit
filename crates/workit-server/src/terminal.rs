@@ -224,11 +224,10 @@ fn own(
                 let _ = writer.borrow_mut().write_all(&bytes);
             }
             Message::Resize { cols, rows } if (cols, rows) != current => {
-                if screen.resize(cols, rows, CELL.0, CELL.1).is_err() || master.resize(size(cols, rows)).is_err() {
+                if painter.resize(&mut screen, cols, rows).is_err() || master.resize(size(cols, rows)).is_err() {
                     return;
                 }
                 current = (cols, rows);
-                painter.shown = Shown::Live;
             }
             Message::Resize { .. } => {}
             Message::Frame { reply, seen } => {
@@ -364,6 +363,12 @@ impl Painter {
             self.shown = if drawing.is_empty() { Shown::Live } else { self.snapshot(screen) };
         }
         screen.vt_write(&drawing);
+    }
+
+    fn resize(&mut self, screen: &mut Screen<'static, 'static>, cols: u16, rows: u16) -> Result<(), Error> {
+        screen.resize(cols, rows, CELL.0, CELL.1)?;
+        self.shown = Shown::Live;
+        Ok(())
     }
 
     fn snapshot(&mut self, screen: &Screen<'static, 'static>) -> Shown {
@@ -548,5 +553,16 @@ mod tests {
             painter.write(&mut screen, &output[cut..]);
             assert_eq!(painter.frame(&screen).unwrap().lines(), ["six"], "cut at {cut}");
         }
+    }
+
+    #[test]
+    fn a_resize_while_a_screen_is_drawn_shows_the_new_size_at_once() {
+        let mut screen = Screen::new(Options { cols: 3, rows: 1, max_scrollback: 0 }).unwrap();
+        let mut painter = Painter::new().unwrap();
+        painter.write(&mut screen, b"one\x1b[?2026h\x1b[Htw");
+        assert_eq!(painter.frame(&screen).unwrap().lines(), ["one"]);
+        painter.resize(&mut screen, 5, 2).unwrap();
+        let frame = painter.frame(&screen).unwrap();
+        assert_eq!((frame.cols, frame.rows), (5, 2));
     }
 }
