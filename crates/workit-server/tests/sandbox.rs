@@ -362,9 +362,7 @@ fn the_desk_works_in_its_own_folder_and_resumes_after_a_restart() {
 #[test]
 fn claude_code_draws_fullscreen_even_once_it_gave_fullscreen_up_on_this_machine() {
     let dir = workdir();
-    let mut workit = start(&dir);
-    let sandbox = workit.launch_desk().unwrap();
-    wait_for_screen(&workit, &sandbox, "You are the Desk");
+    let (workit, sandbox) = shell(&dir);
     workit.input(&sandbox, b"echo $CLAUDE_CODE_NO_FLICKER > flicker\n".to_vec()).unwrap();
     let flicker = dir.path().join("home/desk/flicker");
     assert!(eventually(|| std::fs::read_to_string(&flicker).is_ok_and(|text| text == "1\n")));
@@ -394,9 +392,7 @@ fn a_sandbox_reaches_the_socket_its_server_makes_later_even_with_the_home_under_
 #[test]
 fn the_mouse_reaches_a_program_only_once_it_asks_for_the_mouse() {
     let dir = workdir();
-    let mut workit = start(&dir);
-    let sandbox = workit.launch_desk().unwrap();
-    wait_for_screen(&workit, &sandbox, "You are the Desk");
+    let (mut workit, sandbox) = shell(&dir);
     let click = Mouse { action: MouseAction::Press, button: Some(MouseButton::Left), col: 2, row: 3 };
     workit.send(&sandbox, Input::Mouse(click)).unwrap();
     assert!(!workit.screen(&sandbox, 80, 24, None).unwrap().frame.mouse, "a screen says the mouse is free for a person's selection");
@@ -424,9 +420,7 @@ fn descendants(root: u32) -> Vec<u32> {
 #[test]
 fn a_process_is_known_by_the_sandbox_it_runs_in_however_deep() {
     let dir = workdir();
-    let mut workit = start(&dir);
-    let sandbox = workit.launch_desk().unwrap();
-    wait_for_screen(&workit, &sandbox, "You are the Desk");
+    let (workit, sandbox) = shell(&dir);
     workit.input(&sandbox, b"sh -c 'sleep 30'\n".to_vec()).unwrap();
     let program = workit.terminal(&sandbox).unwrap().pid.unwrap();
     let deepest = || descendants(program).last().copied();
@@ -439,9 +433,7 @@ fn a_process_is_known_by_the_sandbox_it_runs_in_however_deep() {
 #[test]
 fn a_poke_is_pasted_whole_and_sent_only_to_a_program_that_takes_pastes() {
     let dir = workdir();
-    let mut workit = start(&dir);
-    let sandbox = workit.launch_desk().unwrap();
-    wait_for_screen(&workit, &sandbox, "You are the Desk");
+    let (workit, sandbox) = shell(&dir);
     assert!(workit.poke(&sandbox, "echo typed").is_err(), "a program that never turned on bracketed paste takes no poke");
 
     let takes_pastes = "stty raw -echo; printf '\\033[?2004h'; dd bs=1 count=22 of=heard 2>/dev/null\n";
@@ -456,7 +448,7 @@ fn a_poke_is_pasted_whole_and_sent_only_to_a_program_that_takes_pastes() {
 fn shell(dir: &TempDir) -> (Workit, SandboxId) {
     let mut workit = start(dir);
     let sandbox = workit.launch_desk().unwrap();
-    assert!(eventually(|| text(&view(&mut workit, &sandbox, None)).contains("You are the Desk")));
+    assert!(eventually(|| text(&view(&mut workit, &sandbox, None)).contains("ready>")));
     (workit, sandbox)
 }
 
