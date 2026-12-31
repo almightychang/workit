@@ -17,7 +17,7 @@ pub mod work;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
-pub use account::Account;
+pub use account::AccountName;
 pub use agent::Agent;
 pub use id::{ProjectId, SandboxId, SessionId, Url, WorkId, Workspace};
 pub use project::{InvalidProjectName, Project, ProjectName};

@@ -6,7 +6,7 @@
 pub use workit_core::watch::{Change, Checks, State as ThreadState};
 use workit_core::document::Reference;
 use workit_core::work::Status;
-use workit_core::{Account, SandboxId, SessionId, WorkId};
+use workit_core::{AccountName, SandboxId, SessionId, WorkId};
 use std::fs::File;
 use std::hash::{DefaultHasher, Hasher};
 use std::io::{self, Read, Write};
@@ -97,7 +97,7 @@ pub enum Ask {
     Poke { sandbox: SandboxId, message: String },
     /// Runs the Work's agent, resuming its conversation, or beginning one on
     /// the account: `Reply::Opened`.
-    Launch { work: WorkId, account: Option<Account> },
+    Launch { work: WorkId, account: Option<AccountName> },
     /// Runs the Desk's agent, resuming its conversation, or beginning one:
     /// `Reply::Opened`.
     LaunchDesk,
@@ -334,7 +334,7 @@ pub struct Now {
     /// The sandbox its agent runs in.
     pub agent: Option<SandboxId>,
     /// The account its agent's conversation is held on, once started.
-    pub account: Option<Account>,
+    pub account: Option<AccountName>,
     /// The sandboxes of a person's shells.
     pub shells: Vec<SandboxId>,
     pub threads: Vec<Thread>,
@@ -394,7 +394,7 @@ pub struct Place {
     /// The Work whose workspace it is open in; none for the Desk's.
     pub work: Option<WorkId>,
     /// The account of the agent in it; none in a person's shell.
-    pub account: Option<Account>,
+    pub account: Option<AccountName>,
     /// The conversation of the agent in it; none in a person's shell.
     pub session: Option<SessionId>,
 }
@@ -476,7 +476,7 @@ pub struct Usage {
 pub struct Agent {
     pub sandbox: SandboxId,
     /// The account it works on, such as `claude`.
-    pub account: Account,
+    pub account: AccountName,
     /// Seconds since it started.
     pub running: u64,
     /// What it last reported; none until it does.

@@ -6,7 +6,7 @@ use std::collections::BTreeSet;
 
 use crate::sandbox::{self, Fresh};
 use crate::work::{self, Status};
-use crate::{Account, Program, Refused, SandboxId, State, WorkId, Workspace, desk, refused};
+use crate::{AccountName, Program, Refused, SandboxId, State, WorkId, Workspace, desk, refused};
 
 /// Opens a person's shell in the Work's workspace.
 pub fn open_shell(state: &mut State, sandbox: SandboxId, id: &WorkId) -> Result<(), Refused> {
@@ -16,7 +16,7 @@ pub fn open_shell(state: &mut State, sandbox: SandboxId, id: &WorkId) -> Result<
 
 /// Runs the Work's agent, begun as `fresh` if it has none. A Work not yet
 /// under way is from then on.
-pub fn launch(state: &mut State, id: &WorkId, account: Option<Account>, fresh: Fresh) -> Result<(), Refused> {
+pub fn launch(state: &mut State, id: &WorkId, account: Option<AccountName>, fresh: Fresh) -> Result<(), Refused> {
     let workspace = open(state, id)?;
     sandbox::launch(&mut state.sandboxes, workspace, account, fresh).map_err(|Refused(why)| refused!("{id}: {why}"))?;
     work::move_on(state, id, &[Status::Inbound, Status::Queued], Status::Processing)

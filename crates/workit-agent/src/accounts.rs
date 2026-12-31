@@ -1,22 +1,17 @@
-//! The accounts on this machine. An account is a folder: a harness
-//! keeps its sign-in and conversations there, and links to the settings in
-//! its own home. A harness's own account is that home itself.
-//! The folders keep accounts apart; they keep no secret from an agent, whose
-//! sandbox reads them all.
+//! Where the accounts on this machine are kept. Whatever asks reads them
+//! anew, since a person may sign in to another at any time.
 
 use std::error::Error;
 use std::fs;
-use std::io;
-use std::os::unix::fs::symlink;
 use std::path::PathBuf;
 
-use workit_core::{Account, Refused, refused};
+use workit_core::{self as core, AccountName, Refused};
 
-use crate::claude::Claude;
-use crate::codex::Codex;
-use crate::{Access, Agent, Files, Harness, Home, TerminalAgent};
+use crate::account::Home;
+use crate::reach::Reach;
+use crate::roster::Roster;
+use crate::{Access, Account, Agent, Harness};
 
-#[derive(Clone)]
 pub struct Accounts {
     /// The home directory, holding each harness's own.
     pub user_home: PathBuf,
@@ -28,115 +23,75 @@ pub struct Accounts {
 
 impl Accounts {
     /// Every harness's own account, and those a person added.
-    pub fn all(&self) -> Vec<(Harness, Account)> {
-        Harness::ALL.into_iter().flat_map(|harness| self.of(harness).into_iter().map(move |account| (harness, account))).collect()
+    pub fn all(&self) -> Vec<Account> {
+        self.read().all()
     }
 
-    fn of(&self, harness: Harness) -> Vec<Account> {
-        let folders = fs::read_dir(self.folder.join(harness.to_string())).into_iter().flatten().flatten();
-        let named = folders.filter_map(|entry| entry.file_name().to_str()?.parse().ok());
-        let mut added: Vec<Account> = named.filter(|account| self.harness_of(account) == Some(harness)).collect();
-        added.sort();
-        [harness.own_account()].into_iter().chain(added).collect()
+    /// The account of that name, refused if no one added it.
+    pub fn find(&self, name: &AccountName) -> Result<Account, Refused> {
+        self.read().find(name).cloned()
     }
 
-    /// The harness the account is one of; none if no one added it.
-    fn harness_of(&self, account: &Account) -> Option<Harness> {
-        let own = Harness::ALL.into_iter().find(|harness| harness.own_account() == *account);
-        own.or_else(|| Harness::ALL.into_iter().find(|harness| self.folder_of(*harness, account).is_dir()))
-    }
-
-    fn folder_of(&self, harness: Harness, account: &Account) -> PathBuf {
-        self.folder.join(harness.to_string()).join(account.to_string())
-    }
-
-    /// The account's agent, refused for an account no one added.
-    pub fn agent(&self, account: &Account) -> Result<Box<dyn Agent>, Refused> {
-        Ok(self.agent_of(self.known(account)?, account))
-    }
-
-    fn known(&self, account: &Account) -> Result<Harness, Refused> {
-        self.harness_of(account).ok_or(refused!("no account {account} on this machine; add it with `workit login <harness> {account}`"))
-    }
-
-    /// The harness's agent, on the account it uses outside workit.
-    pub fn own_agent(&self, harness: Harness) -> Box<dyn Agent> {
-        self.agent_of(harness, &harness.own_account())
-    }
-
-    fn agent_of(&self, harness: Harness, account: &Account) -> Box<dyn Files> {
-        let program = self.programs.join(harness.to_string()).display().to_string();
-        let is_own = harness.own_account() == *account;
-        let home = |own: &str| Home { folder: if is_own { self.user_home.join(own) } else { self.folder_of(harness, account) }, is_own };
-        match harness {
-            Harness::Claude => Box::new(Claude { program, home: home(".claude") }),
-            Harness::Codex => Box::new(Codex { program, home: home(".codex") }),
-        }
+    /// The account the harness uses outside workit.
+    pub fn own(&self, harness: Harness) -> Account {
+        let home = Home { folder: self.user_home.join(harness.program().own_folder()), is_own: true };
+        self.account(harness, harness.own_account(), home)
     }
 
     /// Makes the account's folder unless it has one, ready for a person to
-    /// sign in to. A name is one account's, whichever harness it is of.
-    pub fn add(&self, harness: Harness, account: &Account) -> Result<(), Box<dyn Error>> {
-        match self.harness_of(account) {
-            Some(held) if held != harness => return Err(refused!("{account} is an account of {held}; give this one another name").into()),
-            Some(_) => {}
-            None => fs::create_dir_all(self.folder_of(harness, account))?,
-        }
-        let agent = self.agent_of(harness, account);
-        self.share_settings(account)?;
-        if !agent.is_own() {
-            agent.prepare()?;
-        }
-        Ok(())
-    }
-
-    /// Links the account to the settings its harness's accounts share, those
-    /// there are.
-    pub fn share_settings(&self, account: &Account) -> Result<(), Box<dyn Error>> {
-        let harness = self.known(account)?;
-        let (own, agent) = (self.agent_of(harness, &harness.own_account()), self.agent_of(harness, account));
-        if agent.is_own() {
+    /// sign in to.
+    pub fn add(&self, harness: Harness, name: &AccountName) -> Result<(), Box<dyn Error>> {
+        self.read().check_free(harness, name)?;
+        if *name == harness.own_account() {
             return Ok(());
         }
-        for shared in own.shared_settings() {
-            let (original, link) = (own.home().folder.join(shared), agent.home().folder.join(shared));
-            if original.exists() && link.symlink_metadata().is_err() {
-                symlink(original, link)?;
-            }
-        }
+        let account = self.added(harness, name.clone());
+        fs::create_dir_all(&account.home.folder)?;
+        harness.program().prepare(&account.home)?;
+        Reach { accounts: vec![account], own: vec![self.own(harness)] }.share_settings()?;
         Ok(())
     }
 
-    /// The account's agent on a terminal, refused for one workit runs on
-    /// none.
-    pub fn terminal_agent(&self, account: &Account) -> Result<Box<dyn TerminalAgent>, Refused> {
-        self.agent(account)?.on_terminal().ok_or(refused!("workit cannot show an agent on {account} yet"))
+    /// The agent of the record, to run on its account; refused if that is
+    /// gone.
+    pub fn agent(&self, record: &core::Agent) -> Result<Box<dyn Agent>, Refused> {
+        let roster = self.read();
+        let account = roster.find(&record.account)?;
+        let reach = self.reach(&roster, Some(account));
+        Ok(account.harness.program().agent(account.clone(), record.session.clone(), reach))
     }
 
-    /// Has the agents a sandbox runs take the repository as one the person
-    /// trusts.
-    pub fn trust(&self, account: Option<&Account>, repository: &str) -> io::Result<()> {
-        let mut on_terminals = self.agents_in_a_sandbox(account).into_iter().filter_map(|agent| (agent as Box<dyn Agent>).on_terminal());
-        on_terminals.try_for_each(|agent| agent.trust(repository))
+    /// Makes the harnesses' own accounts ready for a person's shell, where
+    /// they may run any of the programs.
+    pub fn prepare_shell(&self, repository: &str) -> std::io::Result<()> {
+        self.reach(&self.read(), None).prepare(repository)
     }
 
-    /// What a sandbox gives the programs in it: each agent its own files.
-    pub fn access(&self, account: Option<&Account>) -> Access {
-        let agents = self.agents_in_a_sandbox(account);
-        Access {
-            writes: agents.iter().flat_map(|agent| agent.writes()).collect(),
-            environment: agents.iter().flat_map(|agent| agent.environment()).collect(),
-        }
+    pub fn shell_access(&self) -> Access {
+        self.reach(&self.read(), None).access()
     }
 
-    /// The agents that may run in a sandbox: the one on the account, and
-    /// those of any other harness on its own; without an account, a person's
-    /// shell, each harness's own.
-    fn agents_in_a_sandbox(&self, account: Option<&Account>) -> [Box<dyn Files>; Harness::ALL.len()] {
-        Harness::ALL.map(|harness| match account {
-            Some(account) if self.harness_of(account) == Some(harness) => self.agent_of(harness, account),
-            _ => self.agent_of(harness, &harness.own_account()),
-        })
+    fn reach(&self, roster: &Roster, chosen: Option<&Account>) -> Reach {
+        Reach { accounts: roster.in_a_sandbox(chosen), own: Harness::ALL.map(|harness| self.own(harness)).into() }
+    }
+
+    fn read(&self) -> Roster {
+        let added = Harness::ALL.into_iter().flat_map(|harness| {
+            let entries = fs::read_dir(self.folder.join(harness.to_string())).into_iter().flatten().flatten();
+            let folders = entries.filter(|entry| entry.path().is_dir());
+            folders.filter_map(move |folder| Some(self.added(harness, folder.file_name().to_str()?.parse().ok()?)))
+        });
+        Roster::new(Harness::ALL.map(|harness| self.own(harness)), added.collect())
+    }
+
+    /// The account of that name a person added to the harness, or is to.
+    fn added(&self, harness: Harness, name: AccountName) -> Account {
+        let folder = self.folder.join(harness.to_string()).join(name.to_string());
+        self.account(harness, name, Home { folder, is_own: false })
+    }
+
+    fn account(&self, harness: Harness, name: AccountName, home: Home) -> Account {
+        Account { name, harness, program: self.programs.join(harness.to_string()).display().to_string(), home }
     }
 }
 
@@ -149,7 +104,7 @@ mod tests {
         Accounts { user_home: dir.path().join("user_home"), folder: dir.path().join("accounts"), programs: PathBuf::new() }
     }
 
-    fn account(name: &str) -> Account {
+    fn account(name: &str) -> AccountName {
         name.parse().unwrap()
     }
 
@@ -179,21 +134,17 @@ mod tests {
         accounts.add(Harness::Codex, &account("work")).unwrap();
         accounts.add(Harness::Codex, &account("codex")).unwrap();
 
-        assert_eq!(accounts.all(), [(Harness::Claude, account("claude")), (Harness::Codex, account("codex")), (Harness::Codex, account("work"))]);
-        assert_eq!(accounts.agent(&account("work")).unwrap().program(), "codex");
-        assert!(accounts.agent(&account("home")).is_err());
+        assert_eq!(accounts.all().into_iter().map(|account| account.name).collect::<Vec<_>>(), ["claude", "codex", "work"].map(account));
+        assert_eq!(accounts.find(&account("work")).unwrap().program, "codex");
     }
 
     #[test]
-    fn a_name_is_one_account_whichever_harness_it_is_of() {
+    fn an_account_is_not_added_under_a_name_another_harness_has() {
         let dir = tempfile::tempdir().unwrap();
         let accounts = accounts(&dir);
         accounts.add(Harness::Claude, &account("work")).unwrap();
-
-        for taken in ["work", "claude"] {
-            assert!(accounts.add(Harness::Codex, &account(taken)).is_err(), "{taken}");
-        }
-        assert_eq!(accounts.all().len(), 3);
+        assert!(accounts.add(Harness::Codex, &account("work")).is_err());
+        assert!(!dir.path().join("accounts/codex/work").exists());
     }
 
     #[test]
@@ -203,12 +154,13 @@ mod tests {
         accounts.add(Harness::Claude, &account("work")).unwrap();
         let work = dir.path().join("accounts/claude/work");
 
-        let access = accounts.access(Some(&account("work")));
+        let record = core::Agent { account: account("work"), session: core::SessionId::new(), is_running: true };
+        let access = accounts.agent(&record).unwrap().access();
         assert_eq!(access.writes, [work.clone(), user_home.join(".codex")]);
         assert!(access.environment.contains(&("CLAUDE_CONFIG_DIR", Some(work.display().to_string()))));
         assert!(access.environment.contains(&("CODEX_HOME", None)));
 
-        let access = accounts.access(None);
+        let access = accounts.shell_access();
         assert_eq!(access.writes, [user_home.join(".claude"), user_home.join(".claude.json"), user_home.join(".codex")]);
         assert!(access.environment.contains(&("CLAUDE_CONFIG_DIR", None)), "one the server was started with does not reach it");
     }

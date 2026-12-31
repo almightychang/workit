@@ -5,44 +5,37 @@
 use std::fs;
 use std::io;
 use std::path::PathBuf;
-use std::process::Command;
+use std::process::Output;
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde_json::Value;
-use workit_core::SessionId;
+use workit_core::{Refused, SessionId};
 
-use crate::{Agent, Connector, Files, Home, Opening, TerminalAgent};
+use crate::account::Home;
+use crate::reach::Reach;
+use crate::{Access, Account, Agent, Connector, Opening, Program};
 
 pub(crate) mod protocol;
 
 /// How long to wait for Claude to let go of its config before giving up.
 const LOCK_PATIENCE: Duration = Duration::from_secs(5);
 
-pub(crate) struct Claude {
-    pub program: String,
-    pub home: Home,
-}
+const CONFIG: &str = ".claude.json";
+
+pub(crate) struct Claude;
 
 impl Claude {
-    /// The words that run Claude Code on the conversation, on a terminal or
-    /// not.
-    fn words(&self, opening: &Opening) -> Vec<String> {
-        let how = if opening.resumed { "--resume" } else { "--session-id" };
-        let session = opening.session.to_string();
-        [&self.program, "--permission-mode", "auto", how, &session, "--append-system-prompt", opening.guide].map(str::to_owned).into()
-    }
-
     /// Claude Code's config: in its folder when it is told of one, and
     /// beside its own.
-    fn config(&self) -> PathBuf {
-        let folder = &self.home.folder;
-        if self.home.is_own { folder.with_file_name(CONFIG) } else { folder.join(CONFIG) }
+    fn config(home: &Home) -> PathBuf {
+        let folder = &home.folder;
+        if home.is_own { folder.with_file_name(CONFIG) } else { folder.join(CONFIG) }
     }
 
     /// Changes the config and keeps the rest of it, as Claude Code does it.
-    fn configure(&self, change: impl FnOnce(&mut Value)) -> io::Result<()> {
-        let config = self.config();
+    fn configure(home: &Home, change: impl FnOnce(&mut Value)) -> io::Result<()> {
+        let config = Self::config(home);
         let beside = |ending: String| config.with_file_name(format!("{CONFIG}{ending}"));
         let _lock = Lock::take(beside(".lock".into()))?;
         let before: Value = match fs::read_to_string(&config) {
@@ -62,88 +55,107 @@ impl Claude {
     }
 }
 
-const CONFIG: &str = ".claude.json";
-
-impl Agent for Claude {
-    fn program(&self) -> &str {
-        &self.program
-    }
-
+impl Program for Claude {
     fn install_hint(&self) -> &'static str {
         "install Claude Code: npm install -g @anthropic-ai/claude-code"
     }
 
-    fn is_own(&self) -> bool {
-        self.home.is_own
-    }
-
-    fn login(&self) -> Command {
-        self.command(&["auth", "login"])
-    }
-
-    fn signed_in(&self) -> io::Result<Option<String>> {
-        let answer: Value = serde_json::from_slice(&self.command(&["auth", "status", "--json"]).output()?.stdout)?;
-        let who = ["email", "orgName"].into_iter().filter_map(|field| answer[field].as_str()).collect::<Vec<_>>().join(", ");
-        Ok((answer["loggedIn"] == true).then_some(who))
-    }
-
-    fn on_terminal(self: Box<Self>) -> Option<Box<dyn TerminalAgent>> {
-        Some(self)
-    }
-
-    fn connector(&self, opening: &Opening, _: &str, _: &[&str]) -> Connector {
-        let spoken = ["-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--include-partial-messages", "--permission-prompt-tool", "stdio"];
-        Connector {
-            command_line: [self.words(opening), spoken.map(str::to_owned).into()].concat(),
-            protocol: Box::new(protocol::StreamJson::new(opening.session.clone())),
-            first: opening.first.map(str::to_owned),
-        }
-    }
-}
-
-impl Files for Claude {
-    fn home(&self) -> &Home {
-        &self.home
+    fn own_folder(&self) -> &'static str {
+        ".claude"
     }
 
     fn home_variable(&self) -> &'static str {
         "CLAUDE_CONFIG_DIR"
     }
 
-    fn shared_settings(&self) -> &'static [&'static str] {
-        &["settings.json", "keybindings.json", "CLAUDE.md", "rules", "skills", "agents", "commands", "hooks", "output-styles", "plugins"]
-    }
-
-    fn writes(&self) -> Vec<PathBuf> {
-        let folder = self.home.folder.clone();
-        if self.home.is_own { vec![folder, self.config()] } else { vec![folder] }
-    }
-
     fn variables(&self) -> &'static [(&'static str, &'static str)] {
         &[("DISABLE_AUTOUPDATER", "1"), ("CLAUDE_CODE_NO_FLICKER", "1")]
     }
 
-    /// Without it, the first run stops to ask for a theme.
-    fn prepare(&self) -> io::Result<()> {
-        self.configure(|config| config["hasCompletedOnboarding"] = true.into())
+    fn shared_settings(&self) -> &'static [&'static str] {
+        &["settings.json", "keybindings.json", "CLAUDE.md", "rules", "skills", "agents", "commands", "hooks", "output-styles", "plugins"]
     }
-}
 
-impl TerminalAgent for Claude {
-    fn command_line(&self, opening: &Opening) -> Vec<String> {
-        self.words(opening).into_iter().chain(opening.first.map(str::to_owned)).collect()
+    fn login(&self) -> &'static [&'static str] {
+        &["auth", "login"]
+    }
+
+    fn login_status(&self) -> &'static [&'static str] {
+        &["auth", "status", "--json"]
+    }
+
+    fn who(&self, answer: Output) -> io::Result<Option<String>> {
+        let answer: Value = serde_json::from_slice(&answer.stdout)?;
+        let who = ["email", "orgName"].into_iter().filter_map(|field| answer[field].as_str()).collect::<Vec<_>>().join(", ");
+        Ok((answer["loggedIn"] == true).then_some(who))
+    }
+
+    fn writes(&self, home: &Home) -> Vec<PathBuf> {
+        let folder = home.folder.clone();
+        if home.is_own { vec![folder, Self::config(home)] } else { vec![folder] }
+    }
+
+    /// Without it, the first run stops to ask for a theme.
+    fn prepare(&self, home: &Home) -> io::Result<()> {
+        Self::configure(home, |config| config["hasCompletedOnboarding"] = true.into())
     }
 
     /// Claude Code trusts a whole repository at once, worktrees and all.
-    fn trust(&self, repository: &str) -> io::Result<()> {
-        self.configure(|config| config["projects"][repository]["hasTrustDialogAccepted"] = true.into())
+    fn trust(&self, home: &Home, repository: &str) -> io::Result<()> {
+        Self::configure(home, |config| config["projects"][repository]["hasTrustDialogAccepted"] = true.into())
     }
 
-    /// It saves none until a message is sent, and resuming a conversation it
-    /// never saved fails.
-    fn has_conversation(&self, workspace: &str, session: &SessionId) -> bool {
-        let folder: String = workspace.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect();
-        self.home.folder.join("projects").join(folder).join(format!("{session}.jsonl")).exists()
+    fn agent(&self, account: Account, session: SessionId, reach: Reach) -> Box<dyn Agent> {
+        Box::new(ClaudeAgent { account, session, reach })
+    }
+}
+
+struct ClaudeAgent {
+    account: Account,
+    session: SessionId,
+    reach: Reach,
+}
+
+impl ClaudeAgent {
+    /// Whether Claude saved the conversation it held in `folder`. It saves
+    /// none until a message is sent, and resuming one it never saved fails.
+    fn is_saved(&self, folder: &str) -> bool {
+        let folder: String = folder.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect();
+        self.account.home.folder.join("projects").join(folder).join(format!("{}.jsonl", self.session)).exists()
+    }
+
+    /// The words that run Claude Code on the conversation, with a screen or
+    /// not, and what it is to read first.
+    fn words(&self, opening: &Opening) -> (Vec<String>, Option<String>) {
+        let resumed = self.is_saved(opening.folder);
+        let how = if resumed { "--resume" } else { "--session-id" };
+        let words = [&self.account.program, "--permission-mode", "auto", how, self.session.as_str(), "--append-system-prompt", opening.guide];
+        (words.map(str::to_owned).into(), opening.first(resumed).map(str::to_owned))
+    }
+}
+
+impl Agent for ClaudeAgent {
+    fn prepare(&self, repository: &str) -> io::Result<()> {
+        self.reach.prepare(repository)
+    }
+
+    fn access(&self) -> Access {
+        self.reach.access()
+    }
+
+    fn interactive_command(&self, opening: &Opening) -> Result<Vec<String>, Refused> {
+        let (words, first) = self.words(opening);
+        Ok(words.into_iter().chain(first).collect())
+    }
+
+    fn connector(&self, opening: &Opening, _: &[&str]) -> Connector {
+        let spoken = ["-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--include-partial-messages", "--permission-prompt-tool", "stdio"];
+        let (words, first) = self.words(opening);
+        Connector {
+            command_line: [words, spoken.map(str::to_owned).into()].concat(),
+            protocol: Box::new(protocol::StreamJson::new(self.session.clone())),
+            first,
+        }
     }
 }
 
@@ -177,8 +189,8 @@ mod tests {
     use super::*;
     use std::path::Path;
 
-    fn own(home: &Path) -> Claude {
-        Claude { program: "claude".into(), home: Home { folder: home.join(".claude"), is_own: true } }
+    fn own(home: &Path) -> Home {
+        Home { folder: home.join(".claude"), is_own: true }
     }
 
     #[test]
@@ -186,9 +198,9 @@ mod tests {
         let home = tempfile::tempdir().unwrap();
         let config = home.path().join(".claude.json");
         fs::write(&config, r#"{"theme":"dark","projects":{"/r":{"allowedTools":["x"]}}}"#).unwrap();
-        let claude = own(home.path());
-        claude.trust("/r").unwrap();
-        claude.trust("/s").unwrap();
+        let own = own(home.path());
+        Claude.trust(&own, "/r").unwrap();
+        Claude.trust(&own, "/s").unwrap();
 
         let json: Value = serde_json::from_str(&fs::read_to_string(&config).unwrap()).unwrap();
         assert_eq!(json["theme"], "dark");
@@ -200,22 +212,27 @@ mod tests {
     #[test]
     fn an_account_apart_keeps_its_config_in_its_folder() {
         let folder = tempfile::tempdir().unwrap();
-        let claude = Claude { program: "claude".into(), home: Home { folder: folder.path().into(), is_own: false } };
-        claude.prepare().unwrap();
-        claude.trust("/r").unwrap();
+        let apart = Home { folder: folder.path().into(), is_own: false };
+        Claude.prepare(&apart).unwrap();
+        Claude.trust(&apart, "/r").unwrap();
         let json: Value = serde_json::from_str(&fs::read_to_string(folder.path().join(".claude.json")).unwrap()).unwrap();
         assert_eq!((&json["hasCompletedOnboarding"], &json["projects"]["/r"]["hasTrustDialogAccepted"]), (&Value::Bool(true), &Value::Bool(true)));
     }
 
     #[test]
-    fn a_conversation_is_found_where_claude_saves_it() {
+    fn a_conversation_goes_on_once_claude_saved_it_and_begins_before() {
         let home = tempfile::tempdir().unwrap();
-        let claude = own(home.path());
-        let session = SessionId::new();
-        assert!(!claude.has_conversation("/a/.b/w1", &session));
+        let account = Account { name: "claude".parse().unwrap(), harness: crate::Harness::Claude, program: "claude".into(), home: own(home.path()) };
+        let agent = Claude.agent(account, "s".into(), Reach { accounts: Vec::new(), own: Vec::new() });
+        let opening = Opening { folder: "/a/.b/w1", guide: "guide", first: None, greeting: Some("hello") };
+        let words = |how: &str| ["claude", "--permission-mode", "auto", how, "s", "--append-system-prompt", "guide"].map(str::to_owned).to_vec();
+        assert_eq!(agent.interactive_command(&opening).unwrap(), [words("--session-id"), vec!["hello".into()]].concat());
+
         let folder = home.path().join(".claude/projects/-a--b-w1");
         fs::create_dir_all(&folder).unwrap();
-        fs::write(folder.join(format!("{session}.jsonl")), "").unwrap();
-        assert!(claude.has_conversation("/a/.b/w1", &session));
+        fs::write(folder.join("s.jsonl"), "").unwrap();
+        assert_eq!(agent.interactive_command(&opening).unwrap(), words("--resume"));
+        let told = Opening { first: Some("news"), ..opening };
+        assert_eq!(agent.interactive_command(&told).unwrap(), [words("--resume"), vec!["news".into()]].concat());
     }
 }

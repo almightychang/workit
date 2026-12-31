@@ -35,9 +35,9 @@ use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::time::{Duration, Instant};
 
 use disk::Disk;
-use workit_agent::{Accounts, Harness};
+use workit_agent::{Accounts, Agent, Harness};
 use workit_core::document::{self, Reference};
-use workit_core::{Account, Actor, Fresh, Project, ProjectId, ProjectName, Refused, SandboxId, State, Url, WorkId, Workspace, desk, refused};
+use workit_core::{AccountName, Actor, Fresh, Project, ProjectId, ProjectName, Refused, Sandbox, SandboxId, State, Url, WorkId, Workspace, desk, refused};
 use limits::Limits;
 use usage::Meter;
 use workit_core::{RelationKind, Work};
@@ -118,8 +118,8 @@ impl Workit {
         let limits = Limits::new(programs.accounts.user_home.clone());
         let mut workit = Workit { store, disk, workspaces, sandboxes, programs, meter: Meter::default(), limits, watcher, inbox, events };
         let mut lost = BTreeSet::new();
-        for (id, agent) in state.all_running().filter_map(|(id, sandbox)| Some((id, sandbox.agent()?))) {
-            if let Err(gone) = workit.programs.accounts.terminal_agent(&agent.account) {
+        for (id, sandbox) in state.all_running() {
+            if let Err(gone) = runnable(&workit.programs, &state, sandbox, &workit.workspaces.folder(&sandbox.workspace), None) {
                 log!("the agent in sandbox {id} does not run again: {gone}");
                 lost.insert(id.clone());
             }
@@ -243,8 +243,8 @@ impl Workit {
         let accounts = &self.programs.accounts;
         let mut opening = Vec::new();
         for (id, sandbox) in after.all_running().filter(|(id, _)| !self.sandboxes.is_open(id)) {
-            let agent = sandbox.agent().map(|agent| Ok::<_, Refused>((agent, accounts.terminal_agent(&agent.account)?))).transpose()?;
-            opening.push((id, &sandbox.workspace, agent));
+            let runnable = runnable(&self.programs, after, sandbox, &self.workspaces.folder(&sandbox.workspace), first)?;
+            opening.push((id, &sandbox.workspace, runnable));
         }
         for (id, project) in after.projects.iter().filter(|(id, _)| !before.projects.contains_key(id)) {
             self.disk.clone_project(id, &project.url)?;
@@ -254,7 +254,7 @@ impl Workit {
             self.workspaces.make(workspace, worktree)?;
         }
         let mut started = Vec::new();
-        for (id, workspace, agent) in opening {
+        for (id, workspace, Runnable { agent, command }) in opening {
             let work = after.work_in(workspace);
             let (mounts, repository) = match work {
                 Some(work) => {
@@ -267,20 +267,14 @@ impl Workit {
                     (mounts, folder)
                 }
             };
-            let account = agent.as_ref().map(|(agent, _)| &agent.account);
-            if let Err(error) = accounts.trust(account, &repository) {
-                crate::log!("having agents trust {repository}: {error}");
-            }
-            if let Some(Err(error)) = account.map(|account| accounts.share_settings(account)) {
-                crate::log!("sharing settings: {error}");
-            }
-            let command = match &agent {
-                Some((agent, terminal_agent)) => {
-                    conversation::command_line(terminal_agent.as_ref(), agent, work, after.projects.is_empty(), &mounts.workspace, first)
-                }
-                None => self.programs.shell.clone(),
+            let (prepared, access) = match &agent {
+                Some(agent) => (agent.prepare(&repository), agent.access()),
+                None => (accounts.prepare_shell(&repository), accounts.shell_access()),
             };
-            started.push(self.sandboxes.start(id, &mounts, &accounts.access(account), &command)?);
+            if let Err(error) = prepared {
+                crate::log!("preparing accounts for {repository}: {error}");
+            }
+            started.push(self.sandboxes.start(id, &mounts, &access, &command)?);
         }
         let closed: Vec<SandboxId> = self.sandboxes.open().filter(|id| after.running(id).is_err()).cloned().collect();
         let ended: Vec<(Workspace, String)> = changed(&are, &were).map(|(workspace, worktree)| (workspace.clone(), worktree.clone.clone())).collect();
@@ -381,7 +375,7 @@ impl Workit {
 
     /// Runs the Work's agent, resuming its conversation or beginning one on
     /// the account, and returns its sandbox.
-    pub fn launch(&mut self, work: WorkId, account: Option<Account>) -> Result<SandboxId, Error> {
+    pub fn launch(&mut self, work: WorkId, account: Option<AccountName>) -> Result<SandboxId, Error> {
         let workspace = work.workspace();
         self.request(Action::Launch { work, account, fresh: fresh() })?;
         self.agent_in(&workspace)
@@ -603,6 +597,23 @@ impl Workit {
     pub fn changes(&self, work: &WorkId) -> Result<Vec<Seen>, Error> {
         self.store.changes(work)
     }
+}
+
+/// What is to run in a sandbox: an agent, or none for a person's shell, and
+/// the words that run it.
+struct Runnable {
+    agent: Option<Box<dyn Agent>>,
+    command: Vec<String>,
+}
+
+/// What the sandbox runs in `folder`, refused if its agent cannot be run.
+fn runnable(programs: &Programs, state: &State, sandbox: &Sandbox, folder: &str, first: Option<&str>) -> Result<Runnable, Refused> {
+    let Some(record) = sandbox.agent() else {
+        return Ok(Runnable { agent: None, command: programs.shell.clone() });
+    };
+    let agent = programs.accounts.agent(record)?;
+    let command = conversation::command(agent.as_ref(), state.work_in(&sandbox.workspace), state.projects.is_empty(), folder, first)?;
+    Ok(Runnable { agent: Some(agent), command })
 }
 
 /// What an agent begins with, on the account of the default harness.

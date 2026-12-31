@@ -13,7 +13,7 @@ use jiff::Timestamp;
 use workit_core::document::{self, Reference};
 use workit_core::inbox::{self, News};
 use workit_core::watch::{self, Change, Snapshot};
-use workit_core::{Account, Actor, Fresh, Project, ProjectId, Refused, SandboxId, State, Url, Work, WorkId, lifecycle, project, refused, work};
+use workit_core::{AccountName, Actor, Fresh, Project, ProjectId, Refused, SandboxId, State, Url, Work, WorkId, lifecycle, project, refused, work};
 
 use crate::store::Text;
 
@@ -25,7 +25,7 @@ pub enum Action {
     OpenShell { sandbox: SandboxId, work: WorkId },
     /// Runs the Work's agent, begun as `fresh` if it has none, on the
     /// account asked for, if one is.
-    Launch { work: WorkId, account: Option<Account>, fresh: Fresh },
+    Launch { work: WorkId, account: Option<AccountName>, fresh: Fresh },
     LaunchDesk(Fresh),
     /// A person stops the Work's agent.
     Stop(WorkId),

@@ -11,7 +11,7 @@ use clap::{Parser, Subcommand};
 use jiff::Timestamp;
 use workit_agent::{Accounts, Harness};
 use workit_core::document::Reference;
-use workit_core::{Account, ProjectName, SandboxId, Status, WorkId};
+use workit_core::{AccountName, ProjectName, SandboxId, Status, WorkId};
 use workit_protocol::{Ask, Edit, Link, Place, Project, Reply};
 use workit_server::conversation::DESK_GUIDE;
 
@@ -81,7 +81,7 @@ enum Command {
         /// The account to start its conversation on, by its name; `claude` if not
         /// given. An agent stays on the account it started on
         #[arg(long)]
-        account: Option<Account>,
+        account: Option<AccountName>,
     },
     /// Sign in to an account, again if you did before. `claude` and `codex` are the accounts
     /// those programs use outside workit; a new one is added under the name you give it, and
@@ -91,7 +91,7 @@ enum Command {
         /// claude or codex, for a new account
         harness: Option<Harness>,
         /// The account's name
-        account: Account,
+        account: AccountName,
     },
     /// Free the disk of a Work that is not finished: its folder is deleted and opening it
     /// again resumes from its branch, and a person's shell in it ends. Refused while its agent

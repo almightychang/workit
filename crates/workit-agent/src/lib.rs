@@ -1,135 +1,111 @@
-//! The harnesses workit runs agents in, and all it knows of each: where
-//! an account of it keeps its files, how to sign in, and how to run
-//! it. Nothing outside this crate goes by which harness it is, but the usage
-//! limits, read for Claude alone.
+//! Agents, run through the harness of their account: how to sign in to it,
+//! how to run its program, and how to speak to it. Nothing outside this
+//! crate goes by which harness it is, but the usage limits, read for Claude
+//! alone.
 
+mod account;
 mod accounts;
 mod claude;
 mod codex;
 mod connection;
 mod harness;
+mod reach;
+mod roster;
 
 use std::io;
 use std::path::PathBuf;
-use std::process::Command;
+use std::process::Output;
 
+pub use account::Account;
 pub use accounts::Accounts;
 pub use connection::{Cause, Connection, Connector, Event, Outcome, Progress};
 pub use harness::Harness;
-use workit_core::SessionId;
+pub use reach::Access;
+use account::Home;
+use reach::Reach;
+use workit_core::{Refused, SessionId};
 
-/// An agent, used through its harness on one account.
+/// An agent, to run on its account with its conversation.
 pub trait Agent {
-    fn program(&self) -> &str;
+    /// Makes its account ready for work in the repository, which the person
+    /// trusts.
+    fn prepare(&self, repository: &str) -> io::Result<()>;
 
-    /// How a person installs the program.
-    fn install_hint(&self) -> &'static str;
+    /// What its sandbox is to give it.
+    fn access(&self) -> Access;
 
-    /// Whether its account is the one its harness uses outside workit.
-    fn is_own(&self) -> bool;
+    /// The words that run it for a person to watch and type to, refused
+    /// where workit cannot show it.
+    fn interactive_command(&self, opening: &Opening) -> Result<Vec<String>, Refused>;
 
-    /// Signs a person in, as the harness has them do it.
-    fn login(&self) -> Command;
-
-    /// Who is signed in, asked of the program; none if no one is.
-    fn signed_in(&self) -> io::Result<Option<String>>;
-
-    /// The agent on a terminal, if workit runs it on one.
-    fn on_terminal(self: Box<Self>) -> Option<Box<dyn TerminalAgent>>;
-
-    /// What opens the conversation without a terminal, in `folder`, whose
-    /// commits are written to `git`: a worktree's own git folder, and the
-    /// repository's.
-    fn connector(&self, opening: &Opening, folder: &str, git: &[&str]) -> Connector;
+    /// What runs it with no screen, for workit to speak to. Its commits are
+    /// written to `git`: a worktree's own git folder, and the repository's.
+    fn connector(&self, opening: &Opening, git: &[&str]) -> Connector;
 }
 
-/// How a harness keeps an account's files.
-pub(crate) trait Files: Agent {
-    fn home(&self) -> &Home;
+/// How an agent's conversation opens: it goes on where it was, or begins if
+/// the program never saved it.
+pub struct Opening<'a> {
+    /// The folder it works in.
+    pub folder: &'a str,
+    /// What the agent is told about workit.
+    pub guide: &'a str,
+    /// What it reads before anything else.
+    pub first: Option<&'a str>,
+    /// What it reads if it begins and is given no `first`.
+    pub greeting: Option<&'a str>,
+}
+
+impl<'a> Opening<'a> {
+    fn first(&self, resumed: bool) -> Option<&'a str> {
+        self.first.or(self.greeting.filter(|_| !resumed))
+    }
+}
+
+/// What workit knows of a harness's program, and how it keeps an account's
+/// files.
+trait Program {
+    fn install_hint(&self) -> &'static str;
+
+    /// Its own home, in the person's.
+    fn own_folder(&self) -> &'static str;
 
     /// The variable that names the program its home, when that is not its
     /// own.
     fn home_variable(&self) -> &'static str;
-
-    /// What of its own home every account shares: how a person set the
-    /// program up, and nothing of who signed in or what was said.
-    fn shared_settings(&self) -> &'static [&'static str];
-
-    /// What the program keeps, all of it to write.
-    fn writes(&self) -> Vec<PathBuf> {
-        vec![self.home().folder.clone()]
-    }
 
     /// The variables it is run with besides its home's, and their values.
     fn variables(&self) -> &'static [(&'static str, &'static str)] {
         &[]
     }
 
+    /// What of its own home every account shares: how a person set the
+    /// program up, and nothing of who signed in or what was said.
+    fn shared_settings(&self) -> &'static [&'static str];
+
+    /// The arguments that sign a person in.
+    fn login(&self) -> &'static [&'static str];
+
+    /// The arguments that ask who is signed in, and what the answer says.
+    fn login_status(&self) -> &'static [&'static str];
+    fn who(&self, answer: Output) -> io::Result<Option<String>>;
+
+    /// What the program keeps, all of it to write.
+    fn writes(&self, home: &Home) -> Vec<PathBuf> {
+        vec![home.folder.clone()]
+    }
+
     /// Makes a new account's files ready, so the program's first run on it
     /// goes straight to the conversation.
-    fn prepare(&self) -> io::Result<()> {
+    fn prepare(&self, _: &Home) -> io::Result<()> {
         Ok(())
     }
 
-    /// The variables a run on this account needs, each set or taken away.
-    fn environment(&self) -> Vec<(&'static str, Option<String>)> {
-        let home = self.home();
-        let named = (!home.is_own).then(|| home.folder.display().to_string());
-        let variables = self.variables().iter().map(|&(variable, value)| (variable, Some(value.to_owned())));
-        [(self.home_variable(), named)].into_iter().chain(variables).collect()
-    }
-
-    /// The program with these arguments, run on this account.
-    fn command(&self, args: &[&str]) -> Command {
-        let mut command = Command::new(self.program());
-        command.args(args);
-        for (variable, value) in self.environment() {
-            match value {
-                Some(value) => command.env(variable, value),
-                None => command.env_remove(variable),
-            };
-        }
-        command
-    }
-}
-
-/// Where an account's sign-in and conversations are kept: a folder the
-/// program is told of, or its own, which it finds by itself.
-pub(crate) struct Home {
-    pub folder: PathBuf,
-    pub is_own: bool,
-}
-
-/// An agent that draws its conversation on a terminal.
-pub trait TerminalAgent {
-    /// The words that run the program on the conversation.
-    fn command_line(&self, opening: &Opening) -> Vec<String>;
-
     /// Has the program take the repository as one the person trusts, so
     /// its agents are not asked.
-    fn trust(&self, repository: &str) -> io::Result<()>;
+    fn trust(&self, _: &Home, _repository: &str) -> io::Result<()> {
+        Ok(())
+    }
 
-    /// Whether the program saved the conversation it held in `workspace`.
-    fn has_conversation(&self, workspace: &str, session: &SessionId) -> bool;
-}
-
-/// A conversation an agent program opens.
-pub struct Opening<'a> {
-    /// A new one's id, which a program that makes up its own does not take.
-    pub session: &'a SessionId,
-    /// The program saved it before, and goes on with it.
-    pub resumed: bool,
-    /// What the agent is told about workit.
-    pub guide: &'a str,
-    /// What the agent reads before anything else.
-    pub first: Option<&'a str>,
-}
-
-/// What a sandbox gives the agent programs in it: the files they keep, so
-/// conversations can resume, and the variables they need, each set or taken
-/// away.
-#[derive(Default)]
-pub struct Access {
-    pub writes: Vec<PathBuf>,
-    pub environment: Vec<(&'static str, Option<String>)>,
+    fn agent(&self, account: Account, session: SessionId, reach: Reach) -> Box<dyn Agent>;
 }

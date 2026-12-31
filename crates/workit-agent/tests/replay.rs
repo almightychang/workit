@@ -12,7 +12,7 @@ use std::sync::mpsc;
 use person::{ALLOWS, ASKS_BACK, GREETS, GUIDE, INTERRUPTS, REFUSES, Turn, failure, said};
 use serde_json::Value;
 use workit_agent::{Accounts, Cause, Event, Harness, Opening};
-use workit_core::SessionId;
+use workit_core::{Agent, SessionId};
 
 /// Plays the recording `$1`, and keeps what it is told in `$2`.
 const PROGRAM: &str = r#"
@@ -25,14 +25,21 @@ done 3< "$1""#;
 
 /// Holds the recorded conversation, and returns what the agent did in each
 /// turn.
-fn replay(harness: Harness, name: &str, resumed: Option<SessionId>, turns: &[Turn]) -> Vec<Vec<Event>> {
+/// `saved` is where the program saved the conversation it goes on with, and
+/// its id.
+fn replay(harness: Harness, name: &str, saved: Option<(&str, &str)>, turns: &[Turn]) -> Vec<Vec<Event>> {
     let recording = Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("tests/recordings/{name}.jsonl"));
     let folder = tempfile::tempdir().unwrap();
     let told = folder.path().join("told");
     let accounts = Accounts { user_home: folder.path().into(), folder: folder.path().into(), programs: PathBuf::new() };
-    let fresh = SessionId::new();
-    let opening = Opening { session: resumed.as_ref().unwrap_or(&fresh), resumed: resumed.is_some(), guide: GUIDE, first: None };
-    let connector = accounts.own_agent(harness).connector(&opening, "/w", &[]);
+    if let Some((file, _)) = saved {
+        let file = folder.path().join(file);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(file, "").unwrap();
+    }
+    let session = saved.map_or_else(SessionId::new, |(_, session)| session.into());
+    let agent = accounts.agent(&Agent { account: harness.own_account(), session, is_running: true }).unwrap();
+    let connector = agent.connector(&Opening { folder: "/w", guide: GUIDE, first: None, greeting: None }, &[]);
 
     let mut program = Command::new("sh");
     program.args(["-c", PROGRAM, "sh"]).args([&recording, &told]);
@@ -85,8 +92,10 @@ fn codex_asks_and_is_refused_allowed_and_interrupted() {
 
 #[test]
 fn a_resumed_conversation_remembers() {
-    let claude = replay(Harness::Claude, "claude-resumed", Some("the-session".into()), &[ASKS_BACK]);
-    let codex = replay(Harness::Codex, "codex-resumed", Some("01a2c60b-2655-7421-a24a-e809abb51804".into()), &[ASKS_BACK]);
+    let claude = replay(Harness::Claude, "claude-resumed", Some((".claude/projects/-w/the-session.jsonl", "the-session")), &[ASKS_BACK]);
+    let thread = "01a2c60b-2655-7421-a24a-e809abb51804";
+    let saved = format!(".codex/sessions/2026/12/30/rollout-2026-12-30T20-00-00-{thread}.jsonl");
+    let codex = replay(Harness::Codex, "codex-resumed", Some((&saved, thread)), &[ASKS_BACK]);
     for turns in [claude, codex] {
         assert!(said(&turns[0]).to_lowercase().contains("walnut"));
     }

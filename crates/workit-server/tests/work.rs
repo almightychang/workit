@@ -9,7 +9,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use tempfile::TempDir;
 use jiff::civil::date;
-use workit_core::{Account, Actor, Fresh, Program, Project, ProjectId, Sandbox, SandboxId, SessionId, State, Work, Workspace};
+use workit_core::{AccountName, Actor, Fresh, Program, Project, ProjectId, Sandbox, SandboxId, SessionId, State, Work, Workspace};
 use workit_server::{Action, Error};
 use workit_server::store::{Store, Text};
 use quint_connect::*;
@@ -66,7 +66,7 @@ enum Wish {
     On(Id),
 }
 
-fn account(wish: Wish) -> Option<Account> {
+fn account(wish: Wish) -> Option<AccountName> {
     match wish {
         Wish::Any => None,
         Wish::On(account) => Some(account.parse().expect("the spec's accounts are accounts")),

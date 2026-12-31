@@ -1,10 +1,14 @@
 use std::fmt;
 use std::str::FromStr;
 
-use workit_core::{Account, Refused, refused};
+use workit_core::{AccountName, Refused, refused};
+
+use crate::Program;
+use crate::claude::Claude;
+use crate::codex::Codex;
 
 /// A program that runs an agent on a model: Claude Code or Codex.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Harness {
     Claude,
     Codex,
@@ -16,10 +20,17 @@ impl Harness {
     /// The one agents run in when no one says which.
     pub const DEFAULT: Harness = Harness::Claude;
 
-    /// The account its program is signed in to outside workit, called as the
-    /// harness is.
-    pub fn own_account(self) -> Account {
+    /// What the account its program is signed in to outside workit is called:
+    /// as the harness is.
+    pub fn own_account(self) -> AccountName {
         self.to_string().parse().expect("a harness's name is an account's")
+    }
+
+    pub(crate) fn program(self) -> &'static dyn Program {
+        match self {
+            Harness::Claude => &Claude,
+            Harness::Codex => &Codex,
+        }
     }
 }
 

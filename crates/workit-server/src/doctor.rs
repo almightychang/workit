@@ -9,11 +9,11 @@ use workit_protocol::Need;
 
 /// Each need, and whether this machine meets it.
 pub fn examine(accounts: &Accounts) -> Vec<Need> {
-    let agent = accounts.own_agent(Harness::DEFAULT);
+    let account = accounts.own(Harness::DEFAULT);
     let need = |what: &str, met, blocks, fix: &str| Need { what: what.into(), fix: fix.into(), blocks, met };
     vec![
         need("bwrap", on_path("bwrap"), true, "install bubblewrap with your package manager"),
-        need(agent.program(), on_path(agent.program()), true, agent.install_hint()),
+        need(&account.program, on_path(&account.program), true, account.install_hint()),
         need("GitHub or GitLab token", workit_forge::signed_in(), false, "run `gh auth login` or set GITLAB_TOKEN to watch private repositories"),
     ]
 }

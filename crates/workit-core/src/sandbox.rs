@@ -4,7 +4,7 @@
 
 use std::collections::BTreeMap;
 
-use crate::{Account, Agent, Refused, SandboxId, SessionId, Workspace, refused};
+use crate::{AccountName, Agent, Refused, SandboxId, SessionId, Workspace, refused};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Sandbox {
@@ -27,11 +27,11 @@ pub struct Fresh {
     pub sandbox: SandboxId,
     pub session: SessionId,
     /// The account it begins on when no other is asked for.
-    pub account: Account,
+    pub account: AccountName,
 }
 
 impl Fresh {
-    pub fn on(account: Account) -> Fresh {
+    pub fn on(account: AccountName) -> Fresh {
         Fresh { sandbox: SandboxId::new(), session: SessionId::new(), account }
     }
 }
@@ -65,7 +65,7 @@ pub(crate) fn open_shell(sandboxes: &mut Sandboxes, id: SandboxId, workspace: Wo
 }
 
 /// Runs the workspace's agent, begun as `fresh` if it has none.
-pub(crate) fn launch(sandboxes: &mut Sandboxes, workspace: Workspace, account: Option<Account>, fresh: Fresh) -> Result<(), Refused> {
+pub(crate) fn launch(sandboxes: &mut Sandboxes, workspace: Workspace, account: Option<AccountName>, fresh: Fresh) -> Result<(), Refused> {
     let there = sandboxes.values_mut().filter(|sandbox| sandbox.workspace == workspace);
     let agent = there.filter_map(|sandbox| match &mut sandbox.program {
         Program::Agent(agent) => Some(agent),

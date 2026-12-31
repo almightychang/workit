@@ -25,7 +25,7 @@ use serde_rusqlite::{from_rows, to_params_named};
 use workit_core::document::{Name, Reference};
 use workit_core::inbox::{Inbox, Notice};
 use workit_core::watch::{self, Change, Checks, Snapshot};
-use workit_core::{Account, Agent, Program, Project, ProjectId, ProjectName, Refused, RelationKind, Sandbox, SandboxId, SessionId, State, Status, Url, Work, WorkId, Workspace};
+use workit_core::{AccountName, Agent, Program, Project, ProjectId, ProjectName, Refused, RelationKind, Sandbox, SandboxId, SessionId, State, Status, Url, Work, WorkId, Workspace};
 
 /// What people write in a Work.
 #[derive(Debug, Clone, PartialEq)]
@@ -281,7 +281,7 @@ rows_of_the_state! {
     "open_workspaces" OpenRow { workspace: Workspace } =
         |state| state.open.iter().map(|workspace| OpenRow { workspace: workspace.clone() });
 
-    "sandboxes" SandboxRow { id: SandboxId, workspace: Workspace, account: Option<Account>, session: Option<SessionId>, running: bool } =
+    "sandboxes" SandboxRow { id: SandboxId, workspace: Workspace, account: Option<AccountName>, session: Option<SessionId>, running: bool } =
         |state| state.sandboxes.iter().map(|(id, sandbox)| SandboxRow {
             id: id.clone(),
             workspace: sandbox.workspace.clone(),

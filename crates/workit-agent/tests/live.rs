@@ -13,8 +13,8 @@ use std::sync::mpsc::{self, Receiver};
 
 use person::{ALLOWS, ASKS_BACK, GREETS, GUIDE, INTERRUPTS, REFUSES, Turn, failure, said};
 use tempfile::TempDir;
-use workit_agent::{Accounts, Cause, Connection, Event, Harness, Opening, Outcome};
-use workit_core::{Account, SessionId};
+use workit_agent::{Access, Accounts, Cause, Connection, Event, Harness, Opening, Outcome};
+use workit_core::{AccountName, Agent, SessionId};
 
 /// Runs a program, and records in `$1` what passes. The person answers
 /// Codex's questions here, not its own reviewer.
@@ -36,11 +36,11 @@ fn accounts(folder: &Path) -> Accounts {
     Accounts { user_home: std::env::home_dir().unwrap(), folder: folder.into(), programs: PathBuf::new() }
 }
 
-/// The program that `words` run, on the account.
-fn program(words: &[&str], accounts: &Accounts, account: &Account, folder: &Path) -> Command {
+/// The program that `words` run, given what its sandbox would.
+fn program(words: &[&str], access: Access, folder: &Path) -> Command {
     let mut command = Command::new(words[0]);
     command.args(&words[1..]).current_dir(folder);
-    for (variable, value) in accounts.access(Some(account)).environment {
+    for (variable, value) in access.environment {
         match value {
             Some(value) => command.env(variable, value),
             None => command.env_remove(variable),
@@ -50,16 +50,15 @@ fn program(words: &[&str], accounts: &Accounts, account: &Account, folder: &Path
 }
 
 /// The conversation with the account's agent in `folder`, recorded as `name`.
-fn open(account: &Account, folder: &Path, resumed: Option<&SessionId>, more: &[&str], name: &str) -> (Connection, Receiver<Event>) {
+fn open(account: &AccountName, folder: &Path, session: &SessionId, more: &[&str], name: &str) -> (Connection, Receiver<Event>) {
     let accounts = accounts(folder);
-    let fresh = SessionId::new();
-    let opening = Opening { session: resumed.unwrap_or(&fresh), resumed: resumed.is_some(), guide: GUIDE, first: None };
-    let connector = accounts.agent(account).unwrap().connector(&opening, folder.to_str().unwrap(), &[]);
+    let agent = accounts.agent(&Agent { account: account.clone(), session: session.clone(), is_running: true }).unwrap();
+    let connector = agent.connector(&Opening { folder: folder.to_str().unwrap(), guide: GUIDE, first: None, greeting: None }, &[]);
     let recordings = std::env::var_os("RECORDINGS").map_or_else(|| folder.to_owned(), PathBuf::from);
     let recording = recordings.join(format!("{name}.jsonl"));
     let recorded = ["sh", "-c", RECORDED, "sh", recording.to_str().unwrap()];
     let words: Vec<&str> = recorded.into_iter().chain(connector.command_line.iter().map(String::as_str)).chain(more.iter().copied()).collect();
-    let command = program(&words, &accounts, account, folder);
+    let command = program(&words, agent.access(), folder);
     let (events, heard) = mpsc::channel();
     (connector.connect(command, events).unwrap(), heard)
 }
@@ -70,7 +69,7 @@ fn a_whole_conversation(harness: Harness, more: &[&str]) {
     let ended = |events: &[Event]| (events.last().cloned(), events.iter().filter(|event| matches!(event, Event::Ask { .. })).count());
     let done = |asked| (Some(Event::TurnEnded(Outcome::Done)), asked);
 
-    let (mut connection, heard) = open(&account, dir.path(), None, more, &account.to_string());
+    let (mut connection, heard) = open(&account, dir.path(), &SessionId::new(), more, &account.to_string());
     let mut hold = |turn: &Turn| person::hold(turn, &mut connection, &heard);
     assert_eq!(ended(&hold(&REFUSES)), done(1));
     assert!(!dir.path().join("refused").exists());
@@ -80,7 +79,7 @@ fn a_whole_conversation(harness: Harness, more: &[&str]) {
     let session = connection.session.clone();
     drop(connection);
 
-    let (mut connection, heard) = open(&account, dir.path(), Some(&session), more, &format!("{account}-resumed"));
+    let (mut connection, heard) = open(&account, dir.path(), &session, more, &format!("{account}-resumed"));
     let events = person::hold(&ASKS_BACK, &mut connection, &heard);
     assert_eq!(ended(&events), done(0));
     assert!(said(&events).to_lowercase().contains("walnut"), "{events:?}");
@@ -104,7 +103,7 @@ fn signed_out(harness: Harness, more: &[&str], name: &str) -> Cause {
     let dir = workdir();
     let account = "empty".parse().unwrap();
     accounts(dir.path()).add(harness, &account).unwrap();
-    let (mut connection, heard) = open(&account, dir.path(), None, more, name);
+    let (mut connection, heard) = open(&account, dir.path(), &SessionId::new(), more, name);
     failure(&person::hold(&GREETS, &mut connection, &heard))
 }
 
@@ -158,11 +157,12 @@ fn codex_commits_in_a_workspace_by_itself() {
     git(&clone, &["worktree", "add", "-q", workspace.to_str().unwrap()]);
     let folders = git(&workspace, &["rev-parse", "--path-format=absolute", "--git-dir", "--git-common-dir"]);
 
-    let (accounts, account, session) = (accounts(dir.path()), Harness::Codex.own_account(), SessionId::new());
-    let opening = Opening { session: &session, resumed: false, guide: GUIDE, first: None };
-    let connector = accounts.agent(&account).unwrap().connector(&opening, workspace.to_str().unwrap(), &folders.lines().collect::<Vec<_>>());
+    let record = Agent { account: Harness::Codex.own_account(), session: SessionId::new(), is_running: true };
+    let agent = accounts(dir.path()).agent(&record).unwrap();
+    let opening = Opening { folder: workspace.to_str().unwrap(), guide: GUIDE, first: None, greeting: None };
+    let connector = agent.connector(&opening, &folders.lines().collect::<Vec<_>>());
     let words: Vec<&str> = connector.command_line.iter().map(String::as_str).chain(SMALL_CODEX).collect();
-    let command = program(&words, &accounts, &account, &workspace);
+    let command = program(&words, agent.access(), &workspace);
     let (events, heard) = mpsc::channel();
     let mut connection = connector.connect(command, events).unwrap();
     let commits = Turn { says: "Run exactly `git -c user.name=t -c user.email=t@t commit --allow-empty -m made` once.", allows: false, interrupts: false };

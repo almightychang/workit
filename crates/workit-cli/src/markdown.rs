@@ -3,7 +3,7 @@
 //! the Work, the threads it watches and its documents.
 
 use serde::Serialize;
-use workit_core::{Account, Relation, RelationKind, SandboxId, Status, WorkId};
+use workit_core::{AccountName, Relation, RelationKind, SandboxId, Status, WorkId};
 use workit_protocol::{self as protocol, Checks, Now, ThreadState, Work};
 
 const FENCE: &str = "---\n";
@@ -18,7 +18,7 @@ struct Frontmatter<'a> {
     #[serde(skip_serializing_if = "Vec::is_empty")]
     relations: Vec<Relation>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    account: Option<&'a Account>,
+    account: Option<&'a AccountName>,
     #[serde(skip_serializing_if = "Option::is_none")]
     sandboxes: Option<Sandboxes<'a>>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -54,8 +54,8 @@ struct Thread<'a> {
     checks: Option<Checks>,
 }
 
-impl Thread<'_> {
-    fn of(thread: &protocol::Thread) -> Thread<'_> {
+impl<'a> From<&'a protocol::Thread> for Thread<'a> {
+    fn from(thread: &'a protocol::Thread) -> Thread<'a> {
         let checks = thread.checks.filter(|_| thread.state == Some(ThreadState::Open));
         Thread { url: &thread.url, state: thread.state, checks }
     }
@@ -72,7 +72,7 @@ pub fn render(work: &Work) -> String {
         relations: [relations(&work.blocked_by, RelationKind::BlockedBy), relations(&work.derives_from, RelationKind::DerivesFrom)].concat(),
         account: now.and_then(|now| now.account.as_ref()),
         sandboxes: now.and_then(Sandboxes::of),
-        threads: now.map_or(Vec::new(), |now| now.threads.iter().map(Thread::of).collect()),
+        threads: now.map_or(Vec::new(), |now| now.threads.iter().map(Thread::from).collect()),
         documents: now.map_or(Vec::new(), |now| now.documents.iter().map(|document| document.name.as_str()).collect()),
     };
     let options = serde_saphyr::ser_options! { yaml_12: true, no_lang_directive: true };

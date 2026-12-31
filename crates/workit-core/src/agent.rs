@@ -1,12 +1,12 @@
 //! An agent: one conversation, on one account. It is there whether it runs
 //! or not, and knows nothing of where it runs or what for.
 
-use crate::{Account, Refused, SessionId, refused};
+use crate::{AccountName, Refused, SessionId, refused};
 
 /// Its account is its for good: a harness keeps the conversation with it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Agent {
-    pub account: Account,
+    pub account: AccountName,
     /// The conversation it goes on with.
     pub session: SessionId,
     pub is_running: bool,
@@ -14,7 +14,7 @@ pub struct Agent {
 
 impl Agent {
     /// Runs it again, on the account asked for if it is the one it is on.
-    pub(crate) fn resume(&mut self, account: Option<Account>) -> Result<(), Refused> {
+    pub(crate) fn resume(&mut self, account: Option<AccountName>) -> Result<(), Refused> {
         if self.is_running {
             return Err(refused!("the agent is already running"));
         }

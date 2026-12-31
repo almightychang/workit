@@ -14,7 +14,7 @@ use workit_protocol::{Event, ImageKind, Input, Key, KeyCode, KeyModifiers, Line,
 use workit_server::{Ended, Workit};
 use workit_server::status::Status;
 use workit_agent::{Accounts, Harness};
-use workit_core::{Account, Fresh, SandboxId, SessionId, WorkId, desk};
+use workit_core::{AccountName, Fresh, SandboxId, SessionId, WorkId, desk};
 use workit_server::Action;
 
 const PATIENCE: Duration = Duration::from_secs(10);
@@ -275,7 +275,7 @@ fn a_restarted_server_resumes_the_agents_that_were_running_each_in_its_own_sandb
 }
 
 /// An account a person added, as `workit login` leaves it before they sign in.
-fn added(dir: &TempDir, account: &str) -> Account {
+fn added(dir: &TempDir, account: &str) -> AccountName {
     let accounts = Accounts { user_home: user_home(dir), folder: dir.path().join("home/accounts"), programs: dir.path().into() };
     let account = account.parse().unwrap();
     std::fs::create_dir_all(user_home(dir).join(".claude")).unwrap();

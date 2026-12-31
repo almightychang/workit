@@ -7,26 +7,26 @@ use std::fmt::Write as _;
 use std::io::Write;
 use std::{env, thread};
 
-use workit_agent::{Accounts, Agent, Harness};
-use workit_core::Account;
+use workit_agent::{Account, Accounts, Harness};
+use workit_core::AccountName;
 
 use crate::BIN;
 
 /// Has the account's program sign a person in, the account added to the
 /// harness if one is given.
-pub fn login(accounts: &Accounts, harness: Option<Harness>, account: &Account, out: &mut Vec<u8>) -> Result<(), Box<dyn Error>> {
+pub fn login(accounts: &Accounts, harness: Option<Harness>, name: &AccountName, out: &mut Vec<u8>) -> Result<(), Box<dyn Error>> {
     if env::var_os("WORKIT_SANDBOX").is_some() {
         return Err("sign in from outside the sandbox, which cannot add an account".into());
     }
     if let Some(harness) = harness {
-        accounts.add(harness, account)?;
+        accounts.add(harness, name)?;
     }
-    let agent = accounts.agent(account)?;
-    let signed = agent.login().status().map_err(|error| format!("{}: {error}; {}", agent.program(), agent.install_hint()))?;
+    let account = accounts.find(name)?;
+    let signed = account.login().status().map_err(|error| format!("{}: {error}; {}", account.program, account.install_hint()))?;
     if !signed.success() {
-        return Err(format!("{} did not sign in to {account}", agent.program()).into());
+        return Err(format!("{} did not sign in to {name}", account.program).into());
     }
-    writeln!(out, "{}", line(account, agent.as_ref()))?;
+    writeln!(out, "{}", line(&account))?;
     Ok(())
 }
 
@@ -35,8 +35,8 @@ pub fn login(accounts: &Accounts, harness: Option<Harness>, account: &Account, o
 pub fn report(accounts: &Accounts) -> String {
     let all = accounts.all();
     let lines = thread::scope(|scope| {
-        let asked: Vec<_> = all.iter().map(|(_, account)| scope.spawn(move || accounts.agent(account).map(|agent| line(account, agent.as_ref())).ok())).collect();
-        asked.into_iter().filter_map(|line| line.join().expect("asking who is signed in does not panic")).collect::<Vec<_>>()
+        let asked: Vec<_> = all.iter().map(|account| scope.spawn(move || line(account))).collect();
+        asked.into_iter().map(|line| line.join().expect("asking who is signed in does not panic")).collect::<Vec<_>>()
     });
     lines.iter().fold(String::new(), |mut report, line| {
         let _ = writeln!(report, "{line}");
@@ -44,11 +44,12 @@ pub fn report(accounts: &Accounts) -> String {
     })
 }
 
-fn line(account: &Account, agent: &dyn Agent) -> String {
-    let named = if agent.is_own() { account.to_string() } else { format!("{account} ({})", agent.program()) };
-    match agent.signed_in() {
+fn line(account: &Account) -> String {
+    let name = &account.name;
+    let named = if account.is_own() { name.to_string() } else { format!("{name} ({})", account.program) };
+    match account.signed_in() {
         Ok(Some(who)) => format!("✓ {named} — {who}"),
-        Ok(None) => format!("✗ {named} — sign in with `{BIN} login {account}`"),
-        Err(error) => format!("✗ {named} — {error}; {}", agent.install_hint()),
+        Ok(None) => format!("✗ {named} — sign in with `{BIN} login {name}`"),
+        Err(error) => format!("✗ {named} — {error}; {}", account.install_hint()),
     }
 }
