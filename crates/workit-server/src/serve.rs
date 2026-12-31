@@ -1,11 +1,3 @@
-//! The server process. Connections are read on a tokio runtime; the
-//! `Workit` lives on the event loop thread, which takes their requests and
-//! the ends of the server's own work from one inbox, one at a time. What
-//! only reads or types into a sandbox's terminal goes to the terminal
-//! straight from the connection, so a person interacting never waits behind
-//! a request. Who asks is the server's to tell: the process at the other
-//! end of the connection, and the sandbox it runs in, if any.
-
 use std::fs::File;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
@@ -25,15 +17,10 @@ use workit_core::{Actor, SandboxId};
 use crate::sandbox::{Programs, Terminals};
 use crate::{Ended, Error, Event, Workit, doctor};
 
-/// Held by the running server, with its process id written in it.
 const LOCK: &str = "server.lock";
-/// Held by a server while it takes the home and binds its socket.
 const STARTING: &str = "starting.lock";
-/// Set, the server logs how long each event held its event loop.
 const TRACE: &str = "WORKIT_TRACE";
 
-/// Ends the server serving `home`, if one runs, and waits until it has.
-/// Its agents run again when the next server starts. Returns whether one ran.
 pub fn stop(home: &Path) -> Result<bool, Error> {
     let Ok(lock) = File::open(home.join(LOCK)) else { return Ok(false) };
     if lock.try_lock().is_ok() {
@@ -46,10 +33,6 @@ pub fn stop(home: &Path) -> Result<bool, Error> {
     Ok(true)
 }
 
-/// Serves `home` until the process is killed.
-/// Only one server runs per home: a second one finds the lock taken. A
-/// client may connect once its socket is bound; it says so on stdout once
-/// it has started and serves, and ends without a word if it cannot.
 pub fn serve(home: PathBuf, programs: Programs) -> Result<(), Error> {
     std::fs::create_dir_all(workit_protocol::socket_folder(&home))?;
     let socket = workit_protocol::socket(&home);
@@ -76,9 +59,6 @@ pub fn serve(home: PathBuf, programs: Programs) -> Result<(), Error> {
     })
 }
 
-/// Takes the home for this server and binds its socket, both while holding
-/// the starting lock: a server that finds the home taken finds its socket
-/// already bound.
 fn claim(home: &Path, socket: &Path) -> Result<(File, std::os::unix::net::UnixListener), Error> {
     let starting = File::options().create(true).truncate(false).write(true).open(home.join(STARTING))?;
     starting.lock()?;
@@ -92,8 +72,6 @@ fn claim(home: &Path, socket: &Path) -> Result<(File, std::os::unix::net::UnixLi
     Ok((lock, std::os::unix::net::UnixListener::bind(socket)?))
 }
 
-/// Starts the `Workit`, hands its inbox to the connections, and takes one
-/// event at a time for as long as the server runs.
 fn event_loop(home: PathBuf, programs: Programs, started: Sender<Result<(Sender<Event>, Terminals), Error>>) {
     let mut workit = match Workit::start(home, programs) {
         Ok(workit) => workit,
@@ -125,8 +103,6 @@ fn event_loop(home: PathBuf, programs: Programs, started: Sender<Result<(Sender<
     }
 }
 
-/// What an event is, for the trace: a request by its name alone, since what
-/// it carries may be a Work's brief.
 fn what(event: &Event) -> String {
     match event {
         Event::Asked { ask, .. } => <&str>::from(ask).into(),
@@ -138,7 +114,6 @@ fn what(event: &Event) -> String {
     }
 }
 
-/// Answers one request, from inside the sandbox `caller` or outside all.
 fn answer_ask(workit: &mut Workit, caller: Option<SandboxId>, ask: Ask) -> Reply {
     try_answer(workit, caller, ask).unwrap_or_else(|error| Reply::Refused(error.to_string()))
 }
@@ -186,7 +161,6 @@ fn opened(sandbox: SandboxId) -> Reply {
     Reply::Opened { sandbox }
 }
 
-/// Answers the connection's requests until the client closes it.
 async fn answer(mut stream: UnixStream, inbox: Sender<Event>, terminals: Terminals, build: u64) -> io::Result<()> {
     let peer = stream.peer_cred()?.pid().and_then(|pid| u32::try_from(pid).ok());
     loop {
@@ -215,16 +189,12 @@ async fn answer(mut stream: UnixStream, inbox: Sender<Event>, terminals: Termina
     }
 }
 
-/// What a request asks of a sandbox's terminal alone.
 enum Reach {
     Screen { cols: u16, rows: u16, since: Option<u64> },
     Peek,
     Send(Input),
 }
 
-/// Answers what only reads or types into a sandbox's terminal, off the
-/// event loop thread; any other request is handed back. A screen shown is
-/// told to the event loop afterwards, so its Work's wait counts as seen.
 async fn at_terminal(terminals: &Terminals, inbox: &Sender<Event>, ask: Ask) -> Result<Reply, Ask> {
     let (sandbox, reach) = match ask {
         Ask::Screen { sandbox, cols, rows, since } => (sandbox, Reach::Screen { cols, rows, since }),

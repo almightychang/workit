@@ -1,6 +1,3 @@
-//! Every change to a Work is kept as a version, so a change another one
-//! overwrote can still be read and set again.
-
 #[allow(dead_code)]
 mod fixture;
 

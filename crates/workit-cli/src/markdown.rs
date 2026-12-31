@@ -23,7 +23,6 @@ struct Frontmatter<'a> {
     documents: Vec<&'a str>,
 }
 
-/// The sandboxes open in a Work now: its agent's and a person's shells.
 #[derive(Serialize)]
 struct Sandboxes<'a> {
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -33,14 +32,11 @@ struct Sandboxes<'a> {
 }
 
 impl Sandboxes<'_> {
-    /// None while nothing is open in the Work.
     fn of(now: &Now) -> Option<Sandboxes<'_>> {
         (now.agent.is_some() || !now.shells.is_empty()).then_some(Sandboxes { agent: now.agent.as_ref(), shells: &now.shells })
     }
 }
 
-/// An issue or a pull request the Work watches, as workit last saw it; its
-/// CI matters only while it is open.
 #[derive(Serialize)]
 struct Thread<'a> {
     url: &'a str,

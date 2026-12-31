@@ -1,9 +1,3 @@
-//! The TUI's shell, `workit` with no arguments: it feeds the terminal's
-//! events and the server's answers to `workit_tui`, carries out the
-//! `Effect`s it returns on tasks of their own, and keeps up the
-//! `Subscription`s it asks for. The loop waits on none of them, so keys and drawing never wait
-//! on the server.
-
 use std::io::{self, Write};
 use std::iter;
 use std::path::{Path, PathBuf};
@@ -27,7 +21,6 @@ use crate::client::{Link, Server, unexpected};
 
 const OVERVIEW_EVERY: Duration = Duration::from_millis(500);
 const SCREEN_EVERY: Duration = Duration::from_millis(33);
-/// How often the list is redrawn, so its icons move.
 const DRAW_EVERY: Duration = Duration::from_millis(100);
 
 pub fn run(home: &Path) -> io::Result<u8> {
@@ -96,19 +89,14 @@ async fn drive(terminal: &mut DefaultTerminal, mut shell: Shell, mut rx: mpsc::U
     }
 }
 
-/// What was asked, and what the server answered.
 type Answer = (Ask, Reply);
 
-/// What woke the loop. Whatever else has come by then is taken in before
-/// the next draw, so a burst of wheel events is drawn once.
 enum Message {
     Key(io::Result<Event>),
     Answer(io::Result<Answer>),
     Tick,
 }
 
-/// The terminal's events, read on a thread of their own since reading
-/// blocks.
 fn read_keys() -> mpsc::UnboundedReceiver<io::Result<Event>> {
     let (keys, read) = mpsc::unbounded_channel();
     thread::spawn(move || {
@@ -117,21 +105,16 @@ fn read_keys() -> mpsc::UnboundedReceiver<io::Result<Event>> {
     read
 }
 
-/// What the TUI's tasks share: where to reach the server, where to send
-/// what it answered, and what keeps running.
 struct Shell {
     home: PathBuf,
     build: u64,
     tx: mpsc::UnboundedSender<io::Result<Answer>>,
-    /// Keys and the mouse for sandboxes, sent in order over one connection.
     typing: mpsc::UnboundedSender<Ask>,
     following: Vec<(Subscription, AbortHandle)>,
-    /// The size the screen of the sandbox a person interacts with is drawn at.
     size: watch::Sender<(u16, u16)>,
 }
 
 impl Shell {
-    /// The shell, and where the loop receives what its tasks send.
     fn new(home: &Path, build: u64) -> (Shell, mpsc::UnboundedReceiver<io::Result<Answer>>) {
         let (tx, rx) = mpsc::unbounded_channel();
         let (typing, typed) = mpsc::unbounded_channel();
@@ -146,7 +129,6 @@ impl Shell {
         async move { Link::connect(&home, build).await }
     }
 
-    /// Runs the task, telling the loop if it fails.
     fn spawn(&self, task: impl Future<Output = io::Result<()>> + Send + 'static) -> AbortHandle {
         let tx = self.tx.clone();
         let task = async move {
@@ -157,8 +139,6 @@ impl Shell {
         tokio::spawn(task).abort_handle()
     }
 
-    /// Starts following what the app now wants and stops what it no longer
-    /// does.
     fn keep(&mut self, wanted: Vec<Subscription>) {
         self.following.retain(|(subscription, task)| {
             let kept = wanted.contains(subscription);
@@ -176,7 +156,6 @@ impl Shell {
         }
     }
 
-    /// Carries out what the app asked for; true when the TUI should quit.
     fn perform(&self, effect: Effect) -> io::Result<bool> {
         let closed = || io::Error::other("the TUI stopped typing");
         match effect {
@@ -201,8 +180,6 @@ impl Shell {
         Ok(false)
     }
 
-    /// Asks the server on a connection of its own, and hands the loop the
-    /// answer.
     fn ask(&self, ask: Ask) {
         let (link, tx) = (self.link(), self.tx.clone());
         self.spawn(async move {
@@ -213,7 +190,6 @@ impl Shell {
     }
 }
 
-/// Sends the keys and the mouse in the order they came.
 async fn type_in(link: impl Future<Output = io::Result<Link>> + Send, mut typed: mpsc::UnboundedReceiver<Ask>) -> io::Result<()> {
     let mut link = link.await?;
     while let Some(ask) = typed.recv().await {
@@ -225,7 +201,6 @@ async fn type_in(link: impl Future<Output = io::Result<Link>> + Send, mut typed:
     Ok(())
 }
 
-/// Keeps asking for what the subscription follows, until it is aborted.
 async fn follow(
     subscription: Subscription,
     link: impl Future<Output = io::Result<Link>> + Send,
@@ -257,15 +232,11 @@ async fn follow(
     }
 }
 
-/// The tools that read the clipboard on a Linux desktop, Wayland's then
-/// X's: how each lists what the clipboard offers, and how it reads one kind.
 const CLIPBOARDS: [(&str, &[&str], &[&str]); 2] = [
     ("wl-paste", &["--list-types"], &["--type"]),
     ("xclip", &["-selection", "clipboard", "-o", "-t", "TARGETS"], &["-selection", "clipboard", "-o", "-t"]),
 ];
 
-/// The image on the person's clipboard, if it holds one, read by whichever
-/// tool this desktop has.
 fn clipboard_image() -> Option<(Vec<u8>, ImageKind)> {
     CLIPBOARDS.into_iter().find_map(|(tool, list, read)| {
         let offered = String::from_utf8(output(tool, list)?).ok()?;

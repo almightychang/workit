@@ -1,7 +1,3 @@
-//! What sandboxes use: CPU and memory of their processes, read from /proc
-//! every few seconds, and the disk their workspaces take, walked in the
-//! background every few minutes since a large folder takes long to walk.
-
 use std::collections::BTreeMap;
 use std::fs;
 use std::os::unix::fs::MetadataExt;
@@ -12,11 +8,8 @@ use std::time::{Duration, Instant};
 
 const PROCESSES_EVERY: Duration = Duration::from_secs(5);
 const DISKS_EVERY: Duration = Duration::from_secs(5 * 60);
-/// Clock ticks per second in /proc's CPU times, fixed by Linux.
 const TICKS: f64 = 100.0;
 
-/// A process tree's use: percent of one CPU since the last reading, none
-/// on the first, and bytes of memory.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Use {
     pub cpu: Option<u16>,
@@ -26,7 +19,6 @@ pub struct Use {
 #[derive(Default)]
 pub struct Meter {
     read_at: Option<Instant>,
-    /// Each tree's CPU ticks at the last reading, by the pid at its root.
     ticks: BTreeMap<u32, u64>,
     uses: BTreeMap<u32, Use>,
     walked_at: Option<Instant>,
@@ -34,8 +26,6 @@ pub struct Meter {
 }
 
 impl Meter {
-    /// The use of each process tree rooted at `roots`, read again once the
-    /// last reading is old.
     pub fn processes(&mut self, roots: &[u32]) -> &BTreeMap<u32, Use> {
         let stale = self.read_at.is_none_or(|at| at.elapsed() >= PROCESSES_EVERY);
         if stale || roots.iter().any(|root| !self.uses.contains_key(root)) {
@@ -64,8 +54,6 @@ impl Meter {
         &self.uses
     }
 
-    /// The bytes each folder took when last walked; starts a walk in the
-    /// background once that is old.
     pub fn disks(&mut self, folders: Vec<String>) -> BTreeMap<String, u64> {
         if self.walked_at.is_none_or(|at| at.elapsed() >= DISKS_EVERY) {
             self.walked_at = Some(Instant::now());
@@ -93,15 +81,12 @@ fn read_processes() -> BTreeMap<u32, Process> {
         .collect()
 }
 
-/// Reads the parent and CPU ticks from a /proc stat line, whose second
-/// field, the command name, may hold spaces and parentheses.
 fn parse_stat(stat: &str) -> Option<Process> {
     let fields: Vec<&str> = stat[stat.rfind(')')? + 1..].split_whitespace().collect();
     let number = |at: usize| fields.get(at)?.parse::<u64>().ok();
     Some(Process { parent: number(1)? as u32, ticks: number(11)? + number(12)? })
 }
 
-/// The process and every process above it, up to the first.
 pub fn ancestry(pid: u32) -> Vec<u32> {
     let parent = |pid: u32| Some(parse_stat(&fs::read_to_string(format!("/proc/{pid}/stat")).ok()?)?.parent);
     std::iter::successors(Some(pid), |pid| parent(*pid).filter(|parent| *parent != 0)).collect()
@@ -123,7 +108,6 @@ fn memory_of(pid: u32) -> u64 {
     kilobytes.and_then(|kb| kb.trim().parse::<u64>().ok()).unwrap_or(0) * 1024
 }
 
-/// The bytes a folder's files take on disk, without following links.
 fn size(path: &Path) -> u64 {
     let Ok(metadata) = fs::symlink_metadata(path) else { return 0 };
     let own = metadata.blocks() * 512;

@@ -1,7 +1,3 @@
-//! The sandboxes the server runs: bwrap around one program on a terminal of
-//! its own. They are the server's children: it starts and ends them, and
-//! they end with it.
-
 use std::collections::BTreeMap;
 use std::ffi::OsStr;
 use std::sync::mpsc::Sender;
@@ -33,8 +29,6 @@ pub struct Run {
     number: u64,
 }
 
-/// Each open sandbox's terminal, for the connections to reach without
-/// waiting on the event loop thread.
 pub type Terminals = Arc<Mutex<BTreeMap<SandboxId, Handle>>>;
 
 pub struct Sandboxes {
@@ -45,13 +39,10 @@ pub struct Sandboxes {
 }
 
 impl Sandboxes {
-    /// Sandboxes whose programs, when they end, say so in the inbox.
     pub fn new(inbox: Sender<Event>) -> Sandboxes {
         Sandboxes { open: BTreeMap::new(), reachable: Terminals::default(), runs: 0, inbox }
     }
 
-    /// Runs `program` confined to the mounts. The sandbox counts as open
-    /// only once `keep` takes it, so dropping it instead ends the program.
     pub fn start(&mut self, sandbox: &SandboxId, mounts: &Mounts, access: &Access, program: &[String]) -> Result<Started, Error> {
         self.runs += 1;
         let run = Run { sandbox: sandbox.clone(), number: self.runs };
@@ -76,8 +67,6 @@ impl Sandboxes {
         self.open.remove(sandbox);
     }
 
-    /// The open sandbox the process runs in: the one whose program is the
-    /// process or one of its ancestors.
     pub fn holding(&self, pid: u32) -> Option<SandboxId> {
         let programs: BTreeMap<u32, &SandboxId> = self.open.iter().filter_map(|(sandbox, (_, terminal))| Some((terminal.pid?, sandbox))).collect();
         usage::ancestry(pid).iter().find_map(|pid| programs.get(pid)).map(|sandbox| (*sandbox).clone())
@@ -110,19 +99,13 @@ pub struct Started {
     terminal: Terminal,
 }
 
-/// The host's PATH, led by the folder of this server's own binary, so the
-/// `workit` a sandbox runs is the server's own version.
 fn path_with_workit() -> String {
     let own = std::env::current_exe().ok().and_then(|exe| exe.parent().map(|folder| folder.display().to_string()));
     own.into_iter().chain(std::env::var("PATH").ok()).collect::<Vec<_>>().join(":")
 }
 
-/// The names under /dev of GPU devices: NVIDIA's, AMD's compute, and the
-/// render nodes every vendor's driver makes.
 const GPUS: [&str; 3] = ["nvidia", "kfd", "dri"];
 
-/// The host's GPU devices, looked up at each start: their number differs
-/// between hosts, and some appear only once a program first uses the GPU.
 fn gpu_devices() -> Vec<String> {
     let names = std::fs::read_dir("/dev").into_iter().flatten().flatten().filter_map(|entry| entry.file_name().into_string().ok());
     names.filter(|name| GPUS.iter().any(|gpu| name.starts_with(gpu))).map(|name| format!("/dev/{name}")).collect()

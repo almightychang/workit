@@ -1,6 +1,3 @@
-//! What the TUI shows and what a person's keys and clicks ask of it. Nothing
-//! here draws or talks to the server: `update` returns what to ask.
-
 use std::collections::BTreeMap;
 use std::mem;
 use std::time::{Duration, Instant};
@@ -16,11 +13,8 @@ use crate::item::{Act, AgentItem, InboxItem, WorkItem};
 use crate::search::Search;
 use crate::tree::graph;
 
-/// Two clicks on one Work this close together open it.
 const DOUBLE_CLICK: Duration = Duration::from_millis(400);
-/// The statuses the Works view shows; the rest are agents' business, through the CLI.
 pub const COLUMNS: [Status; 5] = [Status::Inbound, Status::Queued, Status::Processing, Status::Outbound, Status::Done];
-/// How many Works columns open at once; the rest fold.
 pub const OPEN: usize = 3;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -31,9 +25,6 @@ pub enum Tab {
     Agents,
 }
 
-/// The pages a person sees before their first Work: what a Work is, how
-/// Works are done, and where to start. Space turns them, and opens the Desk
-/// from the last.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Page {
     Work,
@@ -60,107 +51,60 @@ pub enum Input {
     Left,
     Right,
     Tab(Tab),
-    /// Shows the selected Work's details.
     Details,
-    /// Moves the details' cursor up or down its graph.
     Pick(isize),
-    /// Centres the details on the picked Work.
     Go,
-    /// Moves the brief up or down by lines.
     Scroll(i16),
-    /// Moves the details' keys across them: from the graph to the brief,
-    /// through its documents, and back.
     Turn(isize),
-    /// Closes the details or the search, back to the list as it was.
     Close,
-    /// Opens the search over every Work.
     Search,
-    /// Text typed or pasted into the search.
     Write(String),
-    /// Takes back the last character of the search.
     Erase,
-    /// Moves the search's cursor up or down its results.
     Step(isize),
-    /// Goes from the search to the Work in the Works view.
     Visit(WorkId),
-    /// What a person does with the selected item, one it offers.
     Act(Act),
-    /// Brings up the Desk over the TUI, or turns to the next page before the
-    /// first Work.
     Desk,
-    /// Turns back to the page before.
     Back,
-    /// The answer to a question the app asked.
     Answer(bool),
     Quit,
-    /// A press on a Work: on its own row it may be dragged, on its folded
-    /// column it is only picked.
     Click { work: WorkId, at: Instant, on_row: bool },
-    /// The pointer moved with the left button held, over a Works column or
-    /// elsewhere.
     Hover(Option<Status>),
-    /// The left button let go: a Work dragged over another column moves
-    /// there.
     Drop(Option<Status>),
-    /// A key for the sandbox a person interacts with.
     Key(Key),
-    /// Text pasted into the sandbox a person interacts with.
     Paste(String),
-    /// The mouse on the screen of the sandbox a person interacts with.
     Mouse(Mouse),
-    /// Moves to another sandbox of the Work a person interacts in.
     Switch(SandboxId),
-    /// Opens a person's shell in the Work a person interacts in.
     OpenShell,
     Leave,
 }
 
-/// What the app keeps hearing from the server while it is as it is.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Subscription {
-    /// The answer to this, asked again and again.
     Poll(Ask),
-    /// The screen of the sandbox a person interacts with, at the size it is
-    /// drawn, and what its program did since it was last shown.
     Screen(SandboxId),
 }
 
-/// What the TUI does after an input or an answer.
 #[derive(Debug, PartialEq)]
 pub enum Effect {
-    /// Asks the server once; `receive` takes its answer.
     Ask(Ask),
-    /// What a person does to the sandbox they interact with, sent in the
-    /// order they did it.
     Send { sandbox: SandboxId, input: workit_protocol::Input },
-    /// Puts the text on the clipboard of the terminal the TUI runs in.
     Copy(String),
-    /// Pastes what the person's clipboard holds into the sandbox: an image
-    /// as an image, anything else as the Ctrl-V it was asked with.
     PasteClipboard(SandboxId),
     Quit,
-    /// Quits, since the server does not answer what the TUI cannot do without.
     Fail(String),
 }
 
-/// A Work pressed on its row and not yet let go, and the Works column under
-/// the pointer.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Drag {
     pub work: WorkId,
     pub over: Option<Status>,
 }
 
-/// A Work's details: the graph around the Work they are centred on, the row
-/// picked on it, whose Work's facts and pages show, the briefs fetched so
-/// far, and the column the keys go to.
 #[derive(Debug, PartialEq)]
 pub struct Details {
-    /// The Work the graph is drawn around.
     pub root: WorkId,
     pub row: usize,
     pub briefs: BTreeMap<WorkId, Brief>,
-    /// The graph first, then the brief, then each of its documents.
     pub column: usize,
     pub scroll: u16,
 }
@@ -170,44 +114,30 @@ impl Details {
         self.column == 0
     }
 
-    /// The page shown beside the graph: the brief first, then its documents.
     pub fn page(&self) -> usize {
         self.column.saturating_sub(1)
     }
 
-    /// The document shown; none while the brief is.
     pub fn document<'a>(&self, brief: &'a Brief) -> Option<&'a Document> {
         self.page().checked_sub(1).and_then(|at| brief.documents.get(at))
     }
 }
 
-/// Where a person is: at the tab's list, or at what they opened over it or
-/// in its place. It alone is drawn on top and takes their keys.
 #[derive(Debug, Default, PartialEq)]
 pub enum Front {
-    /// The tab's list, or a page while there is no Work.
     #[default]
     List,
-    /// The search, in place of the list.
     Search(Search),
-    /// The selected Work's details, over the list.
     Details(Details),
-    /// Whether to pause this Work's working agent, asked over the list.
     Pausing(WorkId),
-    /// A sandbox a person interacts with.
     Sandbox(Interaction),
 }
 
-/// A person inside a sandbox: a Work's agent or shell, or the Desk.
 #[derive(Debug, PartialEq)]
 pub struct Interaction {
     pub sandbox: SandboxId,
-    /// The Work whose sandboxes are beside it; none for the Desk.
     pub work: Option<WorkId>,
-    /// Its last frame.
     pub screen: Option<Frame>,
-    /// The cells a person dragged over on a screen whose program left the
-    /// mouse alone: where the drag began and where it is.
     pub selection: Option<((u16, u16), (u16, u16))>,
 }
 
@@ -233,10 +163,6 @@ impl Interaction {
         }
     }
 
-    /// Where the program left the mouse alone, the wheel scrolls back
-    /// through what left its screen, and the left button selects text as a
-    /// terminal does: a press starts over, a drag stretches it, and letting
-    /// go copies it. A click selects nothing.
     fn select_or_scroll(&mut self, mouse: Mouse) -> Option<Effect> {
         let at = (mouse.col, mouse.row);
         match (mouse.action, mouse.button) {
@@ -258,48 +184,31 @@ impl Interaction {
 #[derive(Default)]
 pub struct App {
     pub lines: Vec<Line>,
-    /// The Desk's agent, while it runs.
     pub desk: Option<Agent>,
-    /// The Claude account's usage limits; none while unknown.
     pub limits: Option<Vec<Limit>>,
-    /// Asked the server to start the Desk, and has not seen it run since.
     desk_asked: bool,
     pub tab: Tab,
-    /// On the list the tab shows.
     pub cursor: Cursor,
     pub front: Front,
     pub notice: Option<String>,
-    /// The first of the open Works columns, moved only when the selection
-    /// leaves them.
     pub first_open: usize,
-    /// What each agent the Inbox waits on last said, by its sandbox, read
-    /// without counting as seen.
     pub last_lines: BTreeMap<SandboxId, Vec<String>>,
     last_click: Option<(WorkId, Instant)>,
     pub dragging: Option<Drag>,
-    /// Works moved by dragging that the server does not show moved yet:
-    /// where each was, and where it went.
     moves: BTreeMap<WorkId, (Status, Status)>,
-    /// The page shown while the server shows no Work.
     pub page: Option<Page>,
-    /// What workit needs and this machine lacks.
     pub problems: Vec<Need>,
 }
 
-/// How many lines of what an agent last said the Inbox shows.
 const LAST_LINES: usize = 3;
-/// How many lines a turn of the wheel scrolls.
 const WHEEL: i16 = 3;
-/// The key that pastes the person's clipboard, as Claude Code takes an image.
 const PASTE: (workit_protocol::KeyCode, KeyModifiers) = (workit_protocol::KeyCode::Char('v'), KeyModifiers::CTRL);
 
-/// What the TUI does for what a sandbox's program did.
 fn effect(event: Event) -> Effect {
     match event {
         Event::Clipboard(text) => Effect::Copy(text),
     }
 }
-/// How far up from the bottom of an agent's screen its prompt box may start.
 const PROMPT: usize = 12;
 
 impl App {
@@ -315,7 +224,6 @@ impl App {
         if let Front::Details(details) = &mut self.front { Some(details) } else { None }
     }
 
-    /// The sandbox a person is inside.
     pub fn interaction(&self) -> Option<&Interaction> {
         if let Front::Sandbox(inside) = &self.front { Some(inside) } else { None }
     }
@@ -324,26 +232,22 @@ impl App {
         if let Front::Sandbox(inside) = &mut self.front { Some(inside) } else { None }
     }
 
-    /// Works waiting for a person, the latest to come first.
     pub fn inbox(&self) -> Vec<&Line> {
         let mut waiting: Vec<&Line> = self.lines.iter().filter(|line| line.inbox.is_some()).collect();
         waiting.sort_by_key(|line| line.inbox.as_ref().map(|waiting| waiting.ago));
         waiting
     }
 
-    /// The Works that waited for this one and now wait for nothing.
     pub fn unblocked_by(&self, id: &WorkId) -> Vec<&Line> {
         self.lines.iter().filter(|line| !line.blocked && line.blocked_by.iter().any(|blocker| blocker == id)).collect()
     }
 
-    /// Works holding a workspace, those with a running agent first.
     pub fn all(&self) -> Vec<&Line> {
         let mut all: Vec<&Line> = self.lines.iter().filter(|line| line.workspace.is_some()).collect();
         all.sort_by_key(|line| line.agent.is_none());
         all
     }
 
-    /// The Works view's columns, Works with a running agent on top.
     pub fn columns(&self) -> Vec<Vec<&Line>> {
         let column = |status: Status| {
             let mut works: Vec<&Line> = self.lines.iter().filter(|line| line.status == status).collect();
@@ -353,20 +257,15 @@ impl App {
         COLUMNS.map(column).into()
     }
 
-    /// The Works column holding the selected Work.
     pub fn active_column(&self) -> Option<usize> {
         self.column_of_selected(&self.columns())
     }
 
-    /// The sandboxes of the agents of the Works in the Inbox, while it shows.
     fn waited_on(&self) -> Vec<SandboxId> {
         let agents = self.inbox().into_iter().filter_map(|line| Some(line.agent.as_ref()?.sandbox.clone()));
         agents.filter(|_| self.tab == Tab::Inbox).collect()
     }
 
-    /// What the server is to keep showing: the Works, those a search finds,
-    /// what the agents the Inbox waits on say, and the screen a person
-    /// interacts with.
     pub fn subscriptions(&self) -> Vec<Subscription> {
         let search = self.search().and_then(Search::asks).map(|query| Ask::Search { query: query.into() });
         let peeks = self.waited_on().into_iter().map(|sandbox| Ask::Peek { sandbox });
@@ -374,8 +273,6 @@ impl App {
         [Ask::Overview].into_iter().chain(search).chain(peeks).map(Subscription::Poll).chain(screen).collect()
     }
 
-    /// Takes in what the server answered. A screen or a closing for a
-    /// sandbox a person has since left is late, and dropped.
     pub fn receive(&mut self, ask: Ask, reply: Reply) -> Vec<Effect> {
         match (ask, reply) {
             (Ask::Overview, Reply::Overview(overview)) => return self.show(overview),
@@ -414,8 +311,6 @@ impl App {
         Vec::new()
     }
 
-    /// The sandbox closed: while a person is inside it, another of its
-    /// Work's takes its place, or the list does.
     fn closed(&mut self, sandbox: &SandboxId) {
         let Some(inside) = self.interaction().filter(|inside| inside.sandbox == *sandbox) else { return };
         let work = inside.work.clone();
@@ -426,7 +321,6 @@ impl App {
         self.notice = Some("the sandbox closed".into());
     }
 
-    /// Keeps the last lines the agent wrote above its prompt box.
     fn peeked(&mut self, sandbox: SandboxId, screen: &Frame) {
         let lines = screen.lines();
         let tail = lines.len().saturating_sub(PROMPT);
@@ -436,8 +330,6 @@ impl App {
         self.last_lines.insert(sandbox, lines);
     }
 
-    /// Shows the Work in its new column at once, until the server shows it
-    /// there too or refuses.
     fn move_to(&mut self, work: WorkId, to: Status) -> Effect {
         if let Some(line) = self.lines.iter_mut().find(|line| line.id == work) {
             self.moves.insert(work.clone(), (line.status, to));
@@ -458,8 +350,6 @@ impl App {
         }
     }
 
-    /// The Work being dragged and the other column it would move to, while
-    /// it is over one.
     pub fn moving(&self) -> Option<(&WorkId, Status)> {
         let drag = self.dragging.as_ref()?;
         let line = self.lines.iter().find(|line| line.id == drag.work)?;
@@ -553,14 +443,11 @@ impl App {
         Vec::new()
     }
 
-    /// Opens the selected Work's details, its own row picked on its graph.
     fn open_details(&mut self) -> Vec<Effect> {
         let Some(root) = self.selected_line().map(|line| line.id.clone()) else { return Vec::new() };
         self.centre(root, BTreeMap::new())
     }
 
-    /// Centres the details on the Work picked on their graph, keeping the
-    /// briefs fetched so far.
     fn go(&mut self) -> Vec<Effect> {
         let Some(picked) = self.picked().map(|line| line.id.clone()) else { return Vec::new() };
         let Some(details) = self.details_mut().filter(|details| details.root != picked) else { return Vec::new() };
@@ -568,33 +455,25 @@ impl App {
         self.centre(picked, briefs)
     }
 
-    /// Shows the details centred on `root`, its own row picked on its graph.
     fn centre(&mut self, root: WorkId, briefs: BTreeMap<WorkId, Brief>) -> Vec<Effect> {
         let row = self.graph_rows(&root).iter().position(|line| line.id == root).unwrap_or(0);
         self.front = Front::Details(Details { root: root.clone(), row, briefs, column: 0, scroll: 0 });
         vec![Effect::Ask(Ask::Brief { work: root })]
     }
 
-    /// The Works down the graph around `root`, one a row, so a Work in
-    /// both its history and its dependencies is there twice.
     fn graph_rows(&self, root: &WorkId) -> Vec<&Line> {
         graph(&self.lines, root).into_iter().flat_map(|(_, nodes)| nodes).map(|node| node.line).collect()
     }
 
-    /// The Work on the details' picked row; the Work they opened on while
-    /// its graph is empty.
     pub fn picked(&self) -> Option<&Line> {
         let details = self.details()?;
         self.graph_rows(&details.root).get(details.row).copied().or_else(|| self.lines.iter().find(|line| line.id == details.root))
     }
 
-    /// The picked Work's brief, once fetched.
     pub fn picked_brief(&self) -> Option<&Brief> {
         self.details()?.briefs.get(&self.picked()?.id)
     }
 
-    /// Moves the details' cursor along its graph, and fetches the brief of
-    /// the Work it lands on.
     fn pick(&mut self, by: isize) -> Vec<Effect> {
         let Some(details) = self.details() else { return Vec::new() };
         let last = self.graph_rows(&details.root).len().saturating_sub(1);
@@ -606,8 +485,6 @@ impl App {
         Vec::new()
     }
 
-    /// Moves the details' keys across the graph and the picked Work's pages,
-    /// stopping at either end; a page turned to shows its top.
     fn turn(&mut self, by: isize) {
         let documents = self.picked_brief().map_or(0, |brief| brief.documents.len());
         if let Some(details) = self.details_mut() {
@@ -627,10 +504,6 @@ impl App {
         }
     }
 
-    /// Takes the server's latest Desk and Works, keeping the selection on one
-    /// shown, and starts the Desk once each time it is found not running.
-    /// The pages before the first Work stay where they were turned to, and
-    /// go with it; the details' cursor stays on its graph.
     fn show(&mut self, overview: Overview) -> Vec<Effect> {
         (self.lines, self.desk, self.limits) = (overview.works, overview.desk, overview.limits);
         self.page = if self.lines.is_empty() { Some(self.page.unwrap_or(Page::Work)) } else { None };
@@ -652,19 +525,15 @@ impl App {
         if start { vec![Effect::Ask(Ask::LaunchDesk)] } else { Vec::new() }
     }
 
-    /// Interacts with the sandbox, a Work's or the Desk's.
     pub fn enter(&mut self, sandbox: SandboxId, work: Option<WorkId>) {
         self.front = Front::Sandbox(Interaction { sandbox, work, screen: None, selection: None });
     }
 
-    /// The sandboxes open in the Work a person interacts in: its agent's,
-    /// then their shells.
     pub fn sandboxes_in(&self) -> Vec<SandboxId> {
         let Some(line) = self.interacting_in() else { return Vec::new() };
         line.agent.iter().map(|agent| agent.sandbox.clone()).chain(line.shells.iter().cloned()).collect()
     }
 
-    /// The Work a person interacts in; none in the Desk.
     pub fn interacting_in(&self) -> Option<&Line> {
         let work = self.interaction()?.work.as_ref()?;
         self.lines.iter().find(|line| &line.id == work)
@@ -679,7 +548,6 @@ impl App {
         self.select(self.cursor.selected.clone());
     }
 
-    /// What a person may do with the selected Work, as the tab shows it.
     pub fn acts(&self) -> Vec<Act> {
         let Some(line) = self.selected_line() else { return Vec::new() };
         match self.tab {
@@ -689,7 +557,6 @@ impl App {
         }
     }
 
-    /// The act the key does on the selected Work, if it offers one.
     pub fn act_for(&self, key: KeyCode) -> Option<Act> {
         self.acts().into_iter().find(|act| act.key() == key)
     }
@@ -712,7 +579,6 @@ impl App {
         Vec::new()
     }
 
-    /// Moves the cursor, sliding the open Works columns just enough to show it.
     fn step_vertical(&mut self, by: isize) {
         self.cursor = self.cursor.step(&self.list(), by);
         if let Some(at) = self.active_column() {
@@ -726,7 +592,6 @@ impl App {
         }
     }
 
-    /// The Works up and down move through on the tab shown.
     fn list(&self) -> Vec<&Line> {
         match self.tab {
             Tab::Inbox => self.inbox(),
@@ -766,24 +631,18 @@ impl App {
     }
 }
 
-/// What a Work's agent asks of a person.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Attention {
-    /// It waits, and no one has looked since.
     Look,
-    /// It waits, and someone has looked and left it for later.
     Later,
-    /// It works, or is starting.
     Leave,
 }
 
-/// A box's top edge or a rule, as a prompt box is drawn.
 fn is_box(line: &str) -> bool {
     let line = line.trim();
     line.starts_with('╭') || (line.chars().count() > 10 && line.chars().all(|char| char == '─'))
 }
 
-/// What an agent asks of a person; none without one.
 pub fn attention(agent: Option<&Agent>) -> Option<Attention> {
     Some(match agent?.status {
         None => Attention::Leave,
@@ -802,7 +661,6 @@ pub(crate) mod tests {
     use super::*;
     use workit_protocol::{Agent, Notice, View, Usage};
 
-    /// The sandbox a person is inside, and its Work.
     fn inside(app: &App) -> Option<(&str, Option<&str>)> {
         app.interaction().map(|inside| (inside.sandbox.as_str(), inside.work.as_ref().map(WorkId::as_str)))
     }
@@ -885,7 +743,6 @@ pub(crate) mod tests {
         assert_eq!(press(&mut app, KeyCode::Esc), [Effect::Ask(Ask::Dismiss { work: "long".into() })], "what an agent said is dismissed too");
     }
 
-    /// What the key does on the selected Work, routed as a terminal's would be.
     fn press(app: &mut App, key: KeyCode) -> Vec<Effect> {
         app.act_for(key).map(|act| app.update(Input::Act(act))).unwrap_or_default()
     }
@@ -959,20 +816,17 @@ pub(crate) mod tests {
         assert_eq!(press(&mut app, KeyCode::Enter), []);
     }
 
-    /// A brief whose documents are named so, each holding its name.
     pub(crate) fn brief(documents: &[&str]) -> Brief {
         let documents = documents.iter().map(|name| Document { name: (*name).into(), text: (*name).into() }).collect();
         Brief { revision: 1, created: "2026-12-16".into(), body: "body".into(), documents }
     }
 
-    /// Opens the Work's details, and answers with its brief.
     pub(crate) fn showing(app: &mut App, work: &str, brief: Brief) {
         app.cursor.selected = Some(work.into());
         app.update(Input::Details);
         app.receive(Ask::Brief { work: work.into() }, Reply::Brief(brief));
     }
 
-    /// `todo` came from `work` and led to `later`, and `long` waits for it.
     pub(crate) fn related() -> App {
         let mut app = app();
         let mut relate = |id: &str, derives_from: &[&str], blocked_by: &[&str]| {

@@ -1,5 +1,3 @@
-//! A search reads what every Work says now and which threads it watches.
-
 #[allow(dead_code)]
 mod fixture;
 

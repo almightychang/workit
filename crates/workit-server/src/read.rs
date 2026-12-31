@@ -1,5 +1,3 @@
-//! What a client may read of Works, as the protocol has it.
-
 use workit_core::document::Reference;
 use workit_core::{Relation, RelationKind, SandboxId, State, WorkId, refused};
 use workit_protocol::{Changed, Kept, Link, Listed, Neighbor, Now, Place, Project, Revision, Work};
@@ -8,7 +6,6 @@ use crate::store::Version;
 use crate::{Error, Workit, targets, threads};
 
 impl Workit {
-    /// Every project, by name.
     pub fn projects(&self) -> Result<Vec<Project>, Error> {
         let state = self.load()?;
         let mut projects: Vec<Project> =
@@ -17,7 +14,6 @@ impl Workit {
         Ok(projects)
     }
 
-    /// Every Work, by project, then status, then age.
     pub fn works(&self) -> Result<Vec<Listed>, Error> {
         let (state, latest) = (self.load()?, self.latest()?);
         let project_of = |work: &workit_core::Work| &state.projects[&work.project].name;
@@ -33,7 +29,6 @@ impl Workit {
         Ok(works.into_iter().map(listed).collect())
     }
 
-    /// The Work as it is, or as its revision `at` left it.
     pub fn show(&self, id: &WorkId, at: Option<u32>) -> Result<Work, Error> {
         let state = self.load()?;
         let (revision, work, text) = match at {
@@ -77,14 +72,12 @@ impl Workit {
         })
     }
 
-    /// The Work's revisions, oldest first.
     pub fn revisions(&self, id: &WorkId) -> Result<Vec<Revision>, Error> {
         self.load()?.work(id)?;
         let revision = |version: Version| Revision { number: version.revision, at: version.at, status: version.work.status, title: version.text.title };
         Ok(self.versions(id)?.into_iter().map(revision).collect())
     }
 
-    /// The Works related to this one either way, by link and then id.
     pub fn neighbors(&self, id: &WorkId) -> Result<Vec<Neighbor>, Error> {
         let (state, latest) = (self.load()?, self.latest()?);
         let outgoing = state.work(id)?.relations.iter().map(|relation| match relation {
@@ -109,20 +102,17 @@ impl Workit {
         Ok(links.into_iter().map(neighbor).collect())
     }
 
-    /// What changed on the threads the Work watches, oldest first.
     pub fn changed(&self, id: &WorkId) -> Result<Vec<Changed>, Error> {
         self.load()?.work(id)?;
         let changes = self.changes(id)?.into_iter();
         Ok(changes.map(|seen| Changed { at: seen.at, thread: seen.thread.to_string(), change: seen.change }).collect())
     }
 
-    /// The document's text.
     pub fn document(&self, document: &Reference) -> Result<String, Error> {
         let kept = self.documents(&document.work)?.into_iter().find(|kept| kept.name == document.name);
         Ok(kept.ok_or(refused!("no document {document}"))?.text)
     }
 
-    /// What runs in the sandbox a client asks from.
     pub fn place(&self, caller: Option<SandboxId>) -> Result<Place, Error> {
         let id = caller.ok_or(refused!("not in a sandbox"))?;
         let state = self.load()?;

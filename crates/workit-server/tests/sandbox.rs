@@ -1,9 +1,3 @@
-//! A sandbox is the server's child: its program, a person's shell or the
-//! agent on a session, writes only to the Work's workspace, its screen is
-//! the server's, and it is closed when the program ends or the server does.
-//! What the program writes reaches the person who watches, and what the
-//! person does reaches the program the way the program asked for it.
-
 mod fixture;
 
 use std::time::{Duration, Instant};
@@ -24,7 +18,6 @@ fn launch_as(workit: &mut Workit, work: WorkId, sandbox: SandboxId, session: Ses
     workit.request(Action::Launch { work, account: None, fresh }).unwrap();
 }
 
-/// A folder outside /tmp, which sandboxes cover with a fresh one.
 fn workdir() -> TempDir {
     tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap()
 }
@@ -102,7 +95,6 @@ fn a_program_reports_its_status_and_has_its_question_answered() {
     assert!(answered.contains("?   :   s   t"), "{answered}");
 }
 
-/// Polls until `done` holds or patience runs out.
 fn eventually(mut done: impl FnMut() -> bool) -> bool {
     let deadline = Instant::now() + PATIENCE;
     loop {
@@ -418,7 +410,6 @@ fn the_mouse_reaches_a_program_only_once_it_asks_for_the_mouse() {
     assert!(workit.screen(&sandbox, 80, 24, None).unwrap().frame.mouse, "and then that the program reads it");
 }
 
-/// Every process the one at `root` started, and theirs, in the order /proc lists them.
 fn descendants(root: u32) -> Vec<u32> {
     let children = |pid: u32| std::fs::read_to_string(format!("/proc/{pid}/task/{pid}/children")).unwrap_or_default();
     let mut found = vec![root];
@@ -462,7 +453,6 @@ fn a_poke_is_pasted_whole_and_sent_only_to_a_program_that_takes_pastes() {
     assert_eq!(read(), b"\x1b[200~a\n [201~b\x1b[201~\r", "one paste, its escape blanked so it cannot end the paste early, then Enter");
 }
 
-/// The Desk's shell, ready for commands, in the folder it works in.
 fn shell(dir: &TempDir) -> (Workit, SandboxId) {
     let mut workit = start(dir);
     let sandbox = workit.launch_desk().unwrap();
@@ -482,8 +472,6 @@ fn run(workit: &Workit, sandbox: &SandboxId, command: &str) {
     workit.input(sandbox, format!("{command}\n").into_bytes()).unwrap();
 }
 
-/// What a person watching gets from what the program prints, read once the
-/// program says it printed it.
 fn events_after(workit: &mut Workit, sandbox: &SandboxId, printed: &str, at: usize) -> Vec<Event> {
     let next = view(workit, sandbox, None).next;
     run(workit, sandbox, &format!("printf '{printed}'; echo; echo printed-{at}"));
@@ -553,8 +541,6 @@ fn the_wheel_scrolls_back_through_what_left_the_screen_and_typing_returns() {
     assert!(eventually(|| view(&mut workit, &sandbox, None).frame.scrolled == 0));
 }
 
-/// The bytes the program reads for what a person does, once it turned on
-/// `modes`.
 fn heard(dir: &TempDir, workit: &Workit, sandbox: &SandboxId, modes: &str, input: Input, count: usize) -> Vec<u8> {
     let heard = dir.path().join("home/desk/heard");
     let _ = std::fs::remove_file(&heard);

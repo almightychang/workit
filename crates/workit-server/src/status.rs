@@ -3,13 +3,10 @@ use std::time::Instant;
 const START: &[u8] = b"\x1b]7501;";
 const QUERY: &[u8] = b"?";
 const ANSWER: &[u8] = b"\x1b]7501;?:states=idle,working,done,blocked,error:kinds=permission,question,auth";
-/// The protocol caps a whole sequence at 4096 bytes.
 const MAX_SEQUENCE: usize = 4096;
 
 pub use workit_protocol::ProgramStatus as Status;
 
-/// What the program last reported, since when, and whether a person has
-/// seen its screen since then.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Report {
     pub status: Status,
@@ -30,23 +27,17 @@ impl Report {
     }
 }
 
-/// Whether the program's status going from `last` to `now` ends a turn: it
-/// worked, and no longer does.
 pub fn ends_turn(last: Option<Status>, now: Option<Status>) -> bool {
     last == Some(Status::Working) && now != Some(Status::Working)
 }
 
-/// Finds the protocol's sequences in a program's output, which may split
-/// one across reads.
 #[derive(Default)]
 pub(crate) struct Reader {
     unread: Vec<u8>,
 }
 
 pub(crate) enum Message {
-    /// The answer to send back to the program.
     Query(Vec<u8>),
-    /// The program's status, or none when it cleared it.
     Report(Option<Status>),
 }
 
@@ -76,15 +67,12 @@ impl Reader {
     }
 }
 
-/// Where the sequence ends, and how: BEL or ST.
 fn terminator(body: &[u8]) -> Option<(usize, &'static [u8])> {
     let bel = body.iter().position(|&byte| byte == 0x07).map(|at| (at, b"\x07".as_slice()));
     let st = find(body, b"\x1b\\").map(|at| (at, b"\x1b\\".as_slice()));
     [bel, st].into_iter().flatten().min_by_key(|(at, _)| *at)
 }
 
-/// The root status in `key=value` pairs split by `:`; a report about a part
-/// of the program, named by `id`, is not the program's.
 fn report(payload: &[u8]) -> Option<Option<Status>> {
     let pairs: Vec<(&str, &str)> =
         std::str::from_utf8(payload).ok()?.split(':').filter_map(|pair| pair.split_once('=')).collect();

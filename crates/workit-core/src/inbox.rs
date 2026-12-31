@@ -1,8 +1,3 @@
-//! What a person is to check on each Work: that its agent said something,
-//! what changed on its threads, that the forge finished it. News gathers on
-//! a Work until a person checks it or dismisses it. The Inbox knows nothing
-//! of agents or forges: where they meet decides what brings news in.
-
 use std::collections::BTreeMap;
 
 use jiff::Timestamp;
@@ -12,25 +7,20 @@ use crate::{Url, WorkId};
 
 pub type Inbox = BTreeMap<WorkId, Notice>;
 
-/// The news on a Work no person has checked yet.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Notice {
-    /// When the latest news came.
     pub updated: Timestamp,
-    /// The forge finished the Work.
     pub finished: bool,
     pub updates: Vec<(Url, Change)>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum News {
-    /// Its agent has something to say.
     Replied,
     ThreadsChanged(Vec<(Url, Change)>),
     WorkFinished(Vec<(Url, Change)>),
 }
 
-/// The Work has news for a person, beside what they have not checked yet.
 pub fn post(inbox: &mut Inbox, work: WorkId, news: News, now: Timestamp) {
     let notice = inbox.entry(work).or_default();
     notice.updated = now;
@@ -44,7 +34,6 @@ pub fn post(inbox: &mut Inbox, work: WorkId, news: News, now: Timestamp) {
     }
 }
 
-/// A person checked the Work, or set it aside: whether it held news.
 pub fn dismiss(inbox: &mut Inbox, work: &WorkId) -> bool {
     inbox.remove(work).is_some()
 }

@@ -16,7 +16,6 @@ use workit_core::inbox::{Inbox, Notice};
 use workit_core::watch::{self, Change, Checks, Snapshot};
 use workit_core::{AccountName, Agent, Program, Project, ProjectId, ProjectName, Refused, RelationKind, Sandbox, SandboxId, SessionId, State, Status, Url, Work, WorkId, Workspace};
 
-/// What people write in a Work.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Text {
     pub title: String,
@@ -24,15 +23,12 @@ pub struct Text {
     pub body: String,
 }
 
-/// What the Work's latest version says of it.
 pub struct Latest {
     pub title: String,
     pub created: Date,
-    /// When the Work last changed.
     pub changed: Timestamp,
 }
 
-/// Something that changed on a thread a Work watches.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Seen {
     pub at: Timestamp,
@@ -40,7 +36,6 @@ pub struct Seen {
     pub change: Change,
 }
 
-/// A Work's document as it was last written.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct Document {
     pub name: Name,
@@ -48,7 +43,6 @@ pub struct Document {
     pub text: String,
 }
 
-/// A Work as one change left it.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Version {
     pub revision: u32,
@@ -57,8 +51,6 @@ pub struct Version {
     pub text: Text,
 }
 
-/// Each change to the schema since the first, in order. A step once
-/// released is never edited; a later one changes what it made.
 const MIGRATIONS: &[M<'static>] = &[
     M::up(include_str!("migrations/1-schema.sql")),
     M::up(include_str!("migrations/2-documents.sql")),
@@ -70,7 +62,6 @@ pub struct Store {
     connection: Connection,
 }
 
-/// Why the database could not be opened, without the SQL it ran.
 fn reason(error: Error) -> String {
     let sql = match error {
         Error::Sql(error) | Error::Migration(rusqlite_migration::Error::RusqliteError { err: error, .. }) => error,
@@ -83,9 +74,6 @@ fn reason(error: Error) -> String {
 }
 
 impl Store {
-    /// Opens the database at `path`, bringing its schema up to this build's
-    /// first, after a copy of it as it was, `<path>.v<version>`. A database
-    /// a later build migrated is refused.
     pub fn open(path: &Path) -> Result<Store, Error> {
         let connection = Self::migrated(path).map_err(|error| Error::Database(path.to_owned(), reason(error)))?;
         Ok(Store { connection })
@@ -107,7 +95,6 @@ impl Store {
         read(&self.connection)
     }
 
-    /// The Work's current revision and text.
     pub fn text(&self, id: &WorkId) -> Result<(u32, Text), Error> {
         current_text(&self.connection, id)
     }
@@ -122,8 +109,6 @@ impl Store {
         Ok(latest.into_iter().map(|(work, title, created, changed)| (work, Latest { title, created, changed })).collect())
     }
 
-    /// The ids of the Works that say every word of the query, in any case:
-    /// in their id, project, current title and body, or a watched thread's URL.
     pub fn search(&self, query: &str) -> Result<Vec<WorkId>, Error> {
         let words = serde_json::json!(query.split_whitespace().collect::<Vec<_>>());
         rows(
@@ -139,7 +124,6 @@ impl Store {
         )
     }
 
-    /// Every version of the Work, oldest first.
     pub fn versions(&self, id: &WorkId) -> Result<Vec<Version>, Error> {
         let kept: Vec<VersionRow> = rows(&self.connection, "SELECT * FROM versions WHERE work = ?1 ORDER BY revision", [id.to_string()])?;
         let relations: Vec<VersionRelationRow> = rows(&self.connection, "SELECT * FROM version_relations WHERE work = ?1", [id.to_string()])?;
@@ -155,12 +139,10 @@ impl Store {
         Ok(kept.into_iter().map(version).collect())
     }
 
-    /// The Work's documents, by name.
     pub fn documents(&self, id: &WorkId) -> Result<Vec<Document>, Error> {
         rows(&self.connection, "SELECT name, at, body AS text FROM documents WHERE work = ?1 ORDER BY name", [id.to_string()])
     }
 
-    /// Whether the Work whose agent runs in the sandbox has news for a person.
     pub fn has_news(&self, sandbox: &SandboxId) -> Result<bool, Error> {
         let around: Vec<Workspace> =
             rows(&self.connection, "SELECT workspace FROM sandboxes WHERE id = ?1 AND session IS NOT NULL", [sandbox.to_string()])?;
@@ -168,7 +150,6 @@ impl Store {
         Ok(works.iter().any(|work| around.contains(&work.workspace())))
     }
 
-    /// What changed on the threads the Work watches, oldest first.
     pub fn changes(&self, id: &WorkId) -> Result<Vec<Seen>, Error> {
         rows(
             &self.connection,
@@ -178,11 +159,6 @@ impl Store {
         )
     }
 
-    /// Runs the action on the state and writes what it changed, and the
-    /// changes it saw or a version of every Work it changed, keeping the
-    /// text of one whose text it did not give. Others wait until the request
-    /// commits; a refused request, or one dropped before it commits, writes
-    /// nothing.
     pub fn request(&mut self, action: Action) -> Result<Pending<'_>, Error> {
         let transaction = self.connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let before = read(&transaction)?;
@@ -206,7 +182,6 @@ impl Store {
     }
 }
 
-/// A request written but not yet committed.
 pub struct Pending<'a> {
     transaction: Transaction<'a>,
     pub before: State,
@@ -219,8 +194,6 @@ impl Pending<'_> {
     }
 }
 
-/// The entries of `after` that are new or different from `before`; swapped,
-/// the ones that are gone or different.
 pub fn changed<'a, K: Ord, V: PartialEq>(
     before: &'a BTreeMap<K, V>,
     after: &'a BTreeMap<K, V>,
@@ -430,21 +403,17 @@ fn add_changes(transaction: &Transaction, thread: &Url, changes: Vec<Change>) ->
     changes.into_iter().try_for_each(|change| insert(transaction, "changes", &Seen { at, thread: thread.clone(), change }))
 }
 
-/// Puts the document's text in place of what it held.
 fn write_document(transaction: &Transaction, Reference { work, name }: Reference, body: String) -> Result<(), Error> {
     transaction.execute("DELETE FROM documents WHERE work = ?1 AND name = ?2", [work.to_string(), name.to_string()])?;
     insert(transaction, "documents", &DocumentRow { work, name, at: Timestamp::now(), body })
 }
 
-/// The Work's current revision and text.
 fn current_text(connection: &Connection, id: &WorkId) -> Result<(u32, Text), Error> {
     let current: Vec<VersionRow> = rows(connection, "SELECT * FROM versions WHERE work = ?1 ORDER BY revision DESC LIMIT 1", [id.to_string()])?;
     let VersionRow { revision, title, created, body, .. } = current.into_iter().next().ok_or(Refused(format!("no Work {id}")))?;
     Ok((revision, Text { title, created, body }))
 }
 
-/// Adds the next version of the Work: its facts as the action left them and
-/// the text the request carries.
 fn add_version(transaction: &Transaction, id: &WorkId, work: &Work, text: &Text) -> Result<(), Error> {
     let latest: Option<u32> =
         transaction.query_row("SELECT MAX(revision) FROM versions WHERE work = ?1", [id.to_string()], |row| row.get(0))?;

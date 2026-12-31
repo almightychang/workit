@@ -1,11 +1,3 @@
-//! GitLab's REST API, https://docs.gitlab.com/api/rest/. A merge request is
-//! a pull request here. GitLab answers an ETag with 304 as GitHub does, but
-//! counts the 304 against its rate limit. A merge request carries its
-//! latest pipeline, so its ETag covers its CI too. What people wrote on a
-//! thread is counted from its notes, leaving out the token's owner's and
-//! GitLab's own; notes need a token, even on a public project, so without
-//! one every person's are counted.
-
 use jiff::Timestamp;
 use serde::Deserialize;
 use workit_core::watch::{Checks, Snapshot, State};
@@ -14,8 +6,6 @@ use crate::{Asked, Error, Memo, by_others, unchanged};
 use crate::address::{Kind, Repository, Thread};
 use crate::http::{Auth, Http};
 
-/// Asks thread by thread, then branch by branch, until the host asks to
-/// wait.
 pub fn look<T, B>(http: &Http, auth: Option<&Auth>, asked: Asked<T, B>, found: &mut crate::Found<T, B>) {
     for (key, thread, last) in asked.threads {
         match get(http, &thread, auth, last.as_ref()) {
@@ -55,15 +45,12 @@ fn get(http: &Http, thread: &Thread, auth: Option<&Auth>, last: Option<&Memo>) -
     }
 }
 
-/// The merge requests made from the branch.
 fn pull_requests(http: &Http, repository: &Repository, branch: &str, auth: Option<&Auth>) -> Result<Vec<Thread>, Error> {
     let url = format!("{}/merge_requests", project(repository));
     let listed: Vec<Listed> = http.list(&url, &[("source_branch", branch), ("state", "all")], auth)?;
     Ok(listed.into_iter().map(|listed| Thread { repository: repository.clone(), kind: Kind::PullRequest, number: listed.iid }).collect())
 }
 
-/// The token for the host, and whose it is; a host other than the one
-/// it is for is asked without one, which reads public projects.
 pub fn auth(http: &Http, host: &str) -> Option<Auth> {
     let (_, token) = token().filter(|(trusted, _)| trusted == host)?;
     let mut auth = Auth { header: "PRIVATE-TOKEN", value: token, owner: None };
@@ -71,8 +58,6 @@ pub fn auth(http: &Http, host: &str) -> Option<Auth> {
     Some(auth)
 }
 
-/// The token `glab` reads from `GITLAB_TOKEN`, and the one host it is sent
-/// to, as `glab` does: the one `GITLAB_HOST` names, gitlab.com by default.
 pub fn token() -> Option<(String, String)> {
     let host = std::env::var("GITLAB_HOST").unwrap_or_else(|_| "gitlab.com".to_owned());
     let host = host.trim_start_matches("https://").trim_end_matches('/').to_owned();
@@ -97,11 +82,9 @@ enum Standing {
     Opened,
     Closed,
     Merged,
-    /// Short-lived, while a merge request is being merged.
     Locked,
 }
 
-/// A comment a person wrote, or one GitLab wrote of what happened.
 #[derive(Deserialize)]
 struct Note {
     system: bool,
@@ -113,8 +96,6 @@ struct User {
     username: String,
 }
 
-/// An issue or a merge request, which GitLab describes alike; only a merge
-/// request has a pipeline.
 #[derive(Deserialize)]
 struct Found {
     title: String,
@@ -133,14 +114,10 @@ struct Pipeline {
 #[serde(rename_all = "snake_case")]
 enum Run {
     Success,
-    /// Its jobs were skipped, as by a rule.
     Skipped,
-    /// What runs by itself passed; what is left waits for a person.
     Manual,
     Failed,
     Canceled,
-    /// Created, waiting, preparing, pending, running, scheduled, or a
-    /// status GitLab adds later.
     #[serde(other)]
     Running,
 }

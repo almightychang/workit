@@ -1,6 +1,3 @@
-//! A remote to clone from, a server whose agent only says how it was run,
-//! and a Work with a workspace on it.
-
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -33,7 +30,6 @@ pub fn remote(dir: &TempDir) -> String {
     remote.to_str().unwrap().to_owned()
 }
 
-/// Adds a project of a repository in `dir`.
 pub fn project(dir: &TempDir, workit: &mut Workit) -> ProjectId {
     let id = ProjectId::new();
     let repo = Project { name: "repo".parse().unwrap(), url: remote(dir).as_str().into() };
@@ -66,8 +62,6 @@ pub fn user_home(dir: &TempDir) -> PathBuf {
     dir.path().join("user_home")
 }
 
-/// A server with one project and one Active Work in it, the shell that
-/// made its workspace already ended.
 pub fn active_work(dir: &TempDir) -> (Workit, WorkId) {
     let mut workit = start(dir);
     let id = WorkId::new();
@@ -79,8 +73,6 @@ pub fn active_work(dir: &TempDir) -> (Workit, WorkId) {
     (workit, id)
 }
 
-/// Runs the event loop for up to `patience` until a sandbox's program ends,
-/// closes it, and names it. No client asks in a test.
 pub fn close_exited(workit: &mut Workit, patience: Duration) -> Option<SandboxId> {
     until_ended(workit, patience, |ended| match ended {
         Ended::Program(run) => Some(run.sandbox.clone()),
@@ -88,8 +80,6 @@ pub fn close_exited(workit: &mut Workit, patience: Duration) -> Option<SandboxId
     })
 }
 
-/// Handles events as the event loop thread would, until `wanted` picks one
-/// out, or `patience` runs out.
 pub fn until_ended<T>(workit: &mut Workit, patience: Duration, wanted: impl Fn(&Ended) -> Option<T>) -> Option<T> {
     let deadline = Instant::now() + patience;
     loop {

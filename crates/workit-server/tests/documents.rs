@@ -1,6 +1,3 @@
-//! A Work's documents are kept in the database as last written, no more of
-//! them than a Work keeps, and outlive its workspace.
-
 #[allow(dead_code)]
 mod fixture;
 

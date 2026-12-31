@@ -1,22 +1,13 @@
-//! What each view shows of a Work, and what a person may do with it there.
-//! The footer names these acts and a key runs one only if it is among them,
-//! so what the TUI offers and what it does cannot part.
-
 use ratatui::crossterm::event::KeyCode;
 use workit_protocol::{Line, ProgramStatus};
 
-/// What a person may do with an item.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Act {
-    /// Takes the Work out of the Inbox until something new comes in.
     Dismiss,
     Interact,
-    /// Starts the agent again on its conversation.
     Resume,
     Delegate,
-    /// Stops the agent, asking first while it works.
     Pause { working: bool },
-    /// Drops the workspace, keeping the branch.
     Release,
 }
 
@@ -42,7 +33,6 @@ impl Act {
     }
 }
 
-/// A Work with news in the Inbox for a person.
 pub struct InboxItem {
     pub finished: bool,
     pub agent: Option<bool>,
@@ -60,7 +50,6 @@ impl InboxItem {
     }
 }
 
-/// A Work on the board.
 pub struct WorkItem {
     pub finished: bool,
     pub agent: Option<bool>,
@@ -79,7 +68,6 @@ impl WorkItem {
     }
 }
 
-/// A Work holding a workspace, with or without its agent.
 pub struct AgentItem {
     pub agent: Option<bool>,
     pub conversation: bool,
@@ -98,7 +86,6 @@ fn start(conversation: bool) -> Act {
     if conversation { Act::Resume } else { Act::Delegate }
 }
 
-/// Whether the Work's agent runs, and if so whether it is working.
 pub fn agent(line: &Line) -> Option<bool> {
     line.agent.as_ref().map(|agent| agent.status.as_ref().is_some_and(|report| report.status == ProgramStatus::Working))
 }

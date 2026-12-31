@@ -1,7 +1,3 @@
-//! A Work's workspace is a worktree of its project's clone: it starts from
-//! the remote, its branch outlives it, and a Work opened again soon after
-//! it was released takes back its folder as it was.
-
 #[allow(dead_code)]
 mod fixture;
 

@@ -1,6 +1,3 @@
-//! The command line: what each command asks the server, and how it prints
-//! the answer.
-
 use std::env;
 use std::error::Error;
 use std::io::{self, Write};
@@ -176,7 +173,6 @@ fn rules() -> String {
     )
 }
 
-/// The answer's content, if it is of the kind the question has.
 macro_rules! answer {
     ($kind:path, $reply:expr) => {
         match $reply {
@@ -186,7 +182,6 @@ macro_rules! answer {
     };
 }
 
-/// Carries out the command line and returns its exit code.
 pub fn run(home: &Path, accounts: &AccountStore, args: Vec<String>) -> Result<u8, Box<dyn Error>> {
     match Command::try_parse_from(iter::once(BIN.to_owned()).chain(args)) {
         Ok(command) => {
@@ -326,13 +321,10 @@ fn done(reply: Reply) -> io::Result<()> {
     }
 }
 
-/// The text as given, or what is piped in where it is `-`.
 fn given_or_piped(text: String, missing: &'static str) -> Result<String, Box<dyn Error>> {
     if text == "-" { Ok(String::from_utf8(piped()?.ok_or(missing)?)?) } else { Ok(text) }
 }
 
-/// The repository's address, a folder here by its whole path: the server
-/// runs elsewhere.
 fn absolute(url: String) -> io::Result<String> {
     let local = env::current_dir()?.join(&url);
     Ok(if Path::new(&url).is_relative() && local.exists() { local.display().to_string() } else { url })

@@ -1,33 +1,22 @@
-//! The Works around a Work along one kind of relation: those right before
-//! it gathered into it, and those after it as a tree below. Relations can
-//! join again, so each Work is drawn once, at the nearest place it is met.
-
 use std::collections::{BTreeMap, BTreeSet};
 
 use workit_core::WorkId;
 use workit_protocol::Line;
 
-/// Reads the Works that come right before a Work along one kind of relation.
 pub type Earlier = fn(&Line) -> &[WorkId];
 
-/// One row of the graph.
 #[derive(Debug, PartialEq)]
 pub struct Node<'a> {
-    /// The lines drawn before the Work, such as "├ " or "│  └─ ".
     pub branches: String,
     pub line: &'a Line,
 }
 
-/// A Work's graph: each kind of relation it is drawn along, by name, with
-/// its Works; a kind with none is left out.
 pub fn graph<'a>(lines: &'a [Line], root: &WorkId) -> Vec<(&'static str, Vec<Node<'a>>)> {
     let kinds: [(&str, Earlier); 2] = [("History", |line| &line.derives_from), ("Dependencies", |line| &line.blocked_by)];
     let around = kinds.into_iter().map(|(name, earlier)| (name, around(lines, root, earlier)));
     around.filter(|(_, nodes)| !nodes.is_empty()).collect()
 }
 
-/// The Works right before `root` read by `earlier`, bracketed into it, then
-/// `root`, then every Work after it as a tree; empty when there are none.
 pub fn around<'a>(lines: &'a [Line], root: &WorkId, earlier: Earlier) -> Vec<Node<'a>> {
     let works: BTreeMap<&WorkId, &Line> = lines.iter().map(|line| (&line.id, line)).collect();
     let Some(&here) = works.get(root) else { return Vec::new() };
@@ -49,8 +38,6 @@ pub fn around<'a>(lines: &'a [Line], root: &WorkId, earlier: Earlier) -> Vec<Nod
     nodes
 }
 
-/// Draws the Works placed below `parent`, and theirs under them, each line
-/// of branches starting with `under`.
 fn hang<'a>(nodes: &mut Vec<Node<'a>>, below: &BTreeMap<&WorkId, Vec<&'a Line>>, parent: &Line, under: &str) {
     let children = below.get(&parent.id).map_or(&[][..], Vec::as_slice);
     for (at, child) in children.iter().enumerate() {
@@ -60,8 +47,6 @@ fn hang<'a>(nodes: &mut Vec<Node<'a>>, below: &BTreeMap<&WorkId, Vec<&'a Line>>,
     }
 }
 
-/// Each Work after `root`, however far, placed under the Work it is first
-/// met from, nearest first; the Works before it are placed nowhere.
 fn placed<'a>(root: &'a Line, before: &[&Line], after: impl Fn(&WorkId) -> Vec<&'a Line>) -> BTreeMap<&'a WorkId, Vec<&'a Line>> {
     let mut met: BTreeSet<&WorkId> = before.iter().map(|line| &line.id).chain([&root.id]).collect();
     let mut below: BTreeMap<&WorkId, Vec<&Line>> = BTreeMap::new();

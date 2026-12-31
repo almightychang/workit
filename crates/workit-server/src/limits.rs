@@ -1,8 +1,3 @@
-//! How much of its usage limits the Claude account agents share has used,
-//! as claude.ai answers Claude Code's token, asked in the background every
-//! few minutes. The endpoint is claude.ai's own and undocumented: an answer
-//! in a shape workit does not read is no answer.
-
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -18,8 +13,6 @@ const EVERY: Duration = Duration::from_secs(5 * 60);
 const USAGE: &str = "https://api.anthropic.com/api/oauth/usage";
 const TIMEOUT: Duration = Duration::from_secs(30);
 
-/// A limit as claude.ai answered: what it limits, the percent used, and
-/// when it resets.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Window {
     pub name: String,
@@ -30,7 +23,6 @@ pub struct Window {
 pub struct Limits {
     home: PathBuf,
     asked_at: Option<Instant>,
-    /// The last answer; none before it or when the last ask got none.
     known: Arc<Mutex<Option<Vec<Window>>>>,
 }
 
@@ -39,8 +31,6 @@ impl Limits {
         Limits { home, asked_at: None, known: Arc::default() }
     }
 
-    /// The limits as last answered; asks again in the background once that
-    /// is old.
     pub fn read(&mut self) -> Option<Vec<Window>> {
         if self.asked_at.is_none_or(|at| at.elapsed() >= EVERY) {
             self.asked_at = Some(Instant::now());
@@ -81,8 +71,6 @@ struct Answer {
     limits: Vec<Meter>,
 }
 
-/// One of the answer's limits, told apart by its `kind`: `session`,
-/// `weekly_all`, or `weekly_scoped` to a model.
 #[derive(Deserialize)]
 struct Meter {
     kind: String,

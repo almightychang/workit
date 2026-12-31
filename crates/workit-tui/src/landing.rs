@@ -1,8 +1,3 @@
-//! The pages a person sees before their first Work, each a picture: what a
-//! Work holds, how Works are done with what is automated marked,
-//! and the Desk to start from. Pictures are drawn at fixed columns, so a
-//! screen too narrow for them gets their titles alone.
-
 use ratatui::Frame as Screen;
 use ratatui::layout::Rect;
 use ratatui::style::{Color, Modifier, Style};
@@ -13,9 +8,7 @@ use workit_protocol::Need;
 use crate::app::{App, Page};
 use crate::view::{BLOCKED, DIM, WAITING};
 
-/// What is automated, and the Desk.
 const AUTO: Color = Color::Cyan;
-/// The pictures' width.
 const WIDTH: u16 = 74;
 
 pub fn draw(screen: &mut Screen, app: &App, page: Page, body: Rect, foot: Rect) {
@@ -48,8 +41,6 @@ fn title(page: Page) -> Text<'static> {
     }
 }
 
-/// A Work, what it holds above it, the Works it relates to on either side,
-/// and what it watches below.
 fn work() -> Vec<Text<'static>> {
     let this = Style::new().fg(AUTO);
     let ends = |left: &'static str, middle: &'static str, right: &'static str| {
@@ -93,8 +84,6 @@ fn work() -> Vec<Text<'static>> {
     ]
 }
 
-/// The statuses a Work moves through and what moves it along each step;
-/// apart from them, the Inbox, where whatever needs a person waits.
 fn flow() -> Vec<Text<'static>> {
     let (auto, dim, raw) = (|text| Span::styled(text, AUTO), |text| Span::styled(text, DIM), Span::raw);
     vec![
@@ -129,8 +118,6 @@ fn flow() -> Vec<Text<'static>> {
     ]
 }
 
-/// Where a person talks: to the Desk, which makes and launches Works, and
-/// inside each Work, to its own agent.
 fn start() -> Vec<Text<'static>> {
     let desk = Style::new().fg(AUTO);
     let (dim, raw) = (|text| Span::styled(text, DIM), Span::raw);
@@ -168,8 +155,6 @@ fn start() -> Vec<Text<'static>> {
     ]
 }
 
-/// The way into the Desk, or what keeps it shut; what only weakens workit
-/// is shown beside it.
 fn invitation(app: &App) -> Vec<Text<'static>> {
     let blocked = app.problems.iter().any(|problem| problem.blocks);
     let invite = (!blocked).then(|| Text::styled("Press [Space] anytime to talk to the Desk", bold()).centered());
@@ -193,7 +178,6 @@ fn footer(app: &App, page: Page) -> Text<'static> {
     Text::styled(keys, DIM)
 }
 
-/// The spans, each starting at its column.
 fn placed(spans: Vec<(u16, Span<'static>)>) -> Text<'static> {
     let mut line = Vec::new();
     let mut column = 0;

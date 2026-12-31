@@ -75,7 +75,6 @@ impl SandboxId {
 }
 
 impl SessionId {
-    /// A new conversation's id, in the form `claude --session-id` takes.
     #[allow(clippy::new_without_default)]
     pub fn new() -> SessionId {
         SessionId(uuid::Uuid::new_v4().to_string())

@@ -11,9 +11,6 @@ use quint_connect::*;
 use serde::Deserialize;
 use spec::{Id, SpecStatus, spec_id, spec_status, status, work_id};
 
-
-/// The spec leaves a Work's text out; every version the driver writes
-/// carries this one.
 fn text() -> Text {
     Text { title: "title".into(), created: date(2026, 12, 1), body: String::new() }
 }
@@ -99,8 +96,6 @@ enum SpecActor {
     Inside(Id),
 }
 
-/// A spec project's name is its identity, so it maps to an id; the id
-/// repeats the name, which is one letter of the id alphabet.
 fn project(name: &Id) -> ProjectId {
     name.repeat(6).as_str().into()
 }
@@ -128,7 +123,6 @@ fn actor(spec: SpecActor) -> Actor {
     }
 }
 
-/// The server in a new database.
 struct WorkDriver {
     _dir: TempDir,
     store: Store,

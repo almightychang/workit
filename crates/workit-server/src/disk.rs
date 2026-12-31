@@ -1,7 +1,3 @@
-//! Where workit keeps things under its home: the database, the server's
-//! socket, a clone per project, the Desk's folder, and the folder holding
-//! the Works' workspaces, which `workspace` keeps.
-
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::process::Command;
@@ -17,7 +13,6 @@ pub struct Disk {
 }
 
 impl Disk {
-    /// Makes the server's socket folder first, since every sandbox mounts it.
     pub fn new(home: PathBuf) -> Result<Disk, Error> {
         let server = workit_protocol::socket_folder(&home);
         std::fs::create_dir_all(&server)?;
@@ -37,7 +32,6 @@ impl Disk {
         format!("{}/projects/{project}", self.home)
     }
 
-    /// What a sandbox in a workspace of the project may write.
     pub fn mounts(&self, project: &ProjectId, workspace: String) -> Mounts {
         let git = Some(format!("{}/.git", self.clone_of(project)));
         Mounts { workspace, git, server: self.server.clone() }
@@ -58,9 +52,6 @@ impl Disk {
         state.active().map(|work| (work.workspace(), worktree(work))).collect()
     }
 
-    /// Removes the clones of projects a request made but never committed,
-    /// and returns what it could not remove. A project's id is never made
-    /// again, so this waits for the server to start.
     pub fn collect_clones(&self, state: &State) -> Vec<(String, Error)> {
         let folder = format!("{}/projects", self.home);
         let Ok(entries) = std::fs::read_dir(&folder) else { return Vec::new() };
@@ -72,7 +63,6 @@ impl Disk {
     }
 }
 
-/// Runs git in `cwd` and returns what it printed.
 pub(crate) fn git(cwd: &str, args: &[&str]) -> Result<String, Error> {
     std::fs::create_dir_all(cwd)?;
     let output = Command::new("git").current_dir(cwd).args(args).output()?;

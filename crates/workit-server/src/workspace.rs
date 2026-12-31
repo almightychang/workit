@@ -11,7 +11,6 @@ use crate::Error;
 use crate::disk::git;
 use crate::event::{Ended, Event};
 
-/// How long a dropped folder waits before it is deleted.
 const KEPT: Duration = Duration::from_secs(10 * 60);
 
 #[derive(Debug, Clone, PartialEq)]
@@ -27,7 +26,6 @@ pub struct Workspaces {
     inbox: Sender<Event>,
 }
 
-/// The folders waiting to be deleted, and the one being deleted.
 #[derive(Default)]
 struct Queue {
     waiting: BTreeMap<Workspace, Waiting>,
@@ -37,8 +35,6 @@ struct Queue {
 #[derive(Debug, Clone)]
 struct Waiting {
     due: Instant,
-    /// The clone the folder is a worktree of, if this server dropped it
-    /// whole; a folder left from before a restart may be half deleted.
     clone: Option<String>,
 }
 
@@ -52,8 +48,6 @@ enum Claim {
 #[derive(Debug, PartialEq)]
 enum Next {
     Delete(Workspace),
-    /// Nothing to start until then; none while a folder is being deleted or
-    /// none waits, since its end or a new one comes through the inbox.
     Wait(Option<Duration>),
 }
 
@@ -68,8 +62,6 @@ impl Queue {
         }
     }
 
-    /// Takes the folder due first by `now` to delete, unless one is being
-    /// deleted, or says how long until one is due.
     fn next(&mut self, now: Instant) -> Next {
         if self.deleting.is_some() {
             return Next::Wait(None);
@@ -120,8 +112,6 @@ impl Workspaces {
         self.queue.waiting.insert(id, Waiting { due: Instant::now() + self.kept, clone: Some(clone) });
     }
 
-    /// Starts deleting the folder due first, if one is, and says how long
-    /// until another may start.
     pub fn collect(&mut self, now: Instant) -> Option<Duration> {
         match self.queue.next(now) {
             Next::Delete(id) => {
@@ -138,7 +128,6 @@ impl Workspaces {
         }
     }
 
-    /// The folder being deleted is gone, or could not be removed.
     pub fn deleted(&mut self, id: &Workspace) {
         if self.queue.deleting.as_ref() == Some(id) {
             self.queue.deleting = None;
@@ -211,8 +200,6 @@ mod tests {
         (Workspaces::keeping(home.to_str().unwrap().into(), &active, inbox, kept).unwrap(), events)
     }
 
-    /// Starts the next deletion and waits for it to end, as the event loop
-    /// thread would.
     fn delete_next(workspaces: &mut Workspaces, events: &mpsc::Receiver<Event>) -> Workspace {
         assert_eq!(workspaces.collect(Instant::now()), None, "a deletion starts");
         let Ok(Event::Ended(Ended::Deleted(deleted))) = events.recv_timeout(Duration::from_secs(10)) else { panic!("the deletion ends") };
@@ -261,7 +248,6 @@ mod tests {
         assert!(!root.join("a").exists());
     }
 
-    /// A clone of a new repository holding one commit, at `root/name`.
     fn clone_of_new_repository(root: &Path, name: &str) -> String {
         let (origin, clone) = (root.join(format!("{name}.origin")), root.join(name));
         let (origin, clone) = (origin.to_str().unwrap(), clone.to_str().unwrap());

@@ -1,8 +1,3 @@
-//! A Work's news waits for a person: its agent ends a turn, and the Work is
-//! in the Inbox until a person sees its agent, stops it or dismisses it.
-//! The server keeps the Inbox, so a restart finds it as it was, and an agent
-//! that starts again has said nothing new.
-
 #[allow(dead_code)]
 mod fixture;
 
@@ -49,7 +44,6 @@ fn a_dismissed_work_stays_out_of_the_inbox_through_a_restart() {
     assert!(workit.load().unwrap().inbox.is_empty());
 }
 
-/// The sandbox whose program ended a turn, among the events of a while.
 fn turn_ended(workit: &mut Workit) -> Option<SandboxId> {
     let deadline = Instant::now() + Duration::from_secs(10);
     while let Some(event) = workit.next(Some(deadline.saturating_duration_since(Instant::now()))) {

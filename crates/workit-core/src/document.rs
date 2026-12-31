@@ -1,8 +1,3 @@
-//! What a Work keeps beside its brief and outside its branch: a few small
-//! text files to share, such as a report or what reproduces a finding. The
-//! branch goes out with the change; documents stay. They are text, so the
-//! server keeps them; the core says what one may be and who may write it.
-
 use std::fmt;
 use std::str::FromStr;
 
@@ -14,7 +9,6 @@ use crate::{Refused, State, WorkId, refused};
 pub const MOST_BYTES: usize = 128 * 1024;
 pub const MOST_PER_WORK: usize = 32;
 
-/// A file name: letters, digits, `.`, `-` and `_`, not starting with `.`.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Name(String);
 
@@ -39,7 +33,6 @@ impl fmt::Display for Name {
 serde_plain::derive_serialize_from_display!(Name);
 serde_plain::derive_deserialize_from_fromstr!(Name, "a document's name");
 
-/// A Work's document as others point to it: `<work>/<name>`.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub struct Reference {
     pub work: WorkId,
@@ -61,7 +54,6 @@ impl fmt::Display for Reference {
     }
 }
 
-/// The bytes as a document's text: UTF-8, at most `MOST_BYTES` long.
 pub fn text(bytes: Vec<u8>) -> Result<String, Refused> {
     if bytes.len() > MOST_BYTES {
         return Err(refused!("a document holds at most {} KiB; keep only the part that matters", MOST_BYTES / 1024));
@@ -69,7 +61,6 @@ pub fn text(bytes: Vec<u8>) -> Result<String, Refused> {
     String::from_utf8(bytes).map_err(|_| refused!("a document is UTF-8 text"))
 }
 
-/// Keeps the document, a new one only while its Work has room.
 pub fn write(state: &mut State, actor: &Actor, document: Reference) -> Result<(), Refused> {
     check_writer(state, actor, &document.work)?;
     let kept = state.documents.iter().filter(|kept| kept.work == document.work).count();
@@ -88,8 +79,6 @@ pub fn delete(state: &mut State, actor: &Actor, document: &Reference) -> Result<
     }
 }
 
-/// The Work's documents are written as its brief is: not once it is
-/// finished, and while its agent runs only from its own sandboxes.
 fn check_writer(state: &State, actor: &Actor, id: &WorkId) -> Result<(), Refused> {
     if state.is_finished(id) {
         return Err(refused!("{id} is finished; reopen it first"));

@@ -1,7 +1,3 @@
-//! The functional core: what workit knows, and the rules for changing it.
-//! An action changes a `State` or refuses; it does no IO. The server stores
-//! what changed and makes the disk and the sandboxes follow.
-
 pub mod account;
 mod agent;
 pub mod desk;
@@ -30,13 +26,9 @@ pub struct State {
     pub works: BTreeMap<WorkId, Work>,
     pub open: BTreeSet<Workspace>,
     pub sandboxes: Sandboxes,
-    /// The forge threads each Work watches.
     pub links: BTreeSet<(WorkId, Url)>,
-    /// What workit last saw of each watched thread.
     pub snapshots: BTreeMap<Url, watch::Snapshot>,
-    /// What a person is to check on each Work.
     pub inbox: inbox::Inbox,
-    /// The documents each Work keeps; the server keeps their text.
     pub documents: BTreeSet<document::Reference>,
 }
 
@@ -64,13 +56,11 @@ impl State {
         self.works.get(id).is_some_and(|work| work.status.is_finished())
     }
 
-    /// The Works that wait for this one and for nothing else unfinished.
     pub fn unblocked_by(&self, id: &WorkId) -> Vec<WorkId> {
         let waiting = self.works.iter().filter(|(_, work)| work.relations.contains(&Relation::BlockedBy(id.clone())));
         waiting.filter(|(_, work)| !self.is_blocked(work)).map(|(waiting, _)| waiting.clone()).collect()
     }
 
-    /// Blocked while any of its blockers is unfinished.
     pub fn is_blocked(&self, work: &Work) -> bool {
         work.relations.iter().any(|relation| match relation {
             Relation::BlockedBy(blocker) => !self.is_finished(blocker),
@@ -120,7 +110,6 @@ impl State {
     }
 }
 
-/// Why the server turned a request down, for a person to read.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Refused(pub String);
 

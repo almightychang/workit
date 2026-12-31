@@ -1,6 +1,3 @@
-//! Draws the TUI. Where each Work's row lands is worked out once, in
-//! `layout`, so drawing and clicking agree.
-
 use std::num::NonZeroU16;
 
 use ratatui::Frame as Screen;
@@ -26,50 +23,34 @@ pub(crate) const WAITING: Color = Color::Yellow;
 const WORKING: Color = Color::Green;
 pub(crate) const BLOCKED: Color = Color::Red;
 pub(crate) const DIM: Color = Color::DarkGray;
-/// The Works column a dragged Work would move to.
 const TARGET: Color = Color::Yellow;
-/// Fainter than dim, for the rules between rows.
 const RULE: Color = Color::Indexed(237);
-/// The width of a folded Works column, which shows its icon and count.
 const FOLDED: u16 = 5;
-/// The width of the sidebar beside the sandbox a person interacts with.
 const SIDEBAR: u16 = 24;
 
-/// Where a click in the sidebar goes: to a sandbox of the Work, or a new
-/// shell in it.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Spot {
     Sandbox(SandboxId),
     NewShell,
 }
 
-/// Where each list of Works goes, so drawing and clicking agree.
 struct Layout<'a> {
     panels: Vec<Panel<'a>>,
-    /// Folded Works columns, each opening at its first Work when clicked.
     folds: Vec<Fold<'a>>,
-    /// The Claude account's limits, above the Agents.
     limits: Option<Rect>,
 }
 
-/// A box of Works drawn as a table, scrolled to keep the selected one in
-/// sight and lit when it holds it.
 struct Panel<'a> {
     list: &'static List,
     area: Rect,
     title: Text<'static>,
     lines: Vec<&'a Line>,
-    /// Where the selected Work is among `lines`, if it is there.
     selected: Option<usize>,
-    /// How many lines inside the box come before the table.
     above: u16,
-    /// How many lines each row takes.
     heights: Vec<u16>,
-    /// The status a Works column holds.
     status: Option<Status>,
 }
 
-/// A folded Works column: its status icon and how many Works it holds.
 struct Fold<'a> {
     area: Rect,
     status: Status,
@@ -77,7 +58,6 @@ struct Fold<'a> {
     first: Option<&'a Line>,
 }
 
-/// Draws the app; `tick` counts tenths of a second and moves the icons.
 pub fn draw(screen: &mut Screen, app: &App, tick: usize) {
     match &app.front {
         Front::List => match app.page {
@@ -109,7 +89,6 @@ fn draw_page_before_works(screen: &mut Screen, app: &App, page: Page, tick: usiz
     landing::draw(screen, app, page, body, foot);
 }
 
-/// The lists of Works between the header and the footer.
 fn draw_lists(screen: &mut Screen, app: &App, tick: usize) {
     let [head, body, foot] = areas(screen.area());
     draw_header(screen, app, tick, head);
@@ -130,11 +109,8 @@ fn draw_lists(screen: &mut Screen, app: &App, tick: usize) {
     screen.render_widget(footer(app), foot);
 }
 
-/// How many lines the search's query and the gap under it take.
 const QUERY: u16 = 2;
 
-/// The query on the first line of the search's box, its end in sight and
-/// the terminal's cursor there, where an input method composes.
 fn draw_query(screen: &mut Screen, search: &Search) {
     let [_, body, _] = areas(screen.area());
     let line = Rect { height: 1, ..body.inner(Margin::new(2, 1)) };
@@ -147,7 +123,6 @@ fn draw_query(screen: &mut Screen, search: &Search) {
     screen.set_cursor_position(Position { x: query.x + end - hidden, y: query.y });
 }
 
-/// The Desk, in place of the list, as a view of its own.
 fn draw_desk(screen: &mut Screen, app: &App, desk: &Interaction, tick: usize) {
     let [head, _, foot] = areas(screen.area());
     draw_header(screen, app, tick, head);
@@ -159,15 +134,11 @@ fn draw_desk(screen: &mut Screen, app: &App, desk: &Interaction, tick: usize) {
     screen.render_widget(Text::styled("[^Space ^]] back", DIM), foot);
 }
 
-/// Everything between the header and the footer.
 fn desk_area(screen: Rect) -> Rect {
     let [head, _, foot] = areas(screen);
     Rect { y: head.bottom() + 1, height: foot.y.saturating_sub(head.bottom() + 1), ..head }
 }
 
-/// The details over most of the screen: on the left, where the picked Work
-/// stands above the graph it was picked on; on the right, its brief or one
-/// of its documents, which the details turn to.
 fn show_details(screen: &mut Screen, app: &App, details: &Details) {
     let Some(picked) = app.picked() else { return };
     let brief = app.picked_brief();
@@ -185,13 +156,10 @@ fn show_details(screen: &mut Screen, app: &App, details: &Details) {
     draw_page(screen, details, brief, right);
 }
 
-/// A side of the details, lit while the keys go to it.
 fn pane(focused: bool) -> Block<'static> {
     Block::bordered().border_type(BorderType::Rounded).border_style(if focused { Color::Cyan } else { DIM })
 }
 
-/// Where the Work stands: its status and project, when it was made and its
-/// revision, what runs in it, and the threads it watches.
 fn facts(line: &Line, brief: Option<&workit_protocol::Brief>) -> Vec<Text<'static>> {
     let made = brief.map(|brief| format!("created {} · rev {}", brief.created, brief.revision));
     let agent = line.agent.iter().map(|agent| format!("agent {}", agent.sandbox));
@@ -201,9 +169,6 @@ fn facts(line: &Line, brief: Option<&workit_protocol::Brief>) -> Vec<Text<'stati
     [status].into_iter().chain(dim).chain(line.threads.iter().map(thread_line)).collect()
 }
 
-/// The graph around the Work the details are centred on, its history and
-/// its dependencies, that Work marked and the picked row lit; scrolled
-/// to keep the picked row near the middle.
 fn draw_graph(screen: &mut Screen, app: &App, details: &Details, area: Rect) {
     let block = pane(details.on_graph());
     let height = block.inner(area).height as usize;
@@ -234,8 +199,6 @@ fn draw_graph(screen: &mut Screen, app: &App, details: &Details, area: Rect) {
     screen.render_widget(Paragraph::new(lines).scroll((top as u16, 0)).block(block), area);
 }
 
-/// The picked Work's brief or the document turned to, rendered once
-/// fetched, under the names of its pages.
 fn draw_page(screen: &mut Screen, details: &Details, brief: Option<&workit_protocol::Brief>, area: Rect) {
     let block = pane(!details.on_graph()).padding(Padding::horizontal(1));
     let options = tui_markdown::Options::default().table_width(block.inner(area).width);
@@ -249,8 +212,6 @@ fn draw_page(screen: &mut Screen, details: &Details, brief: Option<&workit_proto
     screen.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }).scroll((details.scroll, 0)).block(block), area);
 }
 
-/// The brief and the Work's documents, the one shown picked out; nothing
-/// while it has no documents.
 fn pages(details: &Details, brief: &workit_protocol::Brief) -> Option<Text<'static>> {
     let documents = &brief.documents;
     let names = std::iter::once("brief").chain(documents.iter().map(|document| document.name.as_str()));
@@ -259,8 +220,6 @@ fn pages(details: &Details, brief: &workit_protocol::Brief) -> Option<Text<'stat
     (!documents.is_empty()).then(|| Text::from(spans.collect::<Vec<_>>()))
 }
 
-/// A thread the Work watches: how it stands, as the forge refers to it, then
-/// its CI. CI is last read while it was open, so only an open one shows it.
 fn thread_line(thread: &Thread) -> Text<'static> {
     let (stands, color) = match thread.state {
         None => ("·", DIM),
@@ -276,7 +235,6 @@ fn thread_line(thread: &Thread) -> Text<'static> {
     Text::from([vec![Span::styled(format!("{stands} "), color), Span::styled(thread.reference.clone(), Color::Cyan)], after].concat())
 }
 
-/// Asks in the middle of the screen whether to pause a working agent.
 fn ask_to_pause(screen: &mut Screen, line: &Line) {
     let question = Text::from("It is still working. Pause it?");
     let keys = Text::from(vec![Span::styled("[y] pause", bold(BLOCKED)), Span::raw("    "), Span::styled("[n] keep going", bold(WORKING))]);
@@ -290,7 +248,6 @@ fn ask_to_pause(screen: &mut Screen, line: &Line) {
     screen.render_widget(keys, answer);
 }
 
-/// The Work whose row is under the pointer.
 pub fn work_at(app: &App, area: Rect, column: u16, row: u16) -> Option<WorkId> {
     let [_, body, _] = areas(area);
     let at = Position { x: column, y: row };
@@ -300,7 +257,6 @@ pub fn work_at(app: &App, area: Rect, column: u16, row: u16) -> Option<WorkId> {
     in_panel.or_else(in_fold).map(|line| line.id.clone())
 }
 
-/// The status of the Works column under the pointer.
 pub fn status_at(app: &App, area: Rect, column: u16, row: u16) -> Option<Status> {
     let [_, body, _] = areas(area);
     let at = Position { x: column, y: row };
@@ -309,13 +265,11 @@ pub fn status_at(app: &App, area: Rect, column: u16, row: u16) -> Option<Status>
     open.or_else(|| layout.folds.iter().find(|fold| fold.area.contains(at)).map(|fold| fold.status))
 }
 
-/// The Work whose own row is under the pointer, in an open list.
 pub fn row_at(app: &App, area: Rect, column: u16, row: u16) -> Option<WorkId> {
     let [_, body, _] = areas(area);
     layout(app, body).panels.iter().find_map(|panel| panel.line_at(Position { x: column, y: row })).map(|line| line.id.clone())
 }
 
-/// The header, the list and the footer, with room around and between them.
 fn areas(screen: Rect) -> [Rect; 3] {
     let inside = screen.inner(Margin { horizontal: 1, vertical: 0 });
     let one = Constraint::Length(1);
@@ -323,21 +277,16 @@ fn areas(screen: Rect) -> [Rect; 3] {
     [head, body, foot]
 }
 
-/// Where the screen of the sandbox a person interacts with is drawn: inside the Desk's box, or
-/// inside its own box right of the sidebar for a Work's.
 pub fn sandbox_area(app: &App, screen: Rect) -> Rect {
     let area = if app.desk_focused() { desk_area(screen) } else { sandbox_box(app, screen) };
     area.inner(Margin { horizontal: 1, vertical: 1 })
 }
 
-/// The box around a Work's sandbox: right of the sidebar, above the bottom line.
 fn sandbox_box(app: &App, screen: Rect) -> Rect {
     let side = if app.interaction().is_some_and(|inside| inside.work.is_some()) { SIDEBAR.min(screen.width) } else { 0 };
     Rect { x: screen.x + side, width: screen.width - side, height: screen.height.saturating_sub(1), ..screen }
 }
 
-/// The sidebar left of a Work's sandbox, and the row of each spot in it:
-/// the agent, the person's shells, then a new shell a line apart.
 fn sidebar(app: &App, screen: Rect) -> (Rect, Vec<(Rect, Spot)>) {
     let area = Rect { width: SIDEBAR.min(screen.width), height: screen.height.saturating_sub(1), ..screen };
     let inner = area.inner(Margin::new(1, 1));
@@ -347,7 +296,6 @@ fn sidebar(app: &App, screen: Rect) -> (Rect, Vec<(Rect, Spot)>) {
     (area, rows.collect())
 }
 
-/// The sidebar's spot at a cell, if the cell is on one.
 pub fn spot_at(app: &App, screen: Rect, column: u16, row: u16) -> Option<Spot> {
     app.interaction()?.work.as_ref()?;
     let (_, rows) = sidebar(app, screen);
@@ -402,28 +350,22 @@ impl<'a> Panel<'a> {
         Panel { list, area, title: Text::from(title), above: 0, lines, selected, heights, status: None }
     }
 
-    /// Whether the table's first line names its columns.
     fn labelled(&self) -> bool {
         self.list.labelled() && !self.lines.is_empty()
     }
 
-    /// Where the table goes: inside the border, under what comes before it.
     fn table(&self) -> Rect {
         below(self.area.inner(Margin::new(1, 1)), self.above)
     }
 
-    /// Where the rows go: in the table, under the labels.
     fn rows(&self) -> Rect {
         below(self.table(), u16::from(self.labelled()))
     }
 
-    /// How many lines a row and the rule under it take.
     fn pitch(&self, at: usize) -> u16 {
         self.heights[at] + u16::from(self.list.ruled)
     }
 
-    /// How many Works are scrolled out of sight above: the selected one sits
-    /// at the bottom once it would fall below.
     fn skip(&self) -> usize {
         let Some(selected) = self.selected else { return 0 };
         let room = self.rows().height + u16::from(self.list.ruled);
@@ -434,7 +376,6 @@ impl<'a> Panel<'a> {
         }).last().unwrap_or(selected)
     }
 
-    /// Where each row in sight starts, from the top of the rows.
     fn tops(&self) -> impl Iterator<Item = (usize, u16)> + '_ {
         let rows = self.rows();
         (self.skip()..self.lines.len()).scan(rows.y, |top, at| {
@@ -453,18 +394,15 @@ impl<'a> Panel<'a> {
     }
 }
 
-/// How many lines a row of these cells takes: as many as its tallest.
 fn height(cells: &[Lines]) -> u16 {
     cells.iter().map(Lines::height).max().unwrap_or(1) as u16
 }
 
-/// What is left of `area` under its first `lines`.
 fn below(area: Rect, lines: u16) -> Rect {
     let lines = lines.min(area.height);
     Rect { y: area.y + lines, height: area.height - lines, ..area }
 }
 
-/// A panel's box and its table, the view's columns, the selected row lit.
 fn draw_panel(screen: &mut Screen, app: &App, panel: &Panel, tick: usize) {
     let moving = app.moving();
     let border = match moving {
@@ -508,8 +446,6 @@ fn draw_panel(screen: &mut Screen, app: &App, panel: &Panel, tick: usize) {
     }
 }
 
-/// Each of the Claude account's limits on a line: what it limits, how much
-/// of it is used, and when it resets; or that they are not known.
 fn draw_limits(screen: &mut Screen, limits: Option<&[Limit]>, area: Rect) {
     const BAR: usize = 10;
     let block = Block::bordered().border_type(BorderType::Rounded).border_style(DIM).title(Span::styled(" Claude account ", bold(Color::Blue)));
@@ -533,7 +469,6 @@ fn draw_limits(screen: &mut Screen, limits: Option<&[Limit]>, area: Rect) {
     screen.render_widget(Paragraph::new(lines).block(block.padding(Padding::horizontal(1))), area);
 }
 
-/// How long until a time `seconds` away, to the two largest units.
 fn until(seconds: u64) -> String {
     let (days, hours, minutes) = (seconds / 86_400, seconds % 86_400 / 3600, seconds % 3600 / 60);
     match (days, hours) {
@@ -543,18 +478,14 @@ fn until(seconds: u64) -> String {
     }
 }
 
-/// The Work's id, the name the CLI, briefs and Notes call it by.
 pub(crate) fn work_id(line: &Line) -> Span<'static> {
     Span::styled(line.id.to_string(), DIM)
 }
 
-/// The Work's id and title, as a box's title.
 fn named(line: &Line) -> Text<'static> {
     Text::from(vec![Span::raw(" "), work_id(line), Span::raw(format!(" {} ", line.title))])
 }
 
-/// How a thread stands, as a mark after its number: merged or closed, else
-/// its CI; nothing for an open issue or before workit first looks.
 pub(crate) fn seen(thread: &Thread) -> Span<'static> {
     let (mark, color) = match (thread.state, thread.checks) {
         (Some(ThreadState::Merged), _) => ("⇡", Color::Magenta),
@@ -571,7 +502,6 @@ fn bold(color: Color) -> Style {
     Style::new().fg(color).add_modifier(Modifier::BOLD)
 }
 
-/// The views as tabs, then the Desk and what the workspaces take.
 fn draw_header(screen: &mut Screen, app: &App, tick: usize, area: Rect) {
     let workspaces: Vec<&Usage> = app.lines.iter().filter_map(|line| line.workspace.as_ref()).collect();
     let total = |of: fn(&Usage) -> Option<u64>| bytes(workspaces.iter().filter_map(|workspace| of(workspace)).reduce(|a, b| a + b));
@@ -605,8 +535,6 @@ pub(crate) fn bytes(bytes: Option<u64>) -> String {
     }
 }
 
-/// What an agent asks of a person: to look (red !), nothing for now
-/// (grey !), or nothing while it works (a spinner).
 pub(crate) fn icon(attention: Option<Attention>, tick: usize) -> Span<'static> {
     const SPINNER: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
     let (symbol, style) = match attention {
@@ -652,15 +580,12 @@ fn draw_interacting(screen: &mut Screen, app: &App, inside: &Interaction, tick: 
     screen.render_widget(bar.style(Style::new().bg(Color::Rgb(22, 27, 34))), foot);
 }
 
-/// How many lines back the sandbox's screen is scrolled, for the right of
-/// its box's title; nothing at its latest output.
 fn scrolled(inside: &Interaction) -> Text<'static> {
     let lines = inside.screen.as_ref().map_or(0, |frame| frame.scrolled);
     let back = (lines > 0).then(|| Span::styled(format!(" ↑{lines} "), bold(TARGET)));
     Text::from(back.into_iter().collect::<Vec<_>>()).right_aligned()
 }
 
-/// The Work's sandboxes, the one a person is in lit, and a new shell.
 fn draw_sidebar(screen: &mut Screen, app: &App, inside: &Interaction, line: &Line, tick: usize) {
     let (area, rows) = sidebar(app, screen.area());
     let block = Block::bordered().border_type(BorderType::Rounded).border_style(DIM).title(Text::from(vec![Span::raw(" "), work_id(line), Span::raw(" ")]));
@@ -678,8 +603,6 @@ fn draw_sidebar(screen: &mut Screen, app: &App, inside: &Interaction, line: &Lin
     }
 }
 
-/// Copies a sandbox's frame into the screen, cell by cell, the cells a
-/// person selected reversed and a linked cell a link the terminal opens.
 fn paint(screen: &mut Screen, frame: &Frame, area: Rect, selection: Option<((u16, u16), (u16, u16))>) {
     let selected = |x: u16, y: u16| {
         selection.is_some_and(|(from, to)| {
@@ -730,7 +653,6 @@ fn paint(screen: &mut Screen, frame: &Frame, area: Rect, selection: Option<((u16
     }
 }
 
-/// How far the Work has come, as a clock face filling up and ripening from grey to green.
 pub(crate) fn progress(status: Status) -> Span<'static> {
     let (symbol, color) = match status {
         Status::Inbound => ("◌", DIM),
@@ -765,7 +687,6 @@ mod tests {
         terminal.backend().buffer().clone()
     }
 
-    /// Where `text` starts on the screen.
     fn find(buffer: &Buffer, text: &str) -> Option<(u16, u16)> {
         (0..buffer.area.height).find_map(|y| {
             let row: Vec<&str> = (0..buffer.area.width).map(|x| buffer[(x, y)].symbol()).collect();
@@ -775,8 +696,6 @@ mod tests {
         })
     }
 
-    /// The Inbox with `short`, whose agent was told CI failed, selected,
-    /// and what that agent last said.
     fn inbox() -> App {
         let mut app = app();
         let short = app.lines.iter_mut().find(|line| line.id == "short").unwrap();
@@ -829,7 +748,6 @@ mod tests {
         assert!(find(&buffer, "Agents (").is_some_and(|(_, y)| y > top + 2), "the Agents sit under them");
     }
 
-    /// What the screen shows on row `y`.
     fn row(buffer: &Buffer, y: u16) -> String {
         (0..buffer.area.width).map(|x| buffer[(x, y)].symbol()).collect()
     }

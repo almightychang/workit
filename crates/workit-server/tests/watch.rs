@@ -1,8 +1,3 @@
-//! A Work watches issues and pull requests on a forge by their threads. What
-//! the server sees of a thread is kept, and each look after the first adds
-//! what changed, which outlives the server. What a forge says is given here
-//! as the look's result would be, so no test reaches the web.
-
 #[allow(dead_code)]
 mod fixture;
 
@@ -79,7 +74,6 @@ fn looked(workit: &mut Workit, state: State, checks: Option<Checks>) {
     workit.take_in(Seen { snapshots: vec![(THREAD.into(), snapshot)], ..Seen::default() }).unwrap();
 }
 
-/// The Work's pull request is at `THREAD`, and the Work waits for an answer on it.
 fn sent_out(workit: &mut Workit, work: &WorkId) {
     workit.watch(work.clone(), THREAD).unwrap();
     let (_, text) = workit.text(work).unwrap();
@@ -87,7 +81,6 @@ fn sent_out(workit: &mut Workit, work: &WorkId) {
     workit.request(Action::Apply { actor: Actor::Outside, id: work.clone(), work: reviewed, text }).unwrap();
 }
 
-/// What the Work's agent was told, once its screen shows it.
 fn told(workit: &Workit, work: &WorkId) -> String {
     let sandbox = agent_in(workit, &work.workspace()).unwrap().0;
     let deadline = Instant::now() + Duration::from_secs(10);

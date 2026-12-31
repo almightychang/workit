@@ -1,6 +1,3 @@
-//! The client side of the protocol: connections to the server, starting one
-//! if none answers.
-
 use std::env;
 use std::fs::File;
 use std::io::{self, BufRead, BufReader, IsTerminal, Read};
@@ -14,7 +11,6 @@ use std::process::{Command, Stdio};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use workit_protocol::{Ask, Reply, Request, decode, encode, receive, send};
 
-/// Asks the server one thing. What it refuses is an error that says why.
 pub fn ask(home: &Path, ask: Ask) -> io::Result<Reply> {
     match Server::connect(home, env::var_os("WORKIT_SANDBOX").is_some())?.ask(ask)? {
         Reply::Refused(reason) => Err(io::Error::other(reason)),
@@ -22,8 +18,6 @@ pub fn ask(home: &Path, ask: Ask) -> io::Result<Reply> {
     }
 }
 
-/// What a pipe or a file on stdin holds; a terminal or `/dev/null` gives
-/// nothing.
 pub fn piped() -> io::Result<Option<Vec<u8>>> {
     let stdin = io::stdin();
     let kind = File::from(stdin.as_fd().try_clone_to_owned()?).metadata()?.file_type();
@@ -35,8 +29,6 @@ pub fn piped() -> io::Result<Option<Vec<u8>>> {
     Ok(Some(text))
 }
 
-/// A connection to the server, starting one outside a sandbox if none
-/// answers.
 pub struct Server {
     stream: UnixStream,
     build: u64,
@@ -57,8 +49,6 @@ impl Server {
     }
 }
 
-/// A connection of the TUI's own, asked without blocking its loop. The
-/// server is up already: the TUI's first connection started it.
 pub struct Link {
     stream: tokio::net::UnixStream,
     build: u64,
@@ -83,9 +73,6 @@ pub fn unexpected(reply: Reply) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, format!("the server answered {reply:?}"))
 }
 
-/// Starts the server when none answers, but never from inside a sandbox:
-/// its home there need not be the server's, and a second server would
-/// collect the Work's workspace as garbage.
 fn connect(home: &Path, in_sandbox: bool) -> io::Result<UnixStream> {
     let socket = workit_protocol::socket(home);
     match UnixStream::connect(&socket) {

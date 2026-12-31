@@ -1,11 +1,6 @@
-//! The workit server, the shell around the core: an action changes the
-//! state, the store keeps what changed, and the disk and the sandboxes
-//! follow it.
-
 mod action;
 pub mod conversation;
 
-/// Writes a line to the server's log, the time first.
 #[macro_export]
 macro_rules! log {
     ($($line:tt)*) => { $crate::log_line(format_args!($($line)*)) };
@@ -50,8 +45,6 @@ use watch::Watcher;
 use workit_core::watch::{self as forge, Change, Effect};
 use workspace::Workspaces;
 
-/// A new Work's body: where it stands, what it is for, how to know it is
-/// done, and what was decided and verified on the way.
 const WORK: &str = include_str!("work.md");
 
 pub use action::Action;
@@ -134,12 +127,10 @@ impl Workit {
         self.store.load()
     }
 
-    /// The Work's current revision and text.
     pub fn text(&self, id: &WorkId) -> Result<(u32, Text), Error> {
         self.store.text(id)
     }
 
-    /// Every version of the Work, oldest first.
     pub fn versions(&self, id: &WorkId) -> Result<Vec<Version>, Error> {
         self.store.versions(id)
     }
@@ -148,13 +139,10 @@ impl Workit {
         self.store.latest()
     }
 
-    /// The Work's documents, by name.
     pub fn documents(&self, id: &WorkId) -> Result<Vec<Document>, Error> {
         self.store.documents(id)
     }
 
-    /// Refuses while the Work's workspace holds uncommitted changes, which
-    /// finishing or releasing it would drop.
     pub fn check_committed(&self, id: &WorkId) -> Result<(), Error> {
         if self.load()?.is_active(id) && self.workspaces.is_dirty(&id.workspace())? {
             return Err(refused!("{id} has uncommitted changes in its workspace; commit them, or drop them with git, first").into());
@@ -162,13 +150,11 @@ impl Workit {
         Ok(())
     }
 
-    /// Clones the repository as a project of that name.
     pub fn add_project(&mut self, name: &str, url: &str) -> Result<(), Error> {
         let name = name.parse().map_err(|error| refused!("{error}"))?;
         self.request(Action::AddProject { id: ProjectId::new(), project: Project { name, url: url.into() } })
     }
 
-    /// Makes a Work with an empty brief to fill in, and returns its id.
     pub fn create(&mut self, title: String, project: &str) -> Result<WorkId, Error> {
         check_one_line(&title)?;
         let (id, work) = (WorkId::new(), Work::new(project_named(&self.load()?, project)?));
@@ -177,7 +163,6 @@ impl Workit {
         Ok(id)
     }
 
-    /// Keeps the text as the Work's document.
     pub fn write_document(&mut self, actor: Actor, document: Reference, text: Vec<u8>) -> Result<(), Error> {
         self.request(Action::Document { actor, document, text: Some(document::text(text)?) })
     }
@@ -186,7 +171,6 @@ impl Workit {
         self.request(Action::Document { actor, document, text: None })
     }
 
-    /// Sets what the edit gives of the Work, as a new version of it.
     pub fn edit(&mut self, actor: Actor, id: WorkId, edit: Edit) -> Result<(), Error> {
         let state = self.load()?;
         let mut work = state.work(&id)?.clone();
@@ -216,19 +200,15 @@ impl Workit {
         self.request(Action::Apply { actor, id, work, text })
     }
 
-    /// Ends the Work's workspace, refused while it holds uncommitted changes.
     pub fn release(&mut self, id: WorkId) -> Result<(), Error> {
         self.check_committed(&id)?;
         self.request(Action::Release(id))
     }
 
-
     pub fn request(&mut self, action: Action) -> Result<(), Error> {
         self.request_opening(action, None)
     }
 
-    /// Carries out the request; an agent it starts reads `first` before
-    /// anything else.
     fn request_opening(&mut self, action: Action, first: Option<&str>) -> Result<(), Error> {
         let pending = self.store.request(action)?;
         let (before, after) = (&pending.before, &pending.after);
@@ -273,9 +253,6 @@ impl Workit {
         Ok(())
     }
 
-    /// Every Work as the screens show it, the most recently changed first:
-    /// its agent's last status, and what its workspace and sandboxes use as
-    /// last measured.
     pub fn overview(&mut self) -> Result<Overview, Error> {
         let (state, latest) = (self.load()?, self.latest()?);
         let pids: BTreeMap<&SandboxId, u32> = state
@@ -328,8 +305,6 @@ impl Workit {
         self.store.search(query)
     }
 
-    /// The Claude account's limits as last answered, but those that reset
-    /// since, whose use is no longer known.
     fn limits(&mut self) -> Option<Vec<Limit>> {
         let now = Timestamp::now();
         let unreset = self.limits.read()?.into_iter().filter(|window| window.resets.is_none_or(|resets| resets > now));
@@ -337,8 +312,6 @@ impl Workit {
         Some(unreset.map(|window| Limit { name: window.name, used: window.used, resets_in: window.resets.map(resets_in) }).collect())
     }
 
-    /// The Work's brief as its latest version left it, and its documents,
-    /// for a person to read.
     pub fn brief(&self, id: &WorkId) -> Result<workit_protocol::Brief, Error> {
         let (revision, text) = self.text(id)?;
         let documents = self.documents(id)?.into_iter().map(|document| workit_protocol::Document { name: document.name.to_string(), text: document.text });
@@ -377,8 +350,6 @@ impl Workit {
         Ok(sandbox.clone())
     }
 
-    /// Gives the Work's agent the text: typed in if it runs, its first
-    /// message if not.
     fn tell(&mut self, work: WorkId, text: &str) -> Result<(), Error> {
         match self.load()?.agent_in(&work.workspace()) {
             Some((sandbox, agent)) if agent.is_running => self.poke(sandbox, text),
@@ -390,15 +361,12 @@ impl Workit {
         self.request(Action::Stop(work))
     }
 
-    /// Opens a person's shell in the Work's workspace and returns its sandbox.
     pub fn open_shell(&mut self, id: WorkId) -> Result<SandboxId, Error> {
         let sandbox = SandboxId::new();
         self.request(Action::OpenShell { sandbox: sandbox.clone(), work: id })?;
         Ok(sandbox)
     }
 
-    /// The sandbox's screen, its terminal resized to the viewer's first,
-    /// and what its program did after `since`. A person sees its agent.
     pub fn screen(&mut self, sandbox: &SandboxId, cols: u16, rows: u16, since: Option<u64>) -> Result<View, Error> {
         let terminal = self.terminal(sandbox).ok_or(refused!("sandbox {sandbox} is not open"))?;
         terminal.handle.resize(cols, rows);
@@ -407,7 +375,6 @@ impl Workit {
         Ok(view)
     }
 
-    /// A person attends to the sandbox's agent: its Work's news is checked.
     pub fn attend(&mut self, sandbox: &SandboxId) -> Result<(), Error> {
         if self.store.has_news(sandbox)? {
             self.request(Action::Attend(sandbox.clone()))?;
@@ -415,24 +382,18 @@ impl Workit {
         Ok(())
     }
 
-    /// The sandbox's program ended a turn.
     pub fn turn_ended(&mut self, sandbox: SandboxId) -> Result<(), Error> {
         self.request(Action::TurnEnded { sandbox, at: Timestamp::now() })
     }
 
-    /// The sandbox a process runs in; none for a process outside them all,
-    /// a person's.
     pub fn sandbox_of(&self, pid: u32) -> Option<SandboxId> {
         self.sandboxes.holding(pid)
     }
 
-    /// The sandbox's screen, read without counting as a person seeing it.
     pub fn peek(&self, sandbox: &SandboxId) -> Result<Frame, Error> {
         self.terminal(sandbox).ok_or(refused!("sandbox {sandbox} is not open"))?.handle.peek()
     }
 
-    /// Pokes the sandbox with a message that names who sent it first, so an
-    /// agent can answer with a poke of its own.
     pub fn pass_on(&self, sender: Option<SandboxId>, sandbox: &SandboxId, message: &str) -> Result<(), Error> {
         let sender = sender.map_or("outside".into(), |sender| sender.to_string());
         self.poke(sandbox, &format!("# workit poke from {sender}\n\n{message}"))?;
@@ -440,8 +401,6 @@ impl Workit {
         Ok(())
     }
 
-    /// Pastes the text into the sandbox's program and presses Enter: an agent
-    /// reads it, a shell runs it.
     pub fn poke(&self, sandbox: &SandboxId, text: &str) -> Result<(), Error> {
         let terminal = self.terminal(sandbox).ok_or(refused!("sandbox {sandbox} is not open"))?;
         if !terminal.handle.paste(text)? {
@@ -464,19 +423,14 @@ impl Workit {
         self.sandboxes.terminal(sandbox)
     }
 
-    /// The open sandboxes' terminals, for the connections to reach directly.
     pub fn terminals(&self) -> sandbox::Terminals {
         self.sandboxes.reachable()
     }
 
-    /// Where clients' requests and the ends of the server's own work go, for
-    /// the event loop thread to take one at a time.
     pub fn inbox(&self) -> Sender<Event> {
         self.inbox.clone()
     }
 
-    /// The next event, waiting for it at most `patience`, or for ever.
-    /// While it waits, the server starts the work that falls due.
     pub fn next(&mut self, patience: Option<Duration>) -> Option<Event> {
         let deadline = patience.map(|patience| Instant::now() + patience);
         loop {
@@ -510,8 +464,6 @@ impl Workit {
         }
     }
 
-    /// Links the pull requests found on Works' branches, keeps what the
-    /// threads seen are now, and carries out what the core makes of it.
     pub fn take_in(&mut self, seen: watch::Seen) -> Result<(), Error> {
         for failure in &seen.failed {
             crate::log!("looking at a forge: {failure}");
@@ -545,20 +497,15 @@ impl Workit {
         Ok(())
     }
 
-    /// Marks the Work done for its threads, refused while its workspace holds
-    /// uncommitted changes or its agent runs.
     fn finish(&mut self, id: &WorkId) -> Result<(), Error> {
         self.check_committed(id)?;
         self.request(Action::Finish { id: id.clone(), at: Timestamp::now() })
     }
 
-    /// A person took the Work out of the Inbox.
     pub fn dismiss(&mut self, work: WorkId) -> Result<(), Error> {
         self.request(Action::Dismiss(work))
     }
 
-    /// The Work watches the issue or pull request at `url` from now on, and
-    /// it is looked at soon. Returns its thread.
     pub fn watch(&mut self, work: WorkId, url: &str) -> Result<Url, Error> {
         let thread = watch::thread(url)?;
         self.request(Action::Link { work, thread: thread.clone() })?;
@@ -571,7 +518,6 @@ impl Workit {
         self.request(Action::Unlink { work, thread })
     }
 
-    /// What changed on the threads the Work watches, oldest first.
     pub fn changes(&self, work: &WorkId) -> Result<Vec<Seen>, Error> {
         self.store.changes(work)
     }
@@ -591,8 +537,6 @@ fn fresh() -> Fresh {
     Fresh::on(Harness::DEFAULT.own_account())
 }
 
-/// The issues and pull requests the Work watches, as last seen; an address
-/// the forge would not read is left out.
 fn threads(state: &State, id: &WorkId) -> Vec<workit_protocol::Thread> {
     let watched = state.links.iter().filter(|(work, _)| work == id).map(|(_, url)| url);
     let read = watched.filter_map(|url| Some((url, url.to_string().parse::<workit_forge::Thread>().ok()?)));
@@ -620,13 +564,11 @@ fn project_named(state: &State, name: &str) -> Result<ProjectId, Refused> {
     state.project_named(&name).ok_or(refused!("no project named {name}"))
 }
 
-/// Replaces the Work's relations of one kind.
 fn set_relations(work: &mut Work, kind: RelationKind, ids: Vec<WorkId>) {
     work.relations.retain(|existing| existing.kind() != kind);
     work.relations.extend(ids.into_iter().map(|id| kind.to(id)));
 }
 
-/// The Works the Work points to with this kind of relation.
 fn targets(work: &Work, kind: RelationKind) -> Vec<WorkId> {
     work.relations.iter().filter(|relation| relation.kind() == kind).map(|relation| relation.target().clone()).collect()
 }

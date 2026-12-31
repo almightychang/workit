@@ -46,7 +46,6 @@ fn main() -> ExitCode {
     }
 }
 
-/// workit's folder among the user's data.
 fn home() -> Result<PathBuf, Box<dyn Error>> {
     let data = match env::var_os("XDG_DATA_HOME") {
         Some(data) if !data.is_empty() => PathBuf::from(data),
@@ -60,7 +59,6 @@ fn account_store(home: &Path) -> Result<AccountStore, Box<dyn Error>> {
     Ok(AccountStore { user_home, folder: home.join("accounts"), programs: PathBuf::new() })
 }
 
-/// Runs the server, which answers every client.
 fn serve(home: PathBuf) -> Result<(), Box<dyn Error>> {
     let shell = env::var("SHELL").unwrap_or_else(|_| "/bin/sh".into());
     let programs = Programs { shell: vec![shell], accounts: account_store(&home)? };
