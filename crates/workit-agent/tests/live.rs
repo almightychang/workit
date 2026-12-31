@@ -158,3 +158,14 @@ fn codex_commits_in_a_workspace_by_itself() {
     assert!(!events.iter().any(|event| matches!(event, Event::Ask { .. })), "{events:?}");
     assert_eq!(git(&workspace, &["log", "-1", "--format=%s"]).trim(), "made");
 }
+
+#[test]
+#[ignore = "runs the programs installed here"]
+fn the_accounts_signed_in_here_have_an_identity_and_limits() {
+    let folder = workdir();
+    for harness in Harness::ALL {
+        let account = store(folder.path()).read().own(harness).clone();
+        assert!(account.identity().unwrap().is_some_and(|who| who.contains('@')), "{harness} has no email");
+        assert!(account.limits().unwrap().is_some_and(|limits| !limits.is_empty()), "{harness} has no limits");
+    }
+}

@@ -63,7 +63,7 @@ impl Connector {
     pub fn connect(self, mut command: Command, events: Sender<Event>) -> io::Result<Connection> {
         let mut program = command.stdin(Stdio::piped()).stdout(Stdio::piped()).spawn()?;
         let input = program.stdin.take().expect("its stdin is piped");
-        let mut output = Output { lines: BufReader::new(program.stdout.take().expect("its stdout is piped")).lines() };
+        let mut output = Output::new(program.stdout.take().expect("its stdout is piped"));
         let mut client = Client { protocol: self.protocol, input: Some(input), in_turn: false };
         let mut connection = match client.open(&mut output) {
             Ok((session, early)) => {
@@ -123,7 +123,7 @@ impl Drop for Connection {
     }
 }
 
-fn end(program: &mut Child) {
+pub(crate) fn end(program: &mut Child) {
     let _ = program.kill();
     let _ = program.wait();
 }
@@ -180,8 +180,14 @@ impl Client {
     }
 }
 
-struct Output {
+pub(crate) struct Output {
     lines: io::Lines<BufReader<ChildStdout>>,
+}
+
+impl Output {
+    pub fn new(stdout: ChildStdout) -> Output {
+        Output { lines: BufReader::new(stdout).lines() }
+    }
 }
 
 impl Iterator for Output {

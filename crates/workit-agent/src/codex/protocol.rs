@@ -19,6 +19,10 @@ pub struct Request {
     pub params: Value,
 }
 
+pub fn client() -> Value {
+    json!({"clientInfo": {"name": "workit", "version": env!("CARGO_PKG_VERSION")}})
+}
+
 enum Purpose {
     Initialize,
     Open,
@@ -93,9 +97,8 @@ impl AppServer {
 
 impl Protocol for AppServer {
     fn open(&mut self) -> Vec<Value> {
-        let client = json!({"clientInfo": {"name": "workit", "version": env!("CARGO_PKG_VERSION")}});
         let (method, params) = (self.opening.method, self.opening.params.clone());
-        vec![self.request(Purpose::Initialize, "initialize", client), json!({"method": "initialized"}), self.request(Purpose::Open, method, params)]
+        vec![self.request(Purpose::Initialize, "initialize", client()), json!({"method": "initialized"}), self.request(Purpose::Open, method, params)]
     }
 
     fn send(&mut self, text: &str) -> Vec<Value> {

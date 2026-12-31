@@ -1,13 +1,13 @@
 use std::fs;
 use std::io;
 use std::path::Path;
-use std::process::Output;
 
 use serde_json::json;
 use workit_core::{Refused, SessionId, refused};
 
-use crate::{Account, Adapter, Agent, Connector, Opening};
+use crate::{Account, Adapter, Agent, Connector, Limit, Opening};
 
+mod account;
 pub(crate) mod protocol;
 
 pub(crate) struct Codex;
@@ -33,13 +33,12 @@ impl Adapter for Codex {
         &["login"]
     }
 
-    fn login_status(&self) -> &'static [&'static str] {
-        &["login", "status"]
+    fn identity(&self, account: &Account) -> io::Result<Option<String>> {
+        account::identity(account)
     }
 
-    fn signed_in_as(&self, answer: Output) -> io::Result<Option<String>> {
-        let output = [answer.stdout, answer.stderr].concat();
-        Ok(answer.status.success().then(|| String::from_utf8_lossy(&output).trim().to_owned()))
+    fn limits(&self, account: &Account) -> io::Result<Option<Vec<Limit>>> {
+        account::limits(account)
     }
 
     fn agent(&self, account: Account, session: SessionId) -> Box<dyn Agent> {

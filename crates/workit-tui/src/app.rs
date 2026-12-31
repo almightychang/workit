@@ -4,7 +4,7 @@ use std::time::{Duration, Instant};
 
 use workit_core::work::Status;
 use workit_core::{SandboxId, WorkId};
-use workit_protocol::{Agent, Ask, Brief, Document, Edit, Event, Frame, Key, KeyModifiers, Limit, Line, Mouse, MouseAction, MouseButton, Need, Overview, ProgramStatus, Reply, Report};
+use workit_protocol::{AccountLimits, Agent, Ask, Brief, Document, Edit, Event, Frame, Key, KeyModifiers, Line, Mouse, MouseAction, MouseButton, Need, Overview, ProgramStatus, Reply, Report};
 
 use ratatui::crossterm::event::KeyCode;
 
@@ -185,7 +185,7 @@ impl Interaction {
 pub struct App {
     pub lines: Vec<Line>,
     pub desk: Option<Agent>,
-    pub limits: Option<Vec<Limit>>,
+    pub limits: Vec<AccountLimits>,
     desk_asked: bool,
     pub tab: Tab,
     pub cursor: Cursor,
@@ -753,7 +753,7 @@ pub(crate) mod tests {
         app.lines = [("a", 1), ("b", 2), ("c", 3), ("d", 4)].map(|(id, ago)| line(id, Status::Processing, Some((ProgramStatus::Done, ago)))).into();
         let leave = |app: &mut App, work: &str| {
             let works = app.lines.iter().cloned().map(|line| if line.id == work { Line { inbox: None, ..line } } else { line }).collect();
-            app.receive(Ask::Overview, Reply::Overview(Overview { desk: None, works, limits: None }));
+            app.receive(Ask::Overview, Reply::Overview(Overview { desk: None, works, limits: Vec::new() }));
             app.cursor.selected.clone()
         };
         app.update(Input::Down);
@@ -764,7 +764,7 @@ pub(crate) mod tests {
 
         let news = app.lines.iter_mut().find(|line| line.id == "a").unwrap();
         news.inbox.as_mut().unwrap().ago = 9;
-        app.receive(Ask::Overview, Reply::Overview(Overview { desk: None, works: app.lines.clone(), limits: None }));
+        app.receive(Ask::Overview, Reply::Overview(Overview { desk: None, works: app.lines.clone(), limits: Vec::new() }));
         assert_eq!(app.cursor.selected.as_ref().map(WorkId::as_str), Some("c"), "a Work still there keeps the cursor as the list reorders");
     }
 
@@ -867,7 +867,7 @@ pub(crate) mod tests {
         assert_eq!(app.update(Input::Pick(-1)), [], "the cursor stops at the top");
         assert_eq!(app.update(Input::Pick(10)), [Effect::Ask(Ask::Brief { work: "long".into() })], "past History into Dependencies, stopping at the bottom");
 
-        let mut overview = Overview { desk: None, works: app.lines.clone(), limits: None };
+        let mut overview = Overview { desk: None, works: app.lines.clone(), limits: Vec::new() };
         overview.works.iter_mut().for_each(|line| line.blocked_by.clear());
         app.receive(Ask::Overview, Reply::Overview(overview));
         assert_eq!(picked(&app).as_ref().map(WorkId::as_str), Some("later"), "the graph shrank under the cursor");
@@ -1025,8 +1025,8 @@ pub(crate) mod tests {
         let mut app = app();
         let agent = || Agent { sandbox: "x-desk".into(), account: "claude".parse().unwrap(), running: 0, status: None };
         let works = app.lines.clone();
-        let stopped = || Overview { desk: None, works: works.clone(), limits: None };
-        let running = || Overview { desk: Some(agent()), works: works.clone(), limits: None };
+        let stopped = || Overview { desk: None, works: works.clone(), limits: Vec::new() };
+        let running = || Overview { desk: Some(agent()), works: works.clone(), limits: Vec::new() };
 
         assert_eq!(app.receive(Ask::Overview, Reply::Overview(stopped())), [Effect::Ask(Ask::LaunchDesk)]);
         assert_eq!(app.receive(Ask::Overview, Reply::Overview(stopped())), [], "not again while the first start is on its way");
@@ -1041,7 +1041,7 @@ pub(crate) mod tests {
     fn before_the_first_work_space_turns_the_pages_then_opens_the_desk() {
         let mut app = App::default();
         let desk = Agent { sandbox: "x-desk".into(), account: "claude".parse().unwrap(), running: 0, status: None };
-        app.receive(Ask::Overview, Reply::Overview(Overview { desk: Some(desk), works: Vec::new(), limits: None }));
+        app.receive(Ask::Overview, Reply::Overview(Overview { desk: Some(desk), works: Vec::new(), limits: Vec::new() }));
         assert_eq!(app.page, Some(Page::Work));
 
         app.update(Input::Back);
@@ -1057,7 +1057,7 @@ pub(crate) mod tests {
 
         app.update(Input::Leave);
         assert_eq!(app.page, Some(Page::Start), "coming back finds the page it left");
-        app.receive(Ask::Overview, Reply::Overview(Overview { desk: None, works: vec![line("first", Status::Inbound, None)], limits: None }));
+        app.receive(Ask::Overview, Reply::Overview(Overview { desk: None, works: vec![line("first", Status::Inbound, None)], limits: Vec::new() }));
         assert_eq!(app.page, None, "the first Work ends the pages");
     }
 
@@ -1165,7 +1165,7 @@ pub(crate) mod tests {
         assert!(app.interaction().unwrap().screen.is_some());
 
         app.receive(Ask::Launch { work: "todo".into(), account: None }, Reply::Refused("refused".into()));
-        app.receive(Ask::Overview, Reply::Overview(Overview { desk: None, works: app.lines.clone(), limits: None }));
+        app.receive(Ask::Overview, Reply::Overview(Overview { desk: None, works: app.lines.clone(), limits: Vec::new() }));
         assert_eq!(app.notice.as_deref(), Some("refused"), "only a person's input clears it");
     }
 
@@ -1202,7 +1202,7 @@ pub(crate) mod tests {
             app.update(Input::Click { work: "todo".into(), at: Instant::now(), on_row: true });
             app.update(Input::Drop(Some(Status::Processing)))
         };
-        let before = Overview { desk: None, works: app.lines.clone(), limits: None };
+        let before = Overview { desk: None, works: app.lines.clone(), limits: Vec::new() };
         let after = Overview { works: app.lines.iter().cloned().map(|line| if line.id == "todo" { Line { status: Status::Processing, ..line } } else { line }).collect(), ..before.clone() };
 
         drag(&mut app);

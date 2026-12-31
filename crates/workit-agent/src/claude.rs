@@ -1,7 +1,6 @@
 use std::fs;
 use std::io;
 use std::path::PathBuf;
-use std::process::Output;
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -9,8 +8,9 @@ use serde_json::Value;
 use workit_core::{Refused, SessionId};
 
 use crate::account::Home;
-use crate::{Account, Adapter, Agent, Connector, Opening};
+use crate::{Account, Adapter, Agent, Connector, Limit, Opening};
 
+mod account;
 pub(crate) mod protocol;
 
 const LOCK_PATIENCE: Duration = Duration::from_secs(5);
@@ -73,14 +73,12 @@ impl Adapter for Claude {
         &["auth", "login"]
     }
 
-    fn login_status(&self) -> &'static [&'static str] {
-        &["auth", "status", "--json"]
+    fn identity(&self, account: &Account) -> io::Result<Option<String>> {
+        account::identity(account)
     }
 
-    fn signed_in_as(&self, answer: Output) -> io::Result<Option<String>> {
-        let answer: Value = serde_json::from_slice(&answer.stdout)?;
-        let who = ["email", "orgName"].into_iter().filter_map(|field| answer[field].as_str()).collect::<Vec<_>>().join(", ");
-        Ok((answer["loggedIn"] == true).then_some(who))
+    fn limits(&self, account: &Account) -> io::Result<Option<Vec<Limit>>> {
+        account::limits(account)
     }
 
     fn writes(&self, home: &Home) -> Vec<PathBuf> {

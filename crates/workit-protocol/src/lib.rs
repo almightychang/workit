@@ -184,6 +184,12 @@ pub enum Reply {
 pub struct Overview {
     pub desk: Option<Agent>,
     pub works: Vec<Line>,
+    pub limits: Vec<AccountLimits>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AccountLimits {
+    pub account: AccountName,
     pub limits: Option<Vec<Limit>>,
 }
 

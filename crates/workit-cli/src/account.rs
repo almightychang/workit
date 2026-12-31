@@ -40,7 +40,7 @@ pub fn report(store: &AccountStore) -> String {
 fn line(account: &Account) -> String {
     let name = &account.name;
     let named = if account.is_own() { name.to_string() } else { format!("{name} ({})", account.program) };
-    match account.signed_in() {
+    match account.identity() {
         Ok(Some(who)) => format!("✓ {named} — {who}"),
         Ok(None) => format!("✗ {named} — sign in with `{BIN} login {name}`"),
         Err(error) => format!("✗ {named} — {error}; {}", account.install_hint()),
