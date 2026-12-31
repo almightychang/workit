@@ -182,7 +182,7 @@ fn what_an_agents_last_run_did_is_not_taken_for_its_next_runs() {
         let sandbox = workit.launch(id.clone(), None).unwrap();
         workit.input(&sandbox, command.into()).unwrap();
         let ended = loop {
-            match workit.next(Some(PATIENCE)).expect("the program is heard") {
+            match workit.next(Some(PATIENCE)).expect("the program ends its turn or exits") {
                 workit_server::Event::Ended(ended) if is_last(&ended) => break ended,
                 _ => {}
             }
@@ -382,7 +382,7 @@ fn a_sandbox_reaches_the_socket_its_server_makes_later_even_with_the_home_under_
     let (dir, home) = (workdir(), tempfile::tempdir_in("/tmp").unwrap());
     let mut workit = start_at(&dir, home.path().to_owned());
     let sandbox = workit.launch_desk().unwrap();
-    wait_for_screen(&workit, &sandbox, "You are the Desk");
+    wait_for_screen(&workit, &sandbox, "ready>");
     let socket = workit_protocol::socket(home.path());
     let _server = std::os::unix::net::UnixListener::bind(&socket).unwrap();
     workit.input(&sandbox, format!("test -S {} && touch reached\n", socket.display()).into_bytes()).unwrap();
@@ -396,11 +396,11 @@ fn the_mouse_reaches_a_program_only_once_it_asks_for_the_mouse() {
     let click = Mouse { action: MouseAction::Press, button: Some(MouseButton::Left), col: 2, row: 3 };
     workit.send(&sandbox, Input::Mouse(click)).unwrap();
     assert!(!workit.screen(&sandbox, 80, 24, None).unwrap().frame.mouse, "a screen says the mouse is free for a person's selection");
-    let asks_and_reads = "stty raw -echo; printf '\\033[?1000h\\033[?1006h'; dd bs=1 count=9 of=heard 2>/dev/null\n";
+    let asks_and_reads = "stty raw -echo; printf '\\033[?1000h\\033[?1006h'; dd bs=1 count=9 of=received 2>/dev/null\n";
     workit.input(&sandbox, asks_and_reads.as_bytes().to_vec()).unwrap();
 
-    let heard = dir.path().join("home/desk/heard");
-    let read = || std::fs::read(&heard).unwrap_or_default();
+    let received = dir.path().join("home/desk/received");
+    let read = || std::fs::read(&received).unwrap_or_default();
     assert!(eventually(|| workit.send(&sandbox, Input::Mouse(click)).is_ok() && read().len() == 9), "{}", screen_text(&workit, &sandbox));
     assert_eq!(read(), b"\x1b[<0;3;4M", "a left press at the third column of the fourth row, in SGR");
     assert!(workit.screen(&sandbox, 80, 24, None).unwrap().frame.mouse, "and then that the program reads it");
@@ -436,10 +436,10 @@ fn a_poke_is_pasted_whole_and_sent_only_to_a_program_that_takes_pastes() {
     let (workit, sandbox) = shell(&dir);
     assert!(workit.poke(&sandbox, "echo typed").is_err(), "a program that never turned on bracketed paste takes no poke");
 
-    let takes_pastes = "stty raw -echo; printf '\\033[?2004h'; dd bs=1 count=22 of=heard 2>/dev/null\n";
+    let takes_pastes = "stty raw -echo; printf '\\033[?2004h'; dd bs=1 count=22 of=received 2>/dev/null\n";
     workit.input(&sandbox, takes_pastes.as_bytes().to_vec()).unwrap();
-    let heard = dir.path().join("home/desk/heard");
-    let read = || std::fs::read(&heard).unwrap_or_default();
+    let received = dir.path().join("home/desk/received");
+    let read = || std::fs::read(&received).unwrap_or_default();
     assert!(eventually(|| workit.poke(&sandbox, "a\n\x1b[201~b").is_ok()), "{}", screen_text(&workit, &sandbox));
     assert!(eventually(|| read().len() == 22));
     assert_eq!(read(), b"\x1b[200~a\n [201~b\x1b[201~\r", "one paste, its escape blanked so it cannot end the paste early, then Enter");
@@ -533,13 +533,13 @@ fn the_wheel_scrolls_back_through_what_left_the_screen_and_typing_returns() {
     assert!(eventually(|| view(&mut workit, &sandbox, None).frame.scrolled == 0));
 }
 
-fn heard(dir: &TempDir, workit: &Workit, sandbox: &SandboxId, modes: &str, input: Input, count: usize) -> Vec<u8> {
-    let heard = dir.path().join("home/desk/heard");
-    let _ = std::fs::remove_file(&heard);
-    run(workit, sandbox, &format!("stty raw -echo; printf '{modes}'; dd bs=1 count={count} of=heard 2>/dev/null; stty sane"));
+fn received(dir: &TempDir, workit: &Workit, sandbox: &SandboxId, modes: &str, input: Input, count: usize) -> Vec<u8> {
+    let received = dir.path().join("home/desk/received");
+    let _ = std::fs::remove_file(&received);
+    run(workit, sandbox, &format!("stty raw -echo; printf '{modes}'; dd bs=1 count={count} of=received 2>/dev/null; stty sane"));
     std::thread::sleep(Duration::from_millis(300));
     workit.send(sandbox, input).unwrap();
-    let read = || std::fs::read(&heard).unwrap_or_default();
+    let read = || std::fs::read(&received).unwrap_or_default();
     eventually(|| read().len() == count);
     read()
 }
@@ -557,7 +557,7 @@ fn what_a_person_does_reaches_the_program_as_it_asked_for_it() {
         ("an image", "\\033[?2004h", Input::Image { bytes: b"png".to_vec(), kind: ImageKind::Png }, b"\x1b[200~/tmp/workit-paste-1.png\x1b[201~"),
     ];
     for (what, modes, input, expected) in cases {
-        assert_eq!(heard(&dir, &workit, &sandbox, modes, input, expected.len()), expected, "{what}");
+        assert_eq!(received(&dir, &workit, &sandbox, modes, input, expected.len()), expected, "{what}");
         run(&workit, &sandbox, "printf '\\033[<u\\033[?2004l'");
     }
     run(&workit, &sandbox, "cp /tmp/workit-paste-1.png pasted");
