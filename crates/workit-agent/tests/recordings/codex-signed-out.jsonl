@@ -1,0 +1,21 @@
+> {"id":1,"method":"initialize","params":{"clientInfo":{"name":"workit","version":"0.1.0"}}}
+> {"method":"initialized"}
+> {"id":2,"method":"thread/start","params":{"approvalPolicy":"on-request","approvalsReviewer":"auto_review","config":{"sandbox_workspace_write":{"writable_roots":[]}},"cwd":"/w","developerInstructions":"Do exactly what is asked, and answer in one short sentence.","sandbox":"workspace-write"}}
+< {"id":1,"result":{}}
+< {"id":2,"result":{"thread":{"id":"01a2c60a-8863-7960-9fdb-e64a466e5669"}}}
+> {"id":3,"method":"turn/start","params":{"input":[{"text":"hi","type":"text"}],"threadId":"01a2c60a-8863-7960-9fdb-e64a466e5669"}}
+< {"id":3,"result":{"turn":{"id":"01a2c60a-886d-70a0-a944-f8e3cbdbf501"}}}
+< {"method":"turn/started","params":{"threadId":"01a2c60a-8863-7960-9fdb-e64a466e5669","turn":{"error":null,"id":"01a2c60a-886d-70a0-a944-f8e3cbdbf501","status":"inProgress"}}}
+< {"method":"item/started","params":{"item":{"id":"01a2c60a-8895-78d2-8b5a-5676acc5003d","type":"userMessage"},"threadId":"01a2c60a-8863-7960-9fdb-e64a466e5669"}}
+< {"method":"item/completed","params":{"item":{"id":"01a2c60a-8895-78d2-8b5a-5676acc5003d","type":"userMessage"},"threadId":"01a2c60a-8863-7960-9fdb-e64a466e5669"}}
+< {"method":"error","params":{"threadId":"01a2c60a-8863-7960-9fdb-e64a466e5669","willRetry":true}}
+< {"method":"error","params":{"threadId":"01a2c60a-8863-7960-9fdb-e64a466e5669","willRetry":true}}
+< {"method":"error","params":{"threadId":"01a2c60a-8863-7960-9fdb-e64a466e5669","willRetry":true}}
+< {"method":"error","params":{"threadId":"01a2c60a-8863-7960-9fdb-e64a466e5669","willRetry":true}}
+< {"method":"error","params":{"threadId":"01a2c60a-8863-7960-9fdb-e64a466e5669","willRetry":true}}
+< {"method":"error","params":{"threadId":"01a2c60a-8863-7960-9fdb-e64a466e5669","willRetry":true}}
+< {"method":"error","params":{"threadId":"01a2c60a-8863-7960-9fdb-e64a466e5669","willRetry":true}}
+< {"method":"error","params":{"threadId":"01a2c60a-8863-7960-9fdb-e64a466e5669","willRetry":true}}
+< {"method":"error","params":{"threadId":"01a2c60a-8863-7960-9fdb-e64a466e5669","willRetry":true}}
+< {"method":"error","params":{"threadId":"01a2c60a-8863-7960-9fdb-e64a466e5669","willRetry":false}}
+< {"method":"turn/completed","params":{"threadId":"01a2c60a-8863-7960-9fdb-e64a466e5669","turn":{"error":{"additionalDetails":null,"codexErrorInfo":{"httpConnectionFailed":{"httpStatusCode":401}},"message":"unexpected status 401 Unauthorized: Missing bearer or basic authentication in header, url: https://api.openai.com/v1/responses, cf-ray: a71fa26a7a5dc093-ICN, request id: req_efe76e6baf6a4e1087cb6f0d12bec7fe","misalignment":null},"id":"01a2c60a-886d-70a0-a944-f8e3cbdbf501","status":"failed"}}}

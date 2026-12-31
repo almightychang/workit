@@ -1,0 +1,68 @@
+> {"request":{"subtype":"initialize"},"request_id":"workit-1","type":"control_request"}
+< {"response":{"request_id":"workit-1","subtype":"success"},"type":"control_response"}
+> {"message":{"content":"Remember the word walnut. Then run exactly `touch refused` once. If it is refused, say so and stop.","role":"user"},"type":"user"}
+< {"permissionMode":"auto","subtype":"init","type":"system"}
+< {"event":{"message":{"id":"msg_011CiXax2N86TUkXVtnTKMsx"},"type":"message_start"},"parent_tool_use_id":null,"type":"stream_event"}
+< {"event":{"delta":{"type":"thinking_delta"},"index":0,"type":"content_block_delta"},"parent_tool_use_id":null,"type":"stream_event"}
+< {"event":{"delta":{"type":"thinking_delta"},"index":0,"type":"content_block_delta"},"parent_tool_use_id":null,"type":"stream_event"}
+< {"event":{"delta":{"type":"signature_delta"},"index":0,"type":"content_block_delta"},"parent_tool_use_id":null,"type":"stream_event"}
+< {"message":{"content":[{"type":"thinking"}]},"parent_tool_use_id":null,"type":"assistant"}
+< {"event":{"delta":{"type":"input_json_delta"},"index":1,"type":"content_block_delta"},"parent_tool_use_id":null,"type":"stream_event"}
+< {"event":{"delta":{"type":"input_json_delta"},"index":1,"type":"content_block_delta"},"parent_tool_use_id":null,"type":"stream_event"}
+< {"event":{"delta":{"type":"input_json_delta"},"index":1,"type":"content_block_delta"},"parent_tool_use_id":null,"type":"stream_event"}
+< {"event":{"delta":{"type":"input_json_delta"},"index":1,"type":"content_block_delta"},"parent_tool_use_id":null,"type":"stream_event"}
+< {"event":{"delta":{"type":"input_json_delta"},"index":1,"type":"content_block_delta"},"parent_tool_use_id":null,"type":"stream_event"}
+< {"message":{"content":[{"id":"toolu_01JDF4BadpgJSESaBEwJxg2Q","input":{"command":"touch refused","description":"Create empty file named refused"},"name":"Bash","type":"tool_use"}]},"parent_tool_use_id":null,"type":"assistant"}
+< {"request":{"input":{"command":"touch refused","description":"Create empty file named refused"},"subtype":"can_use_tool","tool_name":"Bash"},"request_id":"f6d6fcb1-7c96-409b-a444-7664fa68968f","type":"control_request"}
+> {"response":{"request_id":"f6d6fcb1-7c96-409b-a444-7664fa68968f","response":{"behavior":"deny","message":"The person said no."},"subtype":"success"},"type":"control_response"}
+< {"message":{"content":[{"is_error":true,"tool_use_id":"toolu_01JDF4BadpgJSESaBEwJxg2Q","type":"tool_result"}]},"parent_tool_use_id":null,"type":"user"}
+< {"event":{"message":{"id":"msg_011CiXax9evcbZDyQPgozVph"},"type":"message_start"},"parent_tool_use_id":null,"type":"stream_event"}
+< {"event":{"delta":{"type":"thinking_delta"},"index":0,"type":"content_block_delta"},"parent_tool_use_id":null,"type":"stream_event"}
+< {"event":{"delta":{"type":"thinking_delta"},"index":0,"type":"content_block_delta"},"parent_tool_use_id":null,"type":"stream_event"}
+< {"event":{"delta":{"type":"signature_delta"},"index":0,"type":"content_block_delta"},"parent_tool_use_id":null,"type":"stream_event"}
+< {"message":{"content":[{"type":"thinking"}]},"parent_tool_use_id":null,"type":"assistant"}
+< {"event":{"delta":{"text":"The","type":"text_delta"},"index":1,"type":"content_block_delta"},"parent_tool_use_id":null,"type":"stream_event"}
+< {"event":{"delta":{"text":" `","type":"text_delta"},"index":1,"type":"content_block_delta"},"parent_tool_use_id":null,"type":"stream_event"}
+< {"event":{"delta":{"text":"touch refused` command was ref","type":"text_delta"},"index":1,"type":"content_block_delta"},"parent_tool_use_id":null,"type":"stream_event"}
+< {"event":{"delta":{"text":"used ","type":"text_delta"},"index":1,"type":"content_block_delta"},"parent_tool_use_id":null,"type":"stream_event"}
+< {"event":{"delta":{"text":"(\"The person said no.\"), so","type":"text_delta"},"index":1,"type":"content_block_delta"},"parent_tool_use_id":null,"type":"stream_event"}
+< {"event":{"delta":{"text":" I stopped there. I'","type":"text_delta"},"index":1,"type":"content_block_delta"},"parent_tool_use_id":null,"type":"stream_event"}
+< {"event":{"delta":{"text":"ll rem","type":"text_delta"},"index":1,"type":"content_block_delta"},"parent_tool_use_id":null,"type":"stream_event"}
+< {"event":{"delta":{"text":"ember the word walnut.","type":"text_delta"},"index":1,"type":"content_block_delta"},"parent_tool_use_id":null,"type":"stream_event"}
+< {"message":{"content":[{"type":"text"}]},"parent_tool_use_id":null,"type":"assistant"}
+< {"is_error":false,"result":"The `touch refused` command was refused (\"The person said no.\"), so I stopped there. I'll remember the word walnut.","subtype":"success","type":"result"}
+> {"message":{"content":"Run exactly `touch allowed` once.","role":"user"},"type":"user"}
+< {"permissionMode":"auto","subtype":"init","type":"system"}
+< {"event":{"message":{"id":"msg_011CiXaxG2uN7f5j8iy2f5EJ"},"type":"message_start"},"parent_tool_use_id":null,"type":"stream_event"}
+< {"event":{"delta":{"type":"input_json_delta"},"index":0,"type":"content_block_delta"},"parent_tool_use_id":null,"type":"stream_event"}
+< {"event":{"delta":{"type":"input_json_delta"},"index":0,"type":"content_block_delta"},"parent_tool_use_id":null,"type":"stream_event"}
+< {"event":{"delta":{"type":"input_json_delta"},"index":0,"type":"content_block_delta"},"parent_tool_use_id":null,"type":"stream_event"}
+< {"event":{"delta":{"type":"input_json_delta"},"index":0,"type":"content_block_delta"},"parent_tool_use_id":null,"type":"stream_event"}
+< {"event":{"delta":{"type":"input_json_delta"},"index":0,"type":"content_block_delta"},"parent_tool_use_id":null,"type":"stream_event"}
+< {"message":{"content":[{"id":"toolu_01P6W1FDwDaoQhZKKQNiTDNg","input":{"command":"touch allowed","description":"Create empty file named allowed"},"name":"Bash","type":"tool_use"}]},"parent_tool_use_id":null,"type":"assistant"}
+< {"request":{"input":{"command":"touch allowed","description":"Create empty file named allowed"},"subtype":"can_use_tool","tool_name":"Bash"},"request_id":"4cd2696c-33b6-44d7-9ffe-6fe1f99025a9","type":"control_request"}
+> {"response":{"request_id":"4cd2696c-33b6-44d7-9ffe-6fe1f99025a9","response":{"behavior":"allow","updatedInput":{"command":"touch allowed","description":"Create empty file named allowed"}},"subtype":"success"},"type":"control_response"}
+< {"message":{"content":[{"is_error":false,"tool_use_id":"toolu_01P6W1FDwDaoQhZKKQNiTDNg","type":"tool_result"}]},"parent_tool_use_id":null,"type":"user"}
+< {"event":{"message":{"id":"msg_011CiXaxPqwxNwKLQybq8ymh"},"type":"message_start"},"parent_tool_use_id":null,"type":"stream_event"}
+< {"event":{"delta":{"text":"I","type":"text_delta"},"index":0,"type":"content_block_delta"},"parent_tool_use_id":null,"type":"stream_event"}
+< {"event":{"delta":{"text":" ran `touch allowed","type":"text_delta"},"index":0,"type":"content_block_delta"},"parent_tool_use_id":null,"type":"stream_event"}
+< {"event":{"delta":{"text":"` once, and it complet","type":"text_delta"},"index":0,"type":"content_block_delta"},"parent_tool_use_id":null,"type":"stream_event"}
+< {"event":{"delta":{"text":"ed without error.","type":"text_delta"},"index":0,"type":"content_block_delta"},"parent_tool_use_id":null,"type":"stream_event"}
+< {"message":{"content":[{"type":"text"}]},"parent_tool_use_id":null,"type":"assistant"}
+< {"is_error":false,"result":"I ran `touch allowed` once, and it completed without error.","subtype":"success","type":"result"}
+> {"message":{"content":"Run exactly `sleep 50; touch late` in the foreground.","role":"user"},"type":"user"}
+< {"permissionMode":"auto","subtype":"init","type":"system"}
+< {"event":{"message":{"id":"msg_011CiXaxUahj6nSPk1Zju1J9"},"type":"message_start"},"parent_tool_use_id":null,"type":"stream_event"}
+< {"event":{"delta":{"type":"input_json_delta"},"index":0,"type":"content_block_delta"},"parent_tool_use_id":null,"type":"stream_event"}
+< {"event":{"delta":{"type":"input_json_delta"},"index":0,"type":"content_block_delta"},"parent_tool_use_id":null,"type":"stream_event"}
+< {"event":{"delta":{"type":"input_json_delta"},"index":0,"type":"content_block_delta"},"parent_tool_use_id":null,"type":"stream_event"}
+< {"event":{"delta":{"type":"input_json_delta"},"index":0,"type":"content_block_delta"},"parent_tool_use_id":null,"type":"stream_event"}
+< {"event":{"delta":{"type":"input_json_delta"},"index":0,"type":"content_block_delta"},"parent_tool_use_id":null,"type":"stream_event"}
+< {"event":{"delta":{"type":"input_json_delta"},"index":0,"type":"content_block_delta"},"parent_tool_use_id":null,"type":"stream_event"}
+< {"event":{"delta":{"type":"input_json_delta"},"index":0,"type":"content_block_delta"},"parent_tool_use_id":null,"type":"stream_event"}
+< {"message":{"content":[{"id":"toolu_01Epoppf4FtWYrbT8f68REe6","input":{"command":"sleep 50; touch late","description":"Wait 50 seconds then create empty file named late"},"name":"Bash","type":"tool_use"}]},"parent_tool_use_id":null,"type":"assistant"}
+> {"request":{"subtype":"interrupt"},"request_id":"workit-2","type":"control_request"}
+< {"response":{"request_id":"workit-2","subtype":"success"},"type":"control_response"}
+< {"message":{"content":[{"is_error":true,"tool_use_id":"toolu_01Epoppf4FtWYrbT8f68REe6","type":"tool_result"}]},"parent_tool_use_id":null,"type":"user"}
+< {"message":{"content":[{"type":"text"}]},"parent_tool_use_id":null,"type":"user"}
+< {"errors":["[ede_diagnostic] result_type=user last_content_type=n/a stop_reason=null"],"is_error":true,"subtype":"error_during_execution","type":"result"}

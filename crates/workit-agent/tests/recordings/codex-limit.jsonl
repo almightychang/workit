@@ -1,0 +1,12 @@
+> {"id":1,"method":"initialize","params":{"clientInfo":{"name":"workit","version":"0.1.0"}}}
+> {"method":"initialized"}
+> {"id":2,"method":"thread/start","params":{"approvalPolicy":"on-request","approvalsReviewer":"auto_review","config":{"sandbox_workspace_write":{"writable_roots":[]}},"cwd":"/w","developerInstructions":"Do exactly what is asked, and answer in one short sentence.","sandbox":"workspace-write"}}
+< {"id":1,"result":{}}
+< {"id":2,"result":{"thread":{"id":"01a2c60a-8765-74d1-bb2d-e64ae46e4b4d"}}}
+> {"id":3,"method":"turn/start","params":{"input":[{"text":"hi","type":"text"}],"threadId":"01a2c60a-8765-74d1-bb2d-e64ae46e4b4d"}}
+< {"id":3,"result":{"turn":{"id":"01a2c60a-8773-74e0-8381-ea2ecbc151c2"}}}
+< {"method":"turn/started","params":{"threadId":"01a2c60a-8765-74d1-bb2d-e64ae46e4b4d","turn":{"error":null,"id":"01a2c60a-8773-74e0-8381-ea2ecbc151c2","status":"inProgress"}}}
+< {"method":"item/started","params":{"item":{"id":"01a2c60a-87c3-7761-a2ec-44401a853450","type":"userMessage"},"threadId":"01a2c60a-8765-74d1-bb2d-e64ae46e4b4d"}}
+< {"method":"item/completed","params":{"item":{"id":"01a2c60a-87c3-7761-a2ec-44401a853450","type":"userMessage"},"threadId":"01a2c60a-8765-74d1-bb2d-e64ae46e4b4d"}}
+< {"method":"error","params":{"threadId":"01a2c60a-8765-74d1-bb2d-e64ae46e4b4d","willRetry":false}}
+< {"method":"turn/completed","params":{"threadId":"01a2c60a-8765-74d1-bb2d-e64ae46e4b4d","turn":{"error":{"additionalDetails":null,"codexErrorInfo":"usageLimitExceeded","message":"You’ve hit your usage limit. Upgrade to Pro (https://chatgpt.com/explore/pro), visit https://chatgpt.com/settings/usage to purchase more credits or try again at Jan 1st, 2100 9:00 AM.","misalignment":null},"id":"01a2c60a-8773-74e0-8381-ea2ecbc151c2","status":"failed"}}}

@@ -1,10 +1,7 @@
-//! What a Work keeps beside its brief and outside its branch: a few small
-//! text files to share, such as a report or what reproduces a finding. The
-//! branch goes out with the change; documents stay. They are text, so the
-//! server keeps them; the core says what one may be and who may write it.
-
 use std::fmt;
 use std::str::FromStr;
+
+use serde::{Deserialize, Serialize};
 
 use crate::work::{self, Actor};
 use crate::{Refused, State, WorkId, refused};
@@ -12,7 +9,6 @@ use crate::{Refused, State, WorkId, refused};
 pub const MOST_BYTES: usize = 128 * 1024;
 pub const MOST_PER_WORK: usize = 32;
 
-/// A file name: letters, digits, `.`, `-` and `_`, not starting with `.`.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Name(String);
 
@@ -34,8 +30,10 @@ impl fmt::Display for Name {
     }
 }
 
-/// A Work's document as others point to it: `<work>/<name>`.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+serde_plain::derive_serialize_from_display!(Name);
+serde_plain::derive_deserialize_from_fromstr!(Name, "a document's name");
+
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub struct Reference {
     pub work: WorkId,
     pub name: Name,
@@ -56,7 +54,6 @@ impl fmt::Display for Reference {
     }
 }
 
-/// The bytes as a document's text: UTF-8, at most `MOST_BYTES` long.
 pub fn text(bytes: Vec<u8>) -> Result<String, Refused> {
     if bytes.len() > MOST_BYTES {
         return Err(refused!("a document holds at most {} KiB; keep only the part that matters", MOST_BYTES / 1024));
@@ -64,7 +61,6 @@ pub fn text(bytes: Vec<u8>) -> Result<String, Refused> {
     String::from_utf8(bytes).map_err(|_| refused!("a document is UTF-8 text"))
 }
 
-/// Keeps the document, a new one only while its Work has room.
 pub fn write(state: &mut State, actor: &Actor, document: Reference) -> Result<(), Refused> {
     check_writer(state, actor, &document.work)?;
     let kept = state.documents.iter().filter(|kept| kept.work == document.work).count();
@@ -83,8 +79,6 @@ pub fn delete(state: &mut State, actor: &Actor, document: &Reference) -> Result<
     }
 }
 
-/// The Work's documents are written as its brief is: not once it is
-/// finished, and while its agent runs only from its own sandboxes.
 fn check_writer(state: &State, actor: &Actor, id: &WorkId) -> Result<(), Refused> {
     if state.is_finished(id) {
         return Err(refused!("{id} is finished; reopen it first"));
@@ -95,7 +89,7 @@ fn check_writer(state: &State, actor: &Actor, id: &WorkId) -> Result<(), Refused
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{Agent, ProjectId, Project, Status, Work};
+    use crate::{Fresh, Project, ProjectId, Status, Work, lifecycle, work};
 
     #[test]
     fn a_reference_is_a_work_and_a_plain_file_name() {
@@ -117,7 +111,7 @@ mod tests {
         let (project, id) = (ProjectId::new(), WorkId::new());
         let mut state = State::default();
         state.projects.insert(project.clone(), Project { name: "repo".parse().unwrap(), url: "url".into() });
-        state.works.insert(id.clone(), Work::new(project));
+        work::create(&mut state, id.clone(), Work::new(project)).unwrap();
         (state, id)
     }
 
@@ -143,11 +137,12 @@ mod tests {
         let (mut state, id) = with_a_work();
         assert!(check_writer(&state, &Actor::Outside, &id).is_ok());
 
-        state.running.insert(Agent::Work(id.clone()), "s1".into());
+        let fresh = Fresh { sandbox: "s1".into(), session: "s".into(), account: "claude".parse().unwrap() };
+        lifecycle::launch(&mut state, &id, None, fresh).unwrap();
         assert!(check_writer(&state, &Actor::Outside, &id).is_err(), "its agent runs");
         assert!(check_writer(&state, &Actor::Inside("s1".into()), &id).is_ok());
 
-        state.running.clear();
+        lifecycle::stop(&mut state, &id).unwrap();
         state.works.get_mut(&id).unwrap().status = Status::Done;
         assert!(check_writer(&state, &Actor::Outside, &id).is_err(), "finished");
         assert!(check_writer(&state, &Actor::Outside, &WorkId::new()).is_err(), "no such Work");

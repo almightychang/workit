@@ -1,50 +1,50 @@
-//! The functional core: what workit knows, and the rules for changing it.
-//! An action changes a `State` or refuses; it does no IO. The server stores
-//! what changed and makes the disk and the sandboxes follow.
-
+pub mod account;
 mod agent;
+pub mod desk;
 pub mod document;
 mod id;
 pub mod inbox;
+pub mod lifecycle;
 pub mod project;
+mod sandbox;
 pub mod watch;
 pub mod work;
-pub mod workspace;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
-pub use agent::{Agent, Program};
-pub use id::{ProjectId, SandboxId, SessionId, Url, WorkId};
+pub use account::AccountName;
+pub use agent::Agent;
+pub use id::{ProjectId, SandboxId, SessionId, Url, WorkId, Workspace};
 pub use project::{InvalidProjectName, Project, ProjectName};
+pub use sandbox::{Fresh, Program, Sandbox, Sandboxes};
 pub use work::{Actor, Relation, RelationKind, Status, Work};
 
-/// What the server knows. An action changes it, or refuses and is thrown
-/// away.
-///
-/// A Work is Active while it has a workspace. A sandbox runs one program,
-/// an agent or a person's shell in a Work's workspace, and closes when that
-/// program ends. A finished Work is released once nothing runs in it, and
-/// its folder is left for the disk to collect.
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct State {
     pub projects: BTreeMap<ProjectId, Project>,
     pub works: BTreeMap<WorkId, Work>,
-    /// Each agent's conversation, once started.
-    pub sessions: BTreeMap<Agent, SessionId>,
-    pub workspaces: BTreeSet<WorkId>,
-    /// The agents that run, and the sandbox each runs in.
-    pub running: BTreeMap<Agent, SandboxId>,
-    /// A person's shells, and the Work each is open in.
-    pub shells: BTreeMap<SandboxId, WorkId>,
-    /// The forge threads each Work watches.
+    pub open: BTreeSet<Workspace>,
+    pub sandboxes: Sandboxes,
     pub links: BTreeSet<(WorkId, Url)>,
-    /// What workit last saw of each watched thread.
     pub snapshots: BTreeMap<Url, watch::Snapshot>,
-    /// What a person is to check on each Work.
     pub inbox: inbox::Inbox,
-    /// The documents each Work keeps; the server keeps their text.
     pub documents: BTreeSet<document::Reference>,
+}
+
+impl Default for State {
+    fn default() -> State {
+        State {
+            projects: BTreeMap::new(),
+            works: BTreeMap::new(),
+            open: BTreeSet::from([desk::workspace()]),
+            sandboxes: BTreeMap::new(),
+            links: BTreeSet::new(),
+            snapshots: BTreeMap::new(),
+            inbox: inbox::Inbox::new(),
+            documents: BTreeSet::new(),
+        }
+    }
 }
 
 impl State {
@@ -56,13 +56,11 @@ impl State {
         self.works.get(id).is_some_and(|work| work.status.is_finished())
     }
 
-    /// The Works that wait for this one and for nothing else unfinished.
     pub fn unblocked_by(&self, id: &WorkId) -> Vec<WorkId> {
         let waiting = self.works.iter().filter(|(_, work)| work.relations.contains(&Relation::BlockedBy(id.clone())));
         waiting.filter(|(_, work)| !self.is_blocked(work)).map(|(waiting, _)| waiting.clone()).collect()
     }
 
-    /// Blocked while any of its blockers is unfinished.
     pub fn is_blocked(&self, work: &Work) -> bool {
         work.relations.iter().any(|relation| match relation {
             Relation::BlockedBy(blocker) => !self.is_finished(blocker),
@@ -74,48 +72,44 @@ impl State {
         self.projects.iter().find(|(_, project)| &project.name == name).map(|(id, _)| id.clone())
     }
 
-    pub fn is_idle(&self, agent: &Agent) -> bool {
-        !self.running.contains_key(agent)
+    pub fn running(&self, id: &SandboxId) -> Result<&Sandbox, Refused> {
+        self.sandboxes.get(id).filter(|sandbox| sandbox.is_running()).ok_or(refused!("sandbox {id} is not open"))
     }
 
-    /// Every open sandbox and the program it runs.
-    pub fn sandboxes(&self) -> BTreeMap<SandboxId, Program> {
-        let agents = self.running.iter().map(|(agent, sandbox)| (sandbox.clone(), Program::Agent(agent.clone())));
-        let shells = self.shells.iter().map(|(sandbox, id)| (sandbox.clone(), Program::Shell(id.clone())));
-        agents.chain(shells).collect()
+    pub fn all_running(&self) -> impl Iterator<Item = (&SandboxId, &Sandbox)> {
+        self.sandboxes.iter().filter(|(_, sandbox)| sandbox.is_running())
     }
 
-    /// The program the sandbox runs, if it is open.
-    pub fn program_in(&self, sandbox: &SandboxId) -> Option<Program> {
-        self.sandboxes().remove(sandbox)
+    pub fn running_in<'a>(&'a self, workspace: &'a Workspace) -> impl Iterator<Item = (&'a SandboxId, &'a Sandbox)> {
+        self.all_running().filter(move |(_, sandbox)| sandbox.workspace == *workspace)
     }
 
-    pub(crate) fn check_free(&self, sandbox: &SandboxId) -> Result<(), Refused> {
-        match self.program_in(sandbox) {
-            Some(_) => Err(refused!("sandbox {sandbox} is already open")),
-            None => Ok(()),
-        }
+    pub fn agent_in(&self, workspace: &Workspace) -> Option<(&SandboxId, &Agent)> {
+        let there = self.sandboxes.iter().filter(|(_, sandbox)| sandbox.workspace == *workspace);
+        there.filter_map(|(id, sandbox)| Some((id, sandbox.agent()?))).next()
     }
 
-    pub(crate) fn check_unused(&self, session: &SessionId) -> Result<(), Refused> {
-        match self.sessions.values().any(|used| used == session) {
-            true => Err(refused!("session {session} is already another's")),
-            false => Ok(()),
-        }
+    pub fn shells_in<'a>(&'a self, workspace: &'a Workspace) -> impl Iterator<Item = &'a SandboxId> {
+        self.running_in(workspace).filter(|(_, sandbox)| sandbox.agent().is_none()).map(|(id, _)| id)
     }
 
-    /// The sandboxes of the shells open in the Work.
-    pub fn shells_of<'a>(&'a self, id: &'a WorkId) -> impl Iterator<Item = &'a SandboxId> {
-        self.shells.iter().filter(move |(_, work)| *work == id).map(|(sandbox, _)| sandbox)
+    pub fn is_running(&self, id: &WorkId) -> bool {
+        self.agent_in(&id.workspace()).is_some_and(|(_, agent)| agent.is_running)
     }
 
-    /// Kept from release by its agent or a shell running in it.
-    pub fn is_held(&self, id: &WorkId) -> bool {
-        !self.is_idle(&Agent::Work(id.clone())) || self.shells_of(id).next().is_some()
+    pub fn active(&self) -> impl Iterator<Item = &WorkId> {
+        self.works.keys().filter(|id| self.is_active(id))
+    }
+
+    pub fn is_active(&self, id: &WorkId) -> bool {
+        self.open.contains(&id.workspace())
+    }
+
+    pub fn work_in(&self, workspace: &Workspace) -> Option<&WorkId> {
+        self.works.keys().find(|id| id.workspace() == *workspace)
     }
 }
 
-/// Why the server turned a request down, for a person to read.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Refused(pub String);
 

@@ -1,14 +1,11 @@
-//! What a client may read of Works, as the protocol has it.
-
 use workit_core::document::Reference;
-use workit_core::{Agent, Program, Relation, RelationKind, SandboxId, State, WorkId, refused};
+use workit_core::{Relation, RelationKind, SandboxId, State, WorkId, refused};
 use workit_protocol::{Changed, Kept, Link, Listed, Neighbor, Now, Place, Project, Revision, Work};
 
 use crate::store::Version;
 use crate::{Error, Workit, targets, threads};
 
 impl Workit {
-    /// Every project, by name.
     pub fn projects(&self) -> Result<Vec<Project>, Error> {
         let state = self.load()?;
         let mut projects: Vec<Project> =
@@ -17,14 +14,13 @@ impl Workit {
         Ok(projects)
     }
 
-    /// Every Work, by project, then status, then age.
     pub fn works(&self) -> Result<Vec<Listed>, Error> {
         let (state, latest) = (self.load()?, self.latest()?);
         let project_of = |work: &workit_core::Work| &state.projects[&work.project].name;
         let mut works: Vec<_> = state.works.iter().collect();
         works.sort_by_key(|(id, work)| (project_of(work), work.status, latest[*id].created));
         let listed = |(id, work): (&WorkId, &workit_core::Work)| Listed {
-            id: id.to_string(),
+            id: id.clone(),
             project: project_of(work).to_string(),
             status: work.status,
             title: latest[id].title.clone(),
@@ -33,7 +29,6 @@ impl Workit {
         Ok(works.into_iter().map(listed).collect())
     }
 
-    /// The Work as it is, or as its revision `at` left it.
     pub fn show(&self, id: &WorkId, at: Option<u32>) -> Result<Work, Error> {
         let state = self.load()?;
         let (revision, work, text) = match at {
@@ -66,22 +61,23 @@ impl Workit {
             bytes: document.text.len() as u64,
             at: document.at,
         });
+        let workspace = id.workspace();
+        let agent = state.agent_in(&workspace);
         Ok(Now {
-            agent: state.running.get(&Agent::Work(id.clone())).map(ToString::to_string),
-            shells: state.shells_of(id).map(ToString::to_string).collect(),
+            agent: agent.filter(|(_, agent)| agent.is_running).map(|(sandbox, _)| sandbox.clone()),
+            account: agent.map(|(_, agent)| agent.account.clone()),
+            shells: state.shells_in(&workspace).cloned().collect(),
             threads: threads(state, id),
             documents: kept.collect(),
         })
     }
 
-    /// The Work's revisions, oldest first.
     pub fn revisions(&self, id: &WorkId) -> Result<Vec<Revision>, Error> {
         self.load()?.work(id)?;
         let revision = |version: Version| Revision { number: version.revision, at: version.at, status: version.work.status, title: version.text.title };
         Ok(self.versions(id)?.into_iter().map(revision).collect())
     }
 
-    /// The Works related to this one either way, by link and then id.
     pub fn neighbors(&self, id: &WorkId) -> Result<Vec<Neighbor>, Error> {
         let (state, latest) = (self.load()?, self.latest()?);
         let outgoing = state.work(id)?.relations.iter().map(|relation| match relation {
@@ -99,35 +95,29 @@ impl Workit {
         links.sort();
         let neighbor = |(link, other): (Link, &WorkId)| Neighbor {
             link,
-            id: other.to_string(),
+            id: other.clone(),
             status: state.works[other].status,
             title: latest[other].title.clone(),
         };
         Ok(links.into_iter().map(neighbor).collect())
     }
 
-    /// What changed on the threads the Work watches, oldest first.
     pub fn changed(&self, id: &WorkId) -> Result<Vec<Changed>, Error> {
         self.load()?.work(id)?;
         let changes = self.changes(id)?.into_iter();
         Ok(changes.map(|seen| Changed { at: seen.at, thread: seen.thread.to_string(), change: seen.change }).collect())
     }
 
-    /// The document's text.
     pub fn document(&self, document: &Reference) -> Result<String, Error> {
         let kept = self.documents(&document.work)?.into_iter().find(|kept| kept.name == document.name);
         Ok(kept.ok_or(refused!("no document {document}"))?.text)
     }
 
-    /// What runs in the sandbox a client asks from.
     pub fn place(&self, caller: Option<SandboxId>) -> Result<Place, Error> {
-        let sandbox = caller.ok_or(refused!("not in a sandbox"))?;
+        let id = caller.ok_or(refused!("not in a sandbox"))?;
         let state = self.load()?;
-        let program = state.program_in(&sandbox).ok_or(refused!("sandbox {sandbox} is not open"))?;
-        let session = match &program {
-            Program::Agent(agent) => state.sessions.get(agent).map(ToString::to_string),
-            Program::Shell(_) => None,
-        };
-        Ok(Place { sandbox: sandbox.to_string(), work: program.work().map(ToString::to_string), session })
+        let sandbox = state.running(&id)?;
+        let (work, agent) = (state.work_in(&sandbox.workspace).cloned(), sandbox.agent());
+        Ok(Place { sandbox: id, work, account: agent.map(|agent| agent.account.clone()), session: agent.map(|agent| agent.session.clone()) })
     }
 }

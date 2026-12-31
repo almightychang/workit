@@ -1,12 +1,8 @@
-//! A Work's facts the rules decide on: its status, its project and how it
-//! relates to other Works. Its title and body are for people, and the
-//! server keeps them.
-
 use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 
-use crate::{Agent, Program, ProjectId, Refused, SandboxId, State, WorkId, project, refused, workspace};
+use crate::{ProjectId, Refused, SandboxId, State, WorkId, Workspace, lifecycle, project, refused};
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Work {
@@ -16,16 +12,13 @@ pub struct Work {
 }
 
 impl Work {
-    /// A new Work in the project: inbound, related to nothing.
     pub fn new(project: ProjectId) -> Work {
         Work { status: Status::default(), project, relations: BTreeSet::new() }
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
-/// Where a Work is, as a person treats it: not wanted yet, meant to be done,
-/// being done, sent out and waiting for an answer, or done.
 pub enum Status {
     #[default]
     Inbound,
@@ -46,8 +39,6 @@ impl Status {
 serde_plain::derive_display_from_serialize!(Status);
 serde_plain::derive_fromstr_from_deserialize!(Status);
 
-/// Relations are information: they are only kept well formed, and nothing
-/// else depends on them.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum Relation {
@@ -55,7 +46,7 @@ pub enum Relation {
     DerivesFrom(WorkId),
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum RelationKind {
     BlockedBy,
@@ -66,6 +57,13 @@ serde_plain::derive_display_from_serialize!(RelationKind);
 
 impl RelationKind {
     pub const ALL: [RelationKind; 2] = [RelationKind::BlockedBy, RelationKind::DerivesFrom];
+
+    pub fn to(self, target: WorkId) -> Relation {
+        match self {
+            RelationKind::BlockedBy => Relation::BlockedBy(target),
+            RelationKind::DerivesFrom => Relation::DerivesFrom(target),
+        }
+    }
 }
 
 impl Relation {
@@ -83,13 +81,23 @@ impl Relation {
     }
 }
 
-/// Where a request comes from, as the server tells: from outside every
-/// sandbox, from inside one, or from workit itself, on what it saw.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Actor {
     Outside,
     Inside(SandboxId),
     System,
+}
+
+pub const WORKSPACES: &str = "workspaces";
+
+impl WorkId {
+    pub fn workspace(&self) -> Workspace {
+        format!("{WORKSPACES}/{self}").as_str().into()
+    }
+
+    pub fn branch(&self) -> String {
+        format!("workit/{self}")
+    }
 }
 
 pub fn create(state: &mut State, id: WorkId, work: Work) -> Result<(), Refused> {
@@ -100,10 +108,6 @@ pub fn create(state: &mut State, id: WorkId, work: Work) -> Result<(), Refused> 
     put(state, id, work)
 }
 
-/// Takes the Work's facts in place of the current ones. While its agent
-/// runs, only the Work's own sandboxes or workit itself may change them; while it has a
-/// workspace it stays in its project; a finished Work only reopens.
-/// Finishing it releases the Work if nothing holds it.
 pub fn apply(state: &mut State, actor: &Actor, id: WorkId, work: Work) -> Result<(), Refused> {
     let current = state.work(&id)?;
     let moves = current.project != work.project;
@@ -112,16 +116,14 @@ pub fn apply(state: &mut State, actor: &Actor, id: WorkId, work: Work) -> Result
     }
     check_changer(state, actor, &id)?;
     project::check_known(state, &work.project)?;
-    if moves && state.workspaces.contains(&id) {
+    if moves && state.is_active(&id) {
         return Err(refused!("{id} has a workspace; it stays in its project until released"));
     }
     put(state, id.clone(), work)?;
-    workspace::settle(state, &id);
+    lifecycle::settle(state, &id);
     Ok(())
 }
 
-/// workit moves the Work on what it saw, if it stands where that moves it
-/// from.
 pub fn move_on(state: &mut State, id: &WorkId, from: &[Status], to: Status) -> Result<(), Refused> {
     let work = state.work(id)?;
     if !from.contains(&work.status) {
@@ -131,22 +133,18 @@ pub fn move_on(state: &mut State, id: &WorkId, from: &[Status], to: Status) -> R
     apply(state, &Actor::System, id.clone(), moved)
 }
 
-/// While its agent runs, only the Work's own sandboxes or workit itself
-/// may change it.
 pub(crate) fn check_changer(state: &State, actor: &Actor, id: &WorkId) -> Result<(), Refused> {
     state.work(id)?;
-    if !state.is_idle(&Agent::Work(id.clone())) && !is_inside(state, actor, id) && *actor != Actor::System {
+    if state.is_running(id) && !is_inside(state, actor, id) && *actor != Actor::System {
         return Err(refused!("{id}'s agent is running; change it from one of its sandboxes"));
     }
     Ok(())
 }
 
 fn is_inside(state: &State, actor: &Actor, id: &WorkId) -> bool {
-    matches!(actor, Actor::Inside(sandbox) if state.program_in(sandbox).as_ref().and_then(Program::work) == Some(id))
+    matches!(actor, Actor::Inside(sandbox) if state.running(sandbox).is_ok_and(|sandbox| sandbox.workspace == id.workspace()))
 }
 
-/// Takes the Work as long as every relation leads to a Work and none leads
-/// back to where it started.
 fn put(state: &mut State, id: WorkId, work: Work) -> Result<(), Refused> {
     state.works.insert(id, work);
     let works = &state.works;

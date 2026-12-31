@@ -1,7 +1,3 @@
-//! How long a person interacting with a sandbox waits for its screen and
-//! for their keys, while the server is busy otherwise. Run it on purpose:
-//! `cargo test -p workit-cli --test latency -- --ignored --nocapture`.
-
 use std::fs::File;
 use std::hash::{DefaultHasher, Hasher};
 use std::io::Read;
@@ -18,7 +14,6 @@ use workit_protocol::{Ask, Input, Key, KeyCode, Reply, Request};
 const SAMPLE: Duration = Duration::from_secs(8);
 const FRAME_EVERY: Duration = Duration::from_millis(33);
 
-/// The build of the `workit` binary, as the server checks it.
 fn build() -> u64 {
     let mut executable = File::open(env!("CARGO_BIN_EXE_workit")).unwrap();
     let (mut hasher, mut chunk) = (DefaultHasher::new(), vec![0; 1 << 20]);
@@ -45,7 +40,7 @@ impl Client {
         workit_protocol::receive(&mut self.stream).unwrap()
     }
 
-    fn create(&mut self, title: &str) -> String {
+    fn create(&mut self, title: &str) -> workit_core::WorkId {
         match self.ask(Ask::New { title: title.into(), project: "p".into() }) {
             Reply::Created(id) => id,
             other => panic!("{other:?}"),
@@ -59,7 +54,6 @@ fn workit(data: &Path, args: &[&str]) -> String {
     String::from_utf8_lossy(&output.stdout).trim().to_owned()
 }
 
-/// A repository with one commit, for the project.
 fn repository(at: &Path) {
     let git = |args: &[&str]| assert!(Command::new("git").args(args).current_dir(at).output().unwrap().status.success());
     git(&["init", "-q", "-b", "main"]);
@@ -75,7 +69,6 @@ enum Load {
     Cpu,
 }
 
-/// Starts each load, returning what stops it.
 fn load(home: &Path, build: u64, loads: &[Load]) -> (Arc<AtomicBool>, Vec<thread::JoinHandle<()>>, Vec<Child>) {
     let stop = Arc::new(AtomicBool::new(false));
     let mut threads = Vec::new();
@@ -134,7 +127,7 @@ fn how_long_interacting_waits_under_load() {
     let home = data.path().join("workit");
     let build = build();
     let mut client = Client::connect(&home, build);
-    let Reply::Opened { sandbox } = client.ask(Ask::OpenShell { work }) else { panic!("no shell") };
+    let Reply::Opened { sandbox } = client.ask(Ask::OpenShell { work: work.as_str().into() }) else { panic!("no shell") };
 
     let scenarios: [(&str, &[Load]); 5] = [
         ("idle", &[]),

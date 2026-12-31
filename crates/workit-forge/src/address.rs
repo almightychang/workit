@@ -1,8 +1,3 @@
-//! Where an issue, a pull request or a repository lives, read from its
-//! address. A thread's page tells GitHub from GitLab by its shape, so a
-//! self-hosted one is known too; a repository's clone address has no such
-//! shape, and is known by its host's name.
-
 use std::fmt;
 use std::str::FromStr;
 
@@ -18,7 +13,6 @@ pub enum Site {
 pub struct Repository {
     pub site: Site,
     pub host: String,
-    /// `owner/name` on GitHub, `group/subgroup/name` on GitLab.
     pub project: String,
 }
 
@@ -28,7 +22,6 @@ pub enum Kind {
     PullRequest,
 }
 
-/// An issue or a pull request: one conversation on a forge.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Thread {
     pub repository: Repository,
@@ -39,9 +32,6 @@ pub struct Thread {
 impl FromStr for Thread {
     type Err = Error;
 
-    /// A thread's page: `https://<host>/<owner>/<name>/pull/<n>` or
-    /// `.../issues/<n>` on GitHub, `https://<host>/<project>/-/merge_requests/<n>`,
-    /// `.../-/issues/<n>` or `.../-/work_items/<n>` on GitLab.
     fn from_str(url: &str) -> Result<Thread, Error> {
         let not_a_thread = || Error::Address(url.to_owned());
         let (host, segments) = page(url).ok_or_else(not_a_thread)?;
@@ -65,9 +55,6 @@ impl FromStr for Thread {
 }
 
 impl Thread {
-    /// How the forge refers to it in text: `owner/name#12` on GitHub,
-    /// `group/name!12` for a GitLab merge request and `group/name#12` for
-    /// its issue.
     pub fn reference(&self) -> String {
         let mark = match (self.repository.site, self.kind) {
             (Site::GitLab, Kind::PullRequest) => '!',
@@ -78,7 +65,6 @@ impl Thread {
 }
 
 impl fmt::Display for Thread {
-    /// Its page, the one spelling every address of it reads back as.
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
         let Repository { site, host, project } = &self.repository;
         let path = match (site, self.kind) {
@@ -94,8 +80,6 @@ impl fmt::Display for Thread {
 impl FromStr for Repository {
     type Err = Error;
 
-    /// A clone address: `https://<host>/<project>`, `ssh://git@<host>/<project>`
-    /// or `git@<host>:<project>`, with or without `.git`.
     fn from_str(url: &str) -> Result<Repository, Error> {
         let not_a_repository = || Error::Repository(url.to_owned());
         let (host, path) = clone_location(url).ok_or_else(not_a_repository)?;
@@ -112,7 +96,6 @@ impl FromStr for Repository {
     }
 }
 
-/// The host of a web page and the segments of its path.
 fn page(url: &str) -> Option<(&str, Vec<&str>)> {
     let rest = url.strip_prefix("https://").or_else(|| url.strip_prefix("http://"))?;
     let rest = rest.split(['?', '#']).next()?;

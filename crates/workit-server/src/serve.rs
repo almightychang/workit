@@ -1,11 +1,3 @@
-//! The server process. Connections are read on a tokio runtime; the
-//! `Workit` lives on the event loop thread, which takes their requests and
-//! the ends of the server's own work from one inbox, one at a time. What
-//! only reads or types into a sandbox's terminal goes to the terminal
-//! straight from the connection, so a person interacting never waits behind
-//! a request. Who asks is the server's to tell: the process at the other
-//! end of the connection, and the sandbox it runs in, if any.
-
 use std::fs::File;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
@@ -20,21 +12,15 @@ use tokio::net::{UnixListener, UnixStream};
 use tokio::sync::oneshot;
 use workit_protocol::{Ask, Input, Reply, Request, decode, encode};
 
-use workit_core::document::Reference;
 use workit_core::{Actor, SandboxId};
 
 use crate::sandbox::{Programs, Terminals};
 use crate::{Ended, Error, Event, Workit, doctor};
 
-/// Held by the running server, with its process id written in it.
 const LOCK: &str = "server.lock";
-/// Held by a server while it takes the home and binds its socket.
 const STARTING: &str = "starting.lock";
-/// Set, the server logs how long each event held its event loop.
 const TRACE: &str = "WORKIT_TRACE";
 
-/// Ends the server serving `home`, if one runs, and waits until it has.
-/// Its agents run again when the next server starts. Returns whether one ran.
 pub fn stop(home: &Path) -> Result<bool, Error> {
     let Ok(lock) = File::open(home.join(LOCK)) else { return Ok(false) };
     if lock.try_lock().is_ok() {
@@ -47,10 +33,6 @@ pub fn stop(home: &Path) -> Result<bool, Error> {
     Ok(true)
 }
 
-/// Serves `home` until the process is killed.
-/// Only one server runs per home: a second one finds the lock taken. A
-/// client may connect once its socket is bound; it says so on stdout once
-/// it has started and serves, and ends without a word if it cannot.
 pub fn serve(home: PathBuf, programs: Programs) -> Result<(), Error> {
     std::fs::create_dir_all(workit_protocol::socket_folder(&home))?;
     let socket = workit_protocol::socket(&home);
@@ -77,9 +59,6 @@ pub fn serve(home: PathBuf, programs: Programs) -> Result<(), Error> {
     })
 }
 
-/// Takes the home for this server and binds its socket, both while holding
-/// the starting lock: a server that finds the home taken finds its socket
-/// already bound.
 fn claim(home: &Path, socket: &Path) -> Result<(File, std::os::unix::net::UnixListener), Error> {
     let starting = File::options().create(true).truncate(false).write(true).open(home.join(STARTING))?;
     starting.lock()?;
@@ -93,8 +72,6 @@ fn claim(home: &Path, socket: &Path) -> Result<(File, std::os::unix::net::UnixLi
     Ok((lock, std::os::unix::net::UnixListener::bind(socket)?))
 }
 
-/// Starts the `Workit`, hands its inbox to the connections, and takes one
-/// event at a time for as long as the server runs.
 fn event_loop(home: PathBuf, programs: Programs, started: Sender<Result<(Sender<Event>, Terminals), Error>>) {
     let mut workit = match Workit::start(home, programs) {
         Ok(workit) => workit,
@@ -108,11 +85,6 @@ fn event_loop(home: PathBuf, programs: Programs, started: Sender<Result<(Sender<
             Event::Asked { peer, ask, reply } => {
                 let caller = peer.and_then(|pid| workit.sandbox_of(pid));
                 reply.send(answer_ask(&mut workit, caller, ask)).unwrap_or(())
-            }
-            Event::TurnEnded(sandbox) => {
-                if let Err(error) = workit.turn_ended(sandbox) {
-                    crate::log!("{error}");
-                }
             }
             Event::Seen(sandbox) => {
                 if let Err(error) = workit.attend(&sandbox) {
@@ -131,12 +103,10 @@ fn event_loop(home: PathBuf, programs: Programs, started: Sender<Result<(Sender<
     }
 }
 
-/// What an event is, for the trace: a request by its name alone, since what
-/// it carries may be a Work's brief.
 fn what(event: &Event) -> String {
     match event {
         Event::Asked { ask, .. } => <&str>::from(ask).into(),
-        Event::TurnEnded(_) => "turn ended".into(),
+        Event::Ended(Ended::Turn(_)) => "turn ended".into(),
         Event::Seen(_) => "seen".into(),
         Event::Ended(Ended::Program(_)) => "program ended".into(),
         Event::Ended(Ended::Deleted(_)) => "deleted".into(),
@@ -144,7 +114,6 @@ fn what(event: &Event) -> String {
     }
 }
 
-/// Answers one request, from inside the sandbox `caller` or outside all.
 fn answer_ask(workit: &mut Workit, caller: Option<SandboxId>, ask: Ask) -> Reply {
     try_answer(workit, caller, ask).unwrap_or_else(|error| Reply::Refused(error.to_string()))
 }
@@ -154,32 +123,33 @@ fn try_answer(workit: &mut Workit, caller: Option<SandboxId>, ask: Ask) -> Resul
     match ask {
         Ask::Projects => workit.projects().map(Reply::Projects),
         Ask::AddProject(project) => workit.add_project(&project.name, &project.url).map(done),
-        Ask::New { title, project } => workit.create(title, &project).map(|id| Reply::Created(id.to_string())),
+        Ask::New { title, project } => workit.create(title, &project).map(Reply::Created),
         Ask::Works => workit.works().map(Reply::Works),
-        Ask::Show { work, at } => workit.show(&work.as_str().into(), at).map(|work| Reply::Work(Box::new(work))),
-        Ask::Revisions { work } => workit.revisions(&work.as_str().into()).map(Reply::Revisions),
-        Ask::Neighbors { work } => workit.neighbors(&work.as_str().into()).map(Reply::Neighbors),
+        Ask::Show { work, at } => workit.show(&work, at).map(|work| Reply::Work(Box::new(work))),
+        Ask::Revisions { work } => workit.revisions(&work).map(Reply::Revisions),
+        Ask::Neighbors { work } => workit.neighbors(&work).map(Reply::Neighbors),
         Ask::Overview => workit.overview().map(Reply::Overview),
         Ask::Search { query } => workit.search(&query).map(Reply::Found),
-        Ask::Edit { work, edit } => workit.edit(actor(caller), work.as_str().into(), *edit).map(done),
-        Ask::Watch { work, url } => workit.watch(work.as_str().into(), &url).map(|thread| Reply::Watching(thread.to_string())),
-        Ask::Unwatch { work, url } => workit.unwatch(work.as_str().into(), &url).map(done),
-        Ask::Changes { work } => workit.changed(&work.as_str().into()).map(Reply::Changes),
-        Ask::Document { work, name } => workit.document(&reference(&work, &name)?).map(Reply::Document),
-        Ask::WriteDocument { work, name, text } => workit.write_document(actor(caller), reference(&work, &name)?, text).map(done),
-        Ask::DeleteDocument { work, name } => workit.delete_document(actor(caller), reference(&work, &name)?).map(done),
+        Ask::Edit { work, edit } => workit.edit(actor(caller), work, *edit).map(done),
+        Ask::Watch { work, url } => workit.watch(work, &url).map(|thread| Reply::Watching(thread.to_string())),
+        Ask::Unwatch { work, url } => workit.unwatch(work, &url).map(done),
+        Ask::Changes { work } => workit.changed(&work).map(Reply::Changes),
+        Ask::Document(document) => workit.document(&document).map(Reply::Document),
+        Ask::WriteDocument { document, text } => workit.write_document(actor(caller), document, text).map(done),
+        Ask::DeleteDocument(document) => workit.delete_document(actor(caller), document).map(done),
         Ask::Me => workit.place(caller).map(Reply::Place),
-        Ask::Doctor => Ok(Reply::Needs(doctor::examine())),
-        Ask::Poke { sandbox, message } => workit.pass_on(caller, &sandbox.as_str().into(), &message).map(done),
-        Ask::Launch { agent } => workit.launch(agent.as_str().into()).map(opened),
-        Ask::Stop { agent } => workit.stop(agent.as_str().into()).map(done),
-        Ask::Release { work } => workit.release(work.as_str().into()).map(done),
-        Ask::Dismiss { work } => workit.dismiss(work.as_str().into()).map(done),
-        Ask::OpenShell { work } => workit.open_shell(work.as_str().into()).map(opened),
-        Ask::Brief { work } => workit.brief(&work.as_str().into()).map(Reply::Brief),
-        Ask::Peek { sandbox } => workit.peek(&sandbox.as_str().into()).map(Reply::Screen),
-        Ask::Screen { sandbox, cols, rows, since } => workit.screen(&sandbox.as_str().into(), cols, rows, since).map(Reply::View),
-        Ask::Send { sandbox, input } => workit.send(&sandbox.as_str().into(), input).map(done),
+        Ask::Doctor => Ok(Reply::Needs(doctor::examine(&workit.accounts().read()))),
+        Ask::Poke { sandbox, message } => workit.pass_on(caller, &sandbox, &message).map(done),
+        Ask::Launch { work, account } => workit.launch(work, account).map(opened),
+        Ask::LaunchDesk => workit.launch_desk().map(opened),
+        Ask::Stop { work } => workit.stop(work).map(done),
+        Ask::Release { work } => workit.release(work).map(done),
+        Ask::Dismiss { work } => workit.dismiss(work).map(done),
+        Ask::OpenShell { work } => workit.open_shell(work).map(opened),
+        Ask::Brief { work } => workit.brief(&work).map(Reply::Brief),
+        Ask::Peek { sandbox } => workit.peek(&sandbox).map(Reply::Screen),
+        Ask::Screen { sandbox, cols, rows, since } => workit.screen(&sandbox, cols, rows, since).map(Reply::View),
+        Ask::Send { sandbox, input } => workit.send(&sandbox, input).map(done),
     }
 }
 
@@ -187,15 +157,10 @@ fn actor(caller: Option<SandboxId>) -> Actor {
     caller.map_or(Actor::Outside, Actor::Inside)
 }
 
-fn reference(work: &str, name: &str) -> Result<Reference, Error> {
-    Ok(Reference { work: work.into(), name: name.parse()? })
-}
-
 fn opened(sandbox: SandboxId) -> Reply {
-    Reply::Opened { sandbox: sandbox.to_string() }
+    Reply::Opened { sandbox }
 }
 
-/// Answers the connection's requests until the client closes it.
 async fn answer(mut stream: UnixStream, inbox: Sender<Event>, terminals: Terminals, build: u64) -> io::Result<()> {
     let peer = stream.peer_cred()?.pid().and_then(|pid| u32::try_from(pid).ok());
     loop {
@@ -224,16 +189,12 @@ async fn answer(mut stream: UnixStream, inbox: Sender<Event>, terminals: Termina
     }
 }
 
-/// What a request asks of a sandbox's terminal alone.
 enum Reach {
     Screen { cols: u16, rows: u16, since: Option<u64> },
     Peek,
     Send(Input),
 }
 
-/// Answers what only reads or types into a sandbox's terminal, off the
-/// event loop thread; any other request is handed back. A screen shown is
-/// told to the event loop afterwards, so its Work's wait counts as seen.
 async fn at_terminal(terminals: &Terminals, inbox: &Sender<Event>, ask: Ask) -> Result<Reply, Ask> {
     let (sandbox, reach) = match ask {
         Ask::Screen { sandbox, cols, rows, since } => (sandbox, Reach::Screen { cols, rows, since }),
@@ -241,7 +202,6 @@ async fn at_terminal(terminals: &Terminals, inbox: &Sender<Event>, ask: Ask) -> 
         Ask::Send { sandbox, input } => (sandbox, Reach::Send(input)),
         ask => return Err(ask),
     };
-    let sandbox = SandboxId::from(sandbox.as_str());
     let Some(terminal) = terminals.lock().unwrap().get(&sandbox).cloned() else {
         return Ok(Reply::Refused(format!("sandbox {sandbox} is not open")));
     };

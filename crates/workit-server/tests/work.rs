@@ -1,24 +1,16 @@
-//! Replays traces of spec/work.qnt's workit steps against the server kept in
-//! SQLite: every request the spec takes, the server takes, every one it
-//! refuses, it refuses, and what the database holds after every step
-//! matches the spec's database and host.
-
 mod spec;
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use tempfile::TempDir;
 use jiff::civil::date;
-use workit_core::{Actor, Agent, Project, ProjectId, SandboxId, SessionId, State, Work};
+use workit_core::{AccountName, Actor, Fresh, Program, Project, ProjectId, Sandbox, SandboxId, SessionId, State, Work, Workspace};
 use workit_server::{Action, Error};
 use workit_server::store::{Store, Text};
 use quint_connect::*;
 use serde::Deserialize;
 use spec::{Id, SpecStatus, spec_id, spec_status, status, work_id};
 
-
-/// The spec leaves a Work's text out; every version the driver writes
-/// carries this one.
 fn text() -> Text {
     Text { title: "title".into(), created: date(2026, 12, 1), body: String::new() }
 }
@@ -26,7 +18,6 @@ fn text() -> Text {
 #[derive(Debug, PartialEq, Deserialize)]
 struct SpecState {
     db: Db,
-    host: Host,
 }
 
 #[derive(Debug, PartialEq, Deserialize)]
@@ -35,35 +26,67 @@ struct Db {
     projects: BTreeSet<Id>,
     works: BTreeMap<Id, SpecStatus>,
     project_of: BTreeMap<Id, Id>,
-    sessions: BTreeMap<SpecAgent, Id>,
+    open: BTreeSet<Id>,
+    sandboxes: BTreeMap<Id, SpecSandbox>,
 }
 
 #[derive(Debug, PartialEq, Deserialize)]
-struct Host {
-    workspaces: BTreeSet<Id>,
-    running: BTreeMap<SpecAgent, Id>,
-    shells: BTreeMap<Id, Id>,
+struct SpecSandbox {
+    workspace: Id,
+    program: SpecProgram,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Deserialize)]
+#[derive(Debug, PartialEq, Deserialize)]
 #[serde(tag = "tag", content = "value")]
-enum SpecAgent {
-    AgentOf(Id),
-    Desk,
+enum SpecProgram {
+    AgentOf(SpecAgent),
+    Shell,
 }
 
-fn agent(spec: SpecAgent) -> Agent {
-    match spec {
-        SpecAgent::AgentOf(w) => Agent::Work(work_id(&w)),
-        SpecAgent::Desk => Agent::Desk,
+#[derive(Debug, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SpecAgent {
+    account: Id,
+    session: Id,
+    is_running: bool,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(tag = "tag", content = "value")]
+enum Wish {
+    Any,
+    On(Id),
+}
+
+fn account(wish: Wish) -> Option<AccountName> {
+    match wish {
+        Wish::Any => None,
+        Wish::On(account) => Some(account.parse().expect("the spec's accounts are accounts")),
     }
 }
 
-fn spec_agent(agent: &Agent) -> SpecAgent {
-    match agent {
-        Agent::Work(id) => SpecAgent::AgentOf(spec_id(id)),
-        Agent::Desk => SpecAgent::Desk,
-    }
+fn spec_workspace(state: &State, workspace: &Workspace) -> Id {
+    state.work_in(workspace).map_or_else(|| workspace.to_string(), spec_id)
+}
+
+fn spec_sandbox(state: &State, sandbox: &Sandbox) -> SpecSandbox {
+    let program = match &sandbox.program {
+        Program::Agent(agent) => SpecProgram::AgentOf(SpecAgent {
+            account: agent.account.to_string(),
+            session: agent.session.to_string(),
+            is_running: agent.is_running,
+        }),
+        Program::Shell => SpecProgram::Shell,
+    };
+    SpecSandbox { workspace: spec_workspace(state, &sandbox.workspace), program }
+}
+
+fn fresh(x: &Id, s: &Id) -> Fresh {
+    Fresh { sandbox: sandbox(x), session: session(s), account: "claude".parse().expect("the spec's default account") }
+}
+
+fn launch(w: Id, x: Id, s: Id, wish: Wish) -> Action {
+    Action::Launch { work: work_id(&w), account: account(wish), fresh: fresh(&x, &s) }
 }
 
 #[derive(Debug, Deserialize)]
@@ -73,8 +96,6 @@ enum SpecActor {
     Inside(Id),
 }
 
-/// A spec project's name is its identity, so it maps to an id; the id
-/// repeats the name, which is one letter of the id alphabet.
 fn project(name: &Id) -> ProjectId {
     name.repeat(6).as_str().into()
 }
@@ -102,7 +123,6 @@ fn actor(spec: SpecActor) -> Actor {
     }
 }
 
-/// The server in a new database.
 struct WorkDriver {
     _dir: TempDir,
     store: Store,
@@ -156,12 +176,8 @@ impl quint_connect::State<WorkDriver> for SpecState {
                 projects: state.projects.keys().map(spec_project_name).collect(),
                 project_of: state.works.iter().map(|(id, w)| (spec_id(id), spec_project_name(&w.project))).collect(),
                 works: state.works.iter().map(|(id, w)| (spec_id(id), spec_status(w.status))).collect(),
-                sessions: state.sessions.iter().map(|(a, s)| (spec_agent(a), s.to_string())).collect(),
-            },
-            host: Host {
-                workspaces: state.workspaces.iter().map(spec_id).collect(),
-                running: state.running.iter().map(|(a, x)| (spec_agent(a), x.to_string())).collect(),
-                shells: state.shells.iter().map(|(x, id)| (x.to_string(), spec_id(id))).collect(),
+                open: state.open.iter().map(|workspace| spec_workspace(&state, workspace)).collect(),
+                sandboxes: state.sandboxes.iter().map(|(x, sandbox)| (x.to_string(), spec_sandbox(&state, sandbox))).collect(),
             },
         })
     }
@@ -218,29 +234,16 @@ impl Driver for WorkDriver {
                 let (sandbox, id) = (sandbox(&x), work_id(&w));
                 self.refused(Action::OpenShell { sandbox, work: id })?
             },
-            launch(a, x, s) => {
-                let (agent, sandbox, fresh) = (agent(a), sandbox(&x), session(&s));
-                self.request(Action::Launch { agent, sandbox, fresh })?
-            },
-            launchRefused(a, x, s) => {
-                let (agent, sandbox, fresh) = (agent(a), sandbox(&x), session(&s));
-                self.refused(Action::Launch { agent, sandbox, fresh })?
-            },
-            stop(a) => {
-                let agent = agent(a);
-                self.request(Action::Stop(agent))?
-            },
-            stopRefused(a) => {
-                let agent = agent(a);
-                self.refused(Action::Stop(agent))?
-            },
-            closeSandbox(x) => {
-                let sandbox = sandbox(&x);
-                self.request(Action::SandboxExited(sandbox))?
-            },
-            restart => {
-                let sandboxes = self.state()?.running;
-                self.request(Action::ServerRestarted { sandboxes })?
+            launch(w, x, s, wish) => self.request(self::launch(w, x, s, wish))?,
+            launchRefused(w, x, s, wish) => self.refused(self::launch(w, x, s, wish))?,
+            launchDesk(x, s) => self.request(Action::LaunchDesk(fresh(&x, &s)))?,
+            launchDeskRefused(x, s) => self.refused(Action::LaunchDesk(fresh(&x, &s)))?,
+            stop(w) => self.request(Action::Stop(work_id(&w)))?,
+            stopRefused(w) => self.refused(Action::Stop(work_id(&w)))?,
+            exit(x) => self.request(Action::SandboxExited(sandbox(&x)))?,
+            restart(lost) => {
+                let lost: BTreeSet<Id> = lost;
+                self.request(Action::ServerRestarted { lost: lost.iter().map(sandbox).collect() })?
             },
         })
     }

@@ -1,15 +1,16 @@
 use std::env;
 use std::error::Error;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
+mod account;
 mod client;
 mod command;
 mod markdown;
 mod query;
 mod tui;
 
-use workit_server::claude::Claude;
+use workit_agent::AccountStore;
 use workit_server::sandbox::Programs;
 
 const SERVER: &str = "server";
@@ -29,7 +30,7 @@ fn main() -> ExitCode {
         } else if args.is_empty() {
             Ok(tui::run(&home)?)
         } else {
-            Ok(command::run(&home, args)?)
+            Ok(command::run(&home, &account_store(&home)?, args)?)
         }
     });
     match outcome {
@@ -45,7 +46,6 @@ fn main() -> ExitCode {
     }
 }
 
-/// workit's folder among the user's data.
 fn home() -> Result<PathBuf, Box<dyn Error>> {
     let data = match env::var_os("XDG_DATA_HOME") {
         Some(data) if !data.is_empty() => PathBuf::from(data),
@@ -54,10 +54,13 @@ fn home() -> Result<PathBuf, Box<dyn Error>> {
     Ok(data.join("workit"))
 }
 
-/// Runs the server, which answers every client.
+fn account_store(home: &Path) -> Result<AccountStore, Box<dyn Error>> {
+    let user_home = env::home_dir().ok_or("no home directory")?;
+    Ok(AccountStore { user_home, folder: home.join("accounts"), programs: PathBuf::new() })
+}
+
 fn serve(home: PathBuf) -> Result<(), Box<dyn Error>> {
     let shell = env::var("SHELL").unwrap_or_else(|_| "/bin/sh".into());
-    let claude = env::home_dir().map(|home| Claude { home });
-    let programs = Programs { shell: vec![shell], agent: vec!["claude".into(), "--permission-mode".into(), "auto".into()], claude };
+    let programs = Programs { shell: vec![shell], accounts: account_store(&home)? };
     Ok(workit_server::serve(home, programs)?)
 }

@@ -70,17 +70,38 @@ want done, and it adds projects, writes Works and their Goals, and launches them
 - Drag a Work to another column to move it there.
 - `q` quits; the agents keep running.
 
+## Accounts
+
+An agent works on an account: your sign-in to a harness, the program that runs it.
+`claude` is the one Claude Code uses outside workit, and where agents start unless you
+say otherwise; `codex` is Codex's.
+
+`workit login claude work` adds an account called `work`: it runs Claude Code's own
+sign-in in your terminal, and workit sees no credential. A name is one account's, so it
+is all you give from then on: `workit login work` signs in to it again, and
+`workit launch <id> --account work` starts an agent on it. The accounts of a harness
+share its settings, skills, hooks and plugins, which only agents on its own account and
+you, outside a sandbox, can change. Each keeps its own sign-in, conversations, memory
+and MCP servers.
+
+`workit login codex <name>` adds an account of Codex the same way, but workit cannot run
+Codex agents yet.
+
 ## Commands
 
 - `workit project add <name> <url>`: add a repository, from a URL or a local path.
 - `workit new "<title>" --project <project>`: create a Work in inbound.
 - `workit edit <id> --status <status> --brief - --blocked-by <ids> --derives-from <ids>`
-- `workit launch <id>`: delegate a Work to its agent.
+- `workit launch <id>`: delegate a Work to its agent. `--account work` starts it on that
+  account instead of `claude`; it stays on the account it started on.
+- `workit login <account>`: sign in to an account again.
+  `workit login <harness> <account>` adds one. See Accounts.
 - `workit list`, `workit show <id>`, `workit graph <id>`, `workit history <id>`
 - `workit watch <id> <url>`: watch a pull request or an issue for a Work.
 - `workit doc write <id>/<name> < <file>`, `workit doc list <id>`, `workit doc read <id>/<name>`,
   `workit doc delete <id>/<name>`: keep a Work's documents.
-- `workit doctor`: check what workit needs: bwrap, claude, and a GitHub or GitLab token.
+- `workit doctor`: check what workit needs: bwrap, claude, and a GitHub or GitLab token;
+  and who is signed in to each account.
 - `workit server stop`: end the server; its agents run again when it next starts.
 
 Agents run in sandboxes that write only to their workspace and its git history, so they

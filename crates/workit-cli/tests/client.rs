@@ -1,6 +1,3 @@
-//! The client starts the server when none answers, except inside a sandbox,
-//! and `server stop` ends it; a client of another build is refused.
-
 use std::io::Write;
 use std::process::Command;
 
@@ -29,8 +26,6 @@ fn help_and_the_tutorial_need_no_server() {
     assert!(!data.path().join("workit").exists());
 }
 
-/// Whether the process has ended: gone, or a zombie its parent, outside
-/// workit, has not reaped yet.
 fn ended(pid: &str) -> bool {
     let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).unwrap_or_default();
     stat.rsplit_once(") ").is_none_or(|(_, after)| after.starts_with(['Z', 'X']))

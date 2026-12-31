@@ -1,8 +1,3 @@
-//! A program on a pseudo-terminal, its screen kept by libghostty. A thread
-//! of its own owns the terminal and the screen, which may not cross
-//! threads; the handle talks to it over a channel and ends the program when
-//! dropped.
-
 use std::cell::RefCell;
 use std::collections::VecDeque;
 use std::fmt::Display;
@@ -23,22 +18,18 @@ use terminput::{Encoding, KittyFlags};
 use portable_pty::{ChildKiller, CommandBuilder, MasterPty, PtySize, native_pty_system};
 
 use crate::Error;
-use crate::status::{Heard, Reader, Report, ends_turn};
+use crate::status::{self, Reader, Report, ends_turn};
 
 const COLS: u16 = 80;
 const ROWS: u16 = 24;
 const SCROLLBACK: usize = 10_000;
-/// The pixel size libghostty is told a cell has; workit draws no pixels.
 const CELL: (u32, u32) = (8, 16);
-/// How many of the program's latest events are kept for a person to see.
 const KEPT: usize = 16;
-/// The most text a program may put on a person's clipboard at once.
 const CLIPBOARD: usize = 1 << 20;
 
 pub struct Terminal {
     pub handle: Handle,
     killer: Box<dyn ChildKiller + Send + Sync>,
-    /// The program's process, outside the sandbox's namespace.
     pub pid: Option<u32>,
     pub started: Instant,
 }
@@ -48,25 +39,16 @@ use workit_protocol::{Event, ImageKind, Input, Key, Mouse, MouseAction, MouseBut
 
 enum Message {
     Output(Vec<u8>),
-    /// Bytes for the program as they are.
     Input(Vec<u8>),
-    /// What a person does, written the way the program asked for it.
     Send(Input),
-    /// Text pasted as one piece and sent with Enter, if the program takes
-    /// pastes; answers whether it did.
     Paste(Vec<u8>, Sender<bool>),
     Resize { cols: u16, rows: u16 },
-    /// The screen, and whether a person sees it, which marks the program's
-    /// last report as seen.
     Frame { reply: Sender<Result<Frame, Error>>, seen: bool },
-    /// The screen a person sees, with what the program did after `since`.
     View { reply: Sender<Result<View, Error>>, since: Option<u64> },
     Status(Sender<Option<Report>>),
 }
 
 impl Terminal {
-    /// Runs `command`, calls `turned` each time the program ends a turn, and
-    /// `exited` once it ends.
     pub fn spawn(
         command: CommandBuilder,
         turned: impl Fn() + Send + 'static,
@@ -103,8 +85,6 @@ impl Terminal {
 
 }
 
-/// What reaches a terminal from any thread: its screen, and what is typed
-/// and clicked into it. It does not keep the program running.
 #[derive(Clone)]
 pub struct Handle {
     inbox: Sender<Message>,
@@ -123,19 +103,14 @@ impl Handle {
         let _ = self.inbox.send(Message::Resize { cols: cols.max(1), rows: rows.max(1) });
     }
 
-    /// The screen as a person sees it.
     pub fn frame(&self) -> Result<Frame, Error> {
         self.screen(true)
     }
 
-    /// The screen, read without a person seeing it.
     pub fn peek(&self) -> Result<Frame, Error> {
         self.screen(false)
     }
 
-    /// The screen as a person sees it, and what the program did after
-    /// `since`; nothing of that on a first look, so what a program did
-    /// while no one watched reaches no one.
     pub fn view(&self, since: Option<u64>) -> Result<View, Error> {
         let (reply, view) = mpsc::channel();
         self.inbox.send(Message::View { reply, since }).map_err(|_| stopped())?;
@@ -148,15 +123,12 @@ impl Handle {
         frame.recv().map_err(|_| stopped())?
     }
 
-    /// Pastes the text and presses Enter; false, sending nothing, if the
-    /// program does not take pastes, since each line would then run alone.
     pub fn paste(&self, text: &str) -> Result<bool, Error> {
         let (reply, pasted) = mpsc::channel();
         self.inbox.send(Message::Paste(text.as_bytes().to_vec(), reply)).map_err(|_| stopped())?;
         pasted.recv().map_err(|_| stopped())
     }
 
-    /// The status the program last reported about itself, if any.
     pub fn status(&self) -> Result<Option<Report>, Error> {
         let (reply, status) = mpsc::channel();
         self.inbox.send(Message::Status(reply)).map_err(|_| stopped())?;
@@ -170,9 +142,6 @@ impl Drop for Terminal {
     }
 }
 
-/// Feeds the program's output to the screen and the person's input to the
-/// program, until the handle is dropped. `pid` is the program's, whose
-/// own /tmp takes the images pasted into it.
 fn own(
     master: Box<dyn MasterPty + Send>,
     writer: Box<dyn Write + Send>,
@@ -215,14 +184,14 @@ fn own(
     for message in messages {
         match message {
             Message::Output(bytes) => {
-                for heard in reader.read(&bytes) {
-                    match heard {
-                        Heard::Query(answer) => {
+                for message in reader.read(&bytes) {
+                    match message {
+                        status::Message::Query(answer) => {
                             let _ = writer.borrow_mut().write_all(&answer);
                         }
-                        Heard::Report(heard) => {
+                        status::Message::Report(reported) => {
                             let last = status.map(|report| report.status);
-                            status = Report::heard(status, heard, Instant::now());
+                            status = Report::updated(status, reported, Instant::now());
                             if ends_turn(last, status.map(|report| report.status)) {
                                 turned();
                             }
@@ -285,8 +254,6 @@ fn own(
     }
 }
 
-/// What the program did lately that its screen does not show, oldest
-/// first, each counted.
 #[derive(Default)]
 struct Events {
     next: u64,
@@ -302,7 +269,6 @@ impl Events {
         self.next += 1;
     }
 
-    /// What happened after `since`; nothing for a first look.
     fn since(&self, since: Option<u64>) -> Vec<Event> {
         let Some(since) = since else { return Vec::new() };
         let oldest = self.next - self.kept.len() as u64;
@@ -311,15 +277,11 @@ impl Events {
     }
 }
 
-/// The text a program put on the clipboard, if it put text there and not
-/// too much of it.
 fn plain_text(write: &ClipboardWrite) -> Option<String> {
     let text = write.contents().find(|content| content.mime.starts_with("text/plain"))?;
     (text.data.len() <= CLIPBOARD).then(|| text.data.to_owned())
 }
 
-/// The key as the program asked keys to come: in the kitty keyboard
-/// protocol once it turned that on, as xterm sends them before.
 fn typed(screen: &Screen<'static, 'static>, key: Key) -> Vec<u8> {
     let flags = screen.kitty_keyboard_flags().unwrap_or(KittyKeyFlags::DISABLED);
     let encoding = if flags.is_empty() { Encoding::Xterm } else { Encoding::Kitty(kitty(flags)) };
@@ -330,7 +292,6 @@ fn typed(screen: &Screen<'static, 'static>, key: Key) -> Vec<u8> {
     }
 }
 
-/// libghostty's kitty keyboard flags as terminput names them.
 fn kitty(flags: KittyKeyFlags) -> KittyFlags {
     [
         (KittyKeyFlags::DISAMBIGUATE, KittyFlags::DISAMBIGUATE_ESCAPE_CODES),
@@ -343,8 +304,6 @@ fn kitty(flags: KittyKeyFlags) -> KittyFlags {
     .fold(KittyFlags::empty(), |all, (_, terminput)| all | terminput)
 }
 
-/// The text as the program takes a paste, and whether it takes pastes:
-/// bracketed once it asked for that, its line ends made Enter before.
 fn pasted(screen: &Screen<'static, 'static>, text: &[u8]) -> (Vec<u8>, bool) {
     let bracketed = screen.mode(Mode::BRACKETED_PASTE).unwrap_or(false);
     let (mut text, mut pasted) = (text.to_vec(), vec![0; text.len() + 16]);
@@ -357,15 +316,12 @@ fn pasted(screen: &Screen<'static, 'static>, text: &[u8]) -> (Vec<u8>, bool) {
     }
 }
 
-/// Images pasted into the program, each kept as a file in the sandbox's
-/// own /tmp, which goes with it.
 struct Images {
     pid: Option<u32>,
     pasted: u32,
 }
 
 impl Images {
-    /// Keeps the image and returns its path as the program sees it.
     fn keep(&mut self, bytes: &[u8], kind: ImageKind) -> Option<String> {
         self.pasted += 1;
         let path = format!("/tmp/workit-paste-{}.{}", self.pasted, kind.extension());
@@ -374,14 +330,11 @@ impl Images {
     }
 }
 
-/// The sandbox's first process: bwrap's child, which bwrap starts in the
-/// sandbox's own mounts while bwrap itself stays outside them.
 fn inside(bwrap: u32) -> Option<u32> {
     let children = std::fs::read_to_string(format!("/proc/{bwrap}/task/{bwrap}/children")).ok()?;
     children.split_whitespace().next()?.parse().ok()
 }
 
-/// libghostty's render objects, kept to turn the screen into frames.
 struct Painter {
     state: RenderState<'static>,
     rows: RowIterator<'static>,
@@ -433,14 +386,12 @@ impl Painter {
     }
 }
 
-/// The links a frame's cells point into, each once.
 #[derive(Default)]
 struct Links {
     uris: Vec<String>,
 }
 
 impl Links {
-    /// Where the cell at a column and row of the screen as shown links to.
     fn at(&mut self, screen: &Screen<'static, 'static>, x: u16, y: u32) -> Option<u16> {
         let cell = screen.grid_ref(Point::Viewport(PointCoordinate { x, y })).ok()?;
         let mut uri = vec![0; 2048];
@@ -454,8 +405,6 @@ impl Links {
     }
 }
 
-/// libghostty's mouse encoder: it writes a mouse event the way the program
-/// asked for the mouse, or nothing if it did not ask.
 struct Pointer {
     encoder: mouse::Encoder<'static>,
     event: mouse::Event<'static>,
