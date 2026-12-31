@@ -19,8 +19,9 @@ pub struct Request {
     pub params: Value,
 }
 
-pub fn client() -> Value {
-    json!({"clientInfo": {"name": "workit", "version": env!("CARGO_PKG_VERSION")}})
+pub fn handshake(id: Value) -> [Value; 2] {
+    let client = json!({"clientInfo": {"name": "workit", "version": env!("CARGO_PKG_VERSION")}});
+    [json!({"id": id, "method": "initialize", "params": client}), json!({"method": "initialized"})]
 }
 
 enum Purpose {
@@ -46,10 +47,14 @@ impl AppServer {
         AppServer { opening, session: None, requests: 0, waiting: BTreeMap::new(), turn: Turn::None, asked: BTreeMap::new() }
     }
 
-    fn request(&mut self, purpose: Purpose, method: &str, params: Value) -> Value {
+    fn wait_for(&mut self, purpose: Purpose) -> u64 {
         self.requests += 1;
         self.waiting.insert(self.requests, purpose);
-        json!({"id": self.requests, "method": method, "params": params})
+        self.requests
+    }
+
+    fn request(&mut self, purpose: Purpose, method: &str, params: Value) -> Value {
+        json!({"id": self.wait_for(purpose), "method": method, "params": params})
     }
 
     fn response(&mut self, message: &Value) -> Vec<Effect> {
@@ -98,7 +103,8 @@ impl AppServer {
 impl Protocol for AppServer {
     fn open(&mut self) -> Vec<Value> {
         let (method, params) = (self.opening.method, self.opening.params.clone());
-        vec![self.request(Purpose::Initialize, "initialize", client()), json!({"method": "initialized"}), self.request(Purpose::Open, method, params)]
+        let handshake = handshake(self.wait_for(Purpose::Initialize).into());
+        handshake.into_iter().chain([self.request(Purpose::Open, method, params)]).collect()
     }
 
     fn send(&mut self, text: &str) -> Vec<Value> {

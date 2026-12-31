@@ -37,7 +37,7 @@ use limits::Limits;
 use usage::Meter;
 use workit_core::{RelationKind, Work};
 use jiff::{Timestamp, ZonedDateTime};
-use workit_protocol::{AccountLimits, Edit, Frame, Input, Limit, Line, Notice, Overview, Usage, View};
+use workit_protocol::{Edit, Frame, Input, Line, Notice, Overview, Usage, View};
 use sandbox::{Programs, Sandboxes};
 use store::{Document, Latest, Seen, Store, Text, Version, changed};
 use terminal::Terminal;
@@ -297,22 +297,12 @@ impl Workit {
             });
         }
         let desk = self.shown(&state, &desk::workspace())?;
-        Ok(Overview { desk, works: lines, limits: self.limits() })
+        let at = Timestamp::now();
+        Ok(Overview { at, desk, works: lines, limits: self.limits.read(&self.programs.accounts, at) })
     }
 
     pub fn search(&self, query: &str) -> Result<Vec<WorkId>, Error> {
         self.store.search(query)
-    }
-
-    fn limits(&mut self) -> Vec<AccountLimits> {
-        let now = Timestamp::now();
-        let resets_in = |resets: Timestamp| resets.duration_since(now).as_secs().unsigned_abs();
-        let shown = |limits: Vec<workit_agent::Limit>| {
-            let unreset = limits.into_iter().filter(|limit| limit.resets.is_none_or(|resets| resets > now));
-            unreset.map(|limit| Limit { name: limit.name, used: limit.used, resets_in: limit.resets.map(resets_in) }).collect()
-        };
-        let known = self.limits.read(&self.programs.accounts);
-        known.into_iter().map(|(account, limits)| AccountLimits { account, limits: limits.map(shown) }).collect()
     }
 
     pub fn brief(&self, id: &WorkId) -> Result<workit_protocol::Brief, Error> {

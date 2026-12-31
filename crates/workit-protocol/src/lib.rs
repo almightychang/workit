@@ -1,7 +1,7 @@
 pub use workit_core::watch::{Change, Checks, State as ThreadState};
 use workit_core::document::Reference;
 use workit_core::work::Status;
-use workit_core::{AccountName, SandboxId, SessionId, WorkId};
+use workit_core::{AccountLimits, AccountName, SandboxId, SessionId, WorkId};
 use std::fs::File;
 use std::hash::{DefaultHasher, Hasher};
 use std::io::{self, Read, Write};
@@ -180,24 +180,12 @@ pub enum Reply {
     Refused(String),
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct Overview {
+    pub at: Timestamp,
     pub desk: Option<Agent>,
     pub works: Vec<Line>,
     pub limits: Vec<AccountLimits>,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct AccountLimits {
-    pub account: AccountName,
-    pub limits: Option<Vec<Limit>>,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct Limit {
-    pub name: String,
-    pub used: u16,
-    pub resets_in: Option<u64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

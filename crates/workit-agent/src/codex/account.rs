@@ -4,10 +4,11 @@ use std::io;
 use jiff::Timestamp;
 use serde::Deserialize;
 use serde_json::{Value, json};
+use workit_core::Limit;
 
 use super::protocol;
 use crate::exchange::Exchange;
-use crate::{Account, Limit};
+use crate::Account;
 
 pub fn identity(account: &Account) -> io::Result<Option<String>> {
     Ok(name(&AppServer::start(account)?.signed_in()?))
@@ -26,8 +27,7 @@ struct AppServer(Exchange);
 impl AppServer {
     fn start(account: &Account) -> io::Result<AppServer> {
         let mut server = AppServer(Exchange::start(account.command(&["app-server"]))?);
-        server.request("initialize", protocol::client())?;
-        server.0.send(&json!({"method": "initialized"}))?;
+        server.answered("initialize", &protocol::handshake("initialize".into()))?;
         Ok(server)
     }
 
@@ -36,10 +36,13 @@ impl AppServer {
     }
 
     fn request(&mut self, method: &str, params: Value) -> io::Result<Value> {
-        self.0.send(&json!({"id": method, "method": method, "params": params}))?;
-        let mut answer = self.0.find(|message| (message["id"] == method).then(|| message.clone()))?;
+        self.answered(method, &[json!({"id": method, "method": method, "params": params})])
+    }
+
+    fn answered(&mut self, id: &str, messages: &[Value]) -> io::Result<Value> {
+        let mut answer = self.0.ask(messages, |message| (message["id"] == id).then(|| message.clone()))?;
         match answer.get("error") {
-            Some(error) => Err(io::Error::other(format!("{method}: {}", error["message"].as_str().unwrap_or("refused")))),
+            Some(error) => Err(io::Error::other(format!("{id}: {}", error["message"].as_str().unwrap_or("refused")))),
             None => Ok(answer["result"].take()),
         }
     }

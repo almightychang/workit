@@ -3461,6 +3461,7 @@ dependencies = [
 name = "workit-tui"
 version = "0.1.0"
 dependencies = [
+ "jiff 1.1.1",
  "ratatui",
  "terminput",
  "terminput-crossterm",

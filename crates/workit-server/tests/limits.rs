@@ -1,6 +1,6 @@
 use std::time::{Duration, Instant};
 
-use workit_protocol::{AccountLimits, Limit};
+use workit_core::{AccountLimits, Limit};
 
 #[allow(dead_code)]
 mod fixture;
@@ -17,6 +17,6 @@ fn the_overview_has_the_limits_of_each_account_that_has_some() {
         }
         std::thread::sleep(Duration::from_millis(20));
     };
-    let session = Limit { name: "5h".into(), used: 12, resets_in: None };
+    let session = Limit { name: "5h".into(), used: 12, resets: None };
     assert_eq!(limits, [AccountLimits { account: "claude".parse().unwrap(), limits: Some(vec![session]) }]);
 }

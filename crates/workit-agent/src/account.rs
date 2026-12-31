@@ -3,9 +3,9 @@ use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use workit_core::AccountName;
+use workit_core::{AccountName, Limit};
 
-use crate::{Harness, Limit};
+use crate::Harness;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Account {

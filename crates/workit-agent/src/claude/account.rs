@@ -2,10 +2,12 @@ use std::io;
 
 use jiff::Timestamp;
 use serde::Deserialize;
-use serde_json::{Value, json};
+use serde_json::Value;
+use workit_core::Limit;
 
+use super::protocol;
 use crate::exchange::Exchange;
-use crate::{Account, Limit};
+use crate::Account;
 
 const STREAM_JSON: [&str; 6] = ["-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose"];
 const LEAVES_NOTHING: [&str; 4] = ["--no-session-persistence", "--strict-mcp-config", "--settings", r#"{"disableAllHooks":true}"#];
@@ -18,8 +20,7 @@ pub fn identity(account: &Account) -> io::Result<Option<String>> {
 
 pub fn limits(account: &Account) -> io::Result<Option<Vec<Limit>>> {
     let mut claude = Exchange::start(account.command(&[&STREAM_JSON[..], &LEAVES_NOTHING].concat()))?;
-    claude.send(&json!({"type": "user", "message": {"role": "user", "content": "/usage"}}))?;
-    claude.find(reported)?.map(read).transpose()
+    claude.ask(&[protocol::user("/usage")], reported)?.map(read).transpose()
 }
 
 fn reported(message: &Value) -> Option<Option<Value>> {
@@ -78,6 +79,8 @@ impl From<Meter> for Limit {
 
 #[cfg(test)]
 mod tests {
+    use serde_json::json;
+
     use super::*;
 
     #[test]

@@ -6,8 +6,8 @@ mod codex;
 mod connection;
 mod exchange;
 mod harness;
-mod limit;
 mod store;
+mod transport;
 
 use std::io;
 use std::path::PathBuf;
@@ -17,10 +17,9 @@ pub use account::Account;
 pub use accounts::Accounts;
 pub use connection::{Cause, Connection, Connector, Event, Outcome, Progress};
 pub use harness::Harness;
-pub use limit::Limit;
 pub use store::AccountStore;
 use account::Home;
-use workit_core::{Refused, SessionId};
+use workit_core::{Limit, Refused, SessionId};
 
 pub trait Agent {
     fn interactive_command(&self, opening: &Opening) -> Result<Vec<String>, Refused>;

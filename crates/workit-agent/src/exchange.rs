@@ -1,18 +1,16 @@
-use std::io::{self, Write};
-use std::process::{Child, ChildStdin, Command, Stdio};
-use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
-use std::thread;
+use std::io;
+use std::process::{Command, Stdio};
+use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::time::{Duration, Instant};
 
 use serde_json::Value;
 
-use crate::connection::{Output, end};
+use crate::transport::Transport;
 
 const PATIENCE: Duration = Duration::from_secs(30);
 
 pub(crate) struct Exchange {
-    program: Child,
-    input: ChildStdin,
+    transport: Transport,
     messages: Receiver<Value>,
     deadline: Instant,
 }
@@ -23,34 +21,22 @@ impl Exchange {
     }
 
     fn start_within(patience: Duration, mut command: Command) -> io::Result<Exchange> {
-        let mut program = command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn()?;
-        let input = program.stdin.take().expect("its stdin is piped");
-        let mut output = Output::new(program.stdout.take().expect("its stdout is piped"));
-        let (sender, messages) = mpsc::channel();
-        thread::spawn(move || output.try_for_each(|message| sender.send(message)));
-        Ok(Exchange { program, input, messages, deadline: Instant::now() + patience })
+        command.stderr(Stdio::null());
+        let (transport, messages) = Transport::start(command)?;
+        Ok(Exchange { transport, messages, deadline: Instant::now() + patience })
     }
 
-    pub fn send(&mut self, message: &Value) -> io::Result<()> {
-        writeln!(self.input, "{message}")
-    }
-
-    pub fn find<T>(&self, wanted: impl Fn(&Value) -> Option<T>) -> io::Result<T> {
+    pub fn ask<T>(&mut self, messages: &[Value], answer: impl Fn(&Value) -> Option<T>) -> io::Result<T> {
+        self.transport.send(messages)?;
         loop {
             let message = self.messages.recv_timeout(self.deadline.saturating_duration_since(Instant::now())).map_err(|error| match error {
                 RecvTimeoutError::Timeout => io::Error::from(io::ErrorKind::TimedOut),
                 RecvTimeoutError::Disconnected => io::Error::other("the program ended before it answered"),
             })?;
-            if let Some(found) = wanted(&message) {
+            if let Some(found) = answer(&message) {
                 return Ok(found);
             }
         }
-    }
-}
-
-impl Drop for Exchange {
-    fn drop(&mut self) {
-        end(&mut self.program);
     }
 }
 
@@ -64,8 +50,7 @@ mod tests {
         let mut command = Command::new("sh");
         command.args(["-c", script]);
         let mut exchange = Exchange::start_within(patience, command)?;
-        exchange.send(&json!({"id": 1}))?;
-        exchange.find(|message| message.get("answer").cloned())
+        exchange.ask(&[json!({"id": 1})], |message| message.get("answer").cloned())
     }
 
     #[test]

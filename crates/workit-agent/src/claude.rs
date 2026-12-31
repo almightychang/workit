@@ -5,10 +5,10 @@ use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde_json::Value;
-use workit_core::{Refused, SessionId};
+use workit_core::{Limit, Refused, SessionId};
 
 use crate::account::Home;
-use crate::{Account, Adapter, Agent, Connector, Limit, Opening};
+use crate::{Account, Adapter, Agent, Connector, Opening};
 
 mod account;
 pub(crate) mod protocol;

@@ -1,5 +1,6 @@
 use std::num::NonZeroU16;
 
+use jiff::Timestamp;
 use ratatui::Frame as Screen;
 use ratatui::buffer::CellDiffOption;
 use ratatui::layout::{Constraint, Layout as Split, Margin, Position, Rect};
@@ -10,8 +11,8 @@ use ratatui::widgets::{
     Block, BorderType, Cell, Clear, Padding, Paragraph, Row, Scrollbar, ScrollbarOrientation, ScrollbarState, Table, TableState, Tabs, Wrap,
 };
 use workit_core::work::Status;
-use workit_core::{SandboxId, WorkId};
-use workit_protocol::{AccountLimits, Checks, Frame, Limit, Line, Thread, ThreadState, Usage, ordered};
+use workit_core::{AccountLimits, Limit, SandboxId, WorkId};
+use workit_protocol::{Checks, Frame, Line, Thread, ThreadState, Usage, ordered};
 
 use crate::app::{App, Attention, COLUMNS, Details, Front, Interaction, OPEN, Page, Tab, attention};
 use crate::landing;
@@ -97,7 +98,7 @@ fn draw_lists(screen: &mut Screen, app: &App, tick: usize) {
         draw_panel(screen, app, panel, tick);
     }
     if let Some(area) = layout.limits {
-        draw_limits(screen, &app.limits, area);
+        draw_limits(screen, app, area);
     }
     let target = app.moving().map(|(_, to)| to);
     for fold in &layout.folds {
@@ -317,7 +318,7 @@ fn layout<'a>(app: &'a App, body: Rect) -> Layout<'a> {
     match app.tab {
         Tab::Inbox => Layout { panels: vec![panel(&list::INBOX, "Inbox", None, app.inbox(), body)], folds: Vec::new(), limits: None },
         Tab::Agents => {
-            let rows = limit_rows(&app.limits).len() as u16;
+            let rows = limit_rows(app).len() as u16;
             let [limits, agents] = Split::vertical([Constraint::Length(rows + 2), Constraint::Fill(1)]).areas(body);
             Layout { panels: vec![panel(&list::AGENTS, "Agents", None, app.all(), agents)], folds: Vec::new(), limits: Some(limits) }
         }
@@ -446,12 +447,13 @@ fn draw_panel(screen: &mut Screen, app: &App, panel: &Panel, tick: usize) {
     }
 }
 
-fn draw_limits(screen: &mut Screen, accounts: &[AccountLimits], area: Rect) {
+fn draw_limits(screen: &mut Screen, app: &App, area: Rect) {
     let block = Block::bordered().border_type(BorderType::Rounded).border_style(DIM).title(Span::styled(" Usage ", bold(Color::Blue)));
-    screen.render_widget(Paragraph::new(limit_rows(accounts)).block(block.padding(Padding::horizontal(1))), area);
+    screen.render_widget(Paragraph::new(limit_rows(app)).block(block.padding(Padding::horizontal(1))), area);
 }
 
-fn limit_rows(accounts: &[AccountLimits]) -> Vec<Text<'static>> {
+fn limit_rows(app: &App) -> Vec<Text<'static>> {
+    let accounts = &app.limits;
     let account_width = accounts.iter().map(|account| account.account.to_string().chars().count()).max().unwrap_or(0);
     let all = accounts.iter().filter_map(|account| account.limits.as_ref()).flatten();
     let name_width = all.map(|limit| limit.name.chars().count()).max().unwrap_or(0);
@@ -459,7 +461,7 @@ fn limit_rows(accounts: &[AccountLimits]) -> Vec<Text<'static>> {
         let used = match limits.as_deref() {
             None => vec![vec![Span::styled("unknown", DIM)]],
             Some([]) => vec![vec![Span::styled("no limits", DIM)]],
-            Some(limits) => limits.iter().map(|limit| gauge(limit, name_width)).collect(),
+            Some(limits) => limits.iter().map(|limit| gauge(limit, app.at, name_width)).collect(),
         };
         let names = std::iter::once(account.to_string()).chain(std::iter::repeat(String::new()));
         names.zip(used).map(move |(name, used)| Text::from([vec![Span::raw(format!("{name:account_width$}  "))], used].concat()))
@@ -468,10 +470,10 @@ fn limit_rows(accounts: &[AccountLimits]) -> Vec<Text<'static>> {
     if rows.is_empty() { vec![Text::styled("unknown", DIM)] } else { rows }
 }
 
-fn gauge(limit: &Limit, name_width: usize) -> Vec<Span<'static>> {
+fn gauge(limit: &Limit, at: Timestamp, name_width: usize) -> Vec<Span<'static>> {
     const BAR: usize = 10;
     let full = (usize::from(limit.used.min(100)) * BAR + 50) / 100;
-    let resets = limit.resets_in.map_or(String::new(), |seconds| format!("resets in {}", until(seconds)));
+    let resets = limit.resets.map_or(String::new(), |resets| format!("resets in {}", until(resets.duration_since(at).as_secs().unsigned_abs())));
     vec![
         Span::raw(format!("{:name_width$}  ", limit.name)),
         Span::raw("█".repeat(full)),
@@ -751,7 +753,8 @@ mod tests {
         app.update(Input::Tab(Tab::Agents));
         assert!(find(&drawn(&app), "unknown").is_some());
 
-        let limit = |name: &str, used, resets_in| Limit { name: name.into(), used, resets_in };
+        let at = app.at;
+        let limit = |name: &str, used, resets_in: Option<i64>| Limit { name: name.into(), used, resets: resets_in.map(|seconds| at + jiff::SignedDuration::from_secs(seconds)) };
         let of = |account: &str, limits| AccountLimits { account: account.parse().unwrap(), limits };
         app.limits = vec![
             of("claude", Some(vec![limit("7d", 82, Some(2 * 86_400 + 14 * 3600 + 59)), limit("Fable 7d", 44, None)])),

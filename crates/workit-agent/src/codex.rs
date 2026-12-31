@@ -3,9 +3,9 @@ use std::io;
 use std::path::Path;
 
 use serde_json::json;
-use workit_core::{Refused, SessionId, refused};
+use workit_core::{Limit, Refused, SessionId, refused};
 
-use crate::{Account, Adapter, Agent, Connector, Limit, Opening};
+use crate::{Account, Adapter, Agent, Connector, Opening};
 
 mod account;
 pub(crate) mod protocol;

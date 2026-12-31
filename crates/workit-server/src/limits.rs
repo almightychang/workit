@@ -2,12 +2,11 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use workit_agent::{Account, AccountStore, Limit};
-use workit_core::AccountName;
+use jiff::Timestamp;
+use workit_agent::{Account, AccountStore};
+use workit_core::AccountLimits;
 
 const EVERY: Duration = Duration::from_secs(5 * 60);
-
-pub type AccountLimits = (AccountName, Option<Vec<Limit>>);
 
 #[derive(Default)]
 pub struct Limits {
@@ -16,7 +15,7 @@ pub struct Limits {
 }
 
 impl Limits {
-    pub fn read(&mut self, store: &AccountStore) -> Vec<AccountLimits> {
+    pub fn read(&mut self, store: &AccountStore, now: Timestamp) -> Vec<AccountLimits> {
         if self.asked_at.is_none_or(|at| at.elapsed() >= EVERY) {
             self.asked_at = Some(Instant::now());
             let (accounts, known) = (store.read(), Arc::clone(&self.known));
@@ -25,7 +24,7 @@ impl Limits {
                 *known.lock().expect("no one panics holding the limits") = answers;
             });
         }
-        self.known.lock().expect("no one panics holding the limits").clone()
+        self.known.lock().expect("no one panics holding the limits").iter().map(|account| account.current(now)).collect()
     }
 }
 
@@ -44,5 +43,5 @@ fn limits(account: &Account) -> Option<AccountLimits> {
             None
         }
     };
-    Some((account.name.clone(), known))
+    Some(AccountLimits { account: account.name.clone(), limits: known })
 }
