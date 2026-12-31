@@ -22,6 +22,9 @@ and offer to launch it.
   outbound, done), `--title`, `--brief -` from stdin, `--project`, and
   `--blocked-by` or `--derives-from` with comma-separated ids.
 - `workit launch <id>` delegates a Work: its agent starts in its own sandbox, or resumes.
+  It starts on the account `claude` unless the person asks for another, given as
+  `--account <name>`, and stays on it. `workit doctor` lists the accounts; a
+  person adds one from outside the sandbox with `workit login claude <name>`.
 - `workit peek <sandbox>` prints what a sandbox shows, and `workit poke <sandbox>
   "<message>"` sends it a message: an agent reads it, a shell runs it. `workit show <id>`
   lists a Work's open `sandboxes`: its `agent` and a person's `shells`. A message that

@@ -1,18 +1,8 @@
-//! The issues and pull requests on a forge, GitHub or GitLab, that Works
-//! watch: which Work watches which thread, what workit last saw of each, what
-//! changed between two looks, and what to do about it. A GitLab merge
-//! request is a pull request here.
-//!
-//! A Work under way whose threads are all through is done without asking
-//! anyone. CI that runs or passes is only kept. Any other change goes to the
-//! Work's agent, which looks into it; an outbound Work is back in processing.
-
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::str::FromStr;
 
 use jiff::Timestamp;
-use serde::{Deserialize, Serialize};
 
 use crate::work::{self, Actor, Status};
 use crate::{Refused, State as Workit, Url, WorkId, refused};
@@ -22,55 +12,43 @@ pub struct Snapshot {
     pub title: String,
     pub state: State,
     pub updated: Timestamp,
-    /// What people wrote on it, review comments included.
     pub comments: u32,
-    /// A pull request's CI on its latest commit; none for an issue, or
-    /// before any check reports.
     pub checks: Option<Checks>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum State {
     Open,
     Closed,
-    /// Only a pull request merges.
     Merged,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Checks {
     Pending,
     Passed,
-    /// Any check failed, even while others still run.
     Failed,
 }
 
-/// What changed on a thread between two looks.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum Change {
     State { from: State, to: State },
     Comments { added: u32 },
     Checks { from: Option<Checks>, to: Option<Checks> },
 }
 
-/// What a Work that watches threads is to do.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Effect {
-    /// Its agent looks into a change, so a person finds it analyzed.
     Analyze { work: WorkId, thread: Url, change: Change },
-    /// The Work is through with every thread: it is done, or, if it may not
-    /// be yet, its agent looks into what just changed on them.
     Finish { work: WorkId, updates: Vec<(Url, Change)> },
 }
 
-/// The Work watches the thread from now on.
 pub fn link(state: &mut Workit, work: WorkId, thread: Url) -> Result<(), Refused> {
     state.work(&work)?;
     state.links.insert((work, thread));
     Ok(())
 }
 
-/// The Work stops watching the thread; a thread no Work watches is forgotten.
 pub fn unlink(state: &mut Workit, work: WorkId, thread: Url) -> Result<(), Refused> {
     if !state.links.remove(&(work.clone(), thread.clone())) {
         return Err(refused!("{work} does not watch {thread}"));
@@ -85,9 +63,6 @@ fn is_watched(state: &Workit, thread: &Url) -> bool {
     state.links.iter().any(|(_, linked)| linked == thread)
 }
 
-/// Keeps what the thread is now, and says what changed since the last look.
-/// The first look only sets what later ones are told apart from; a thread no
-/// Work watches any more is ignored.
 pub fn observe(state: &mut Workit, thread: Url, now: Snapshot) -> Vec<Change> {
     if !is_watched(state, &thread) {
         return Vec::new();
@@ -104,10 +79,6 @@ fn changes(before: &Snapshot, now: &Snapshot) -> Vec<Change> {
     [state, comments, checks].into_iter().flatten().collect()
 }
 
-/// What the Works are to do now their threads went from `before` to
-/// `after`: those through with every thread finish, as often as asked until
-/// they are done; the others' agents look into what changed, the first look
-/// at a thread being no news.
 pub fn effects(before: &Workit, after: &Workit) -> Vec<Effect> {
     let unfinished: BTreeSet<&WorkId> = after.links.iter().map(|(work, _)| work).filter(|work| !after.is_finished(work)).collect();
     let mut effects = Vec::new();
@@ -123,15 +94,12 @@ pub fn effects(before: &Workit, after: &Workit) -> Vec<Effect> {
     effects
 }
 
-/// What changed on the threads the Work watches, each looked at before.
 fn updates(before: &Workit, after: &Workit, work: &WorkId) -> Vec<(Url, Change)> {
     let threads = after.links.iter().filter(|(linked, _)| linked == work).map(|(_, thread)| thread);
     let seen = threads.filter_map(|thread| Some((thread, before.snapshots.get(thread)?, after.snapshots.get(thread)?)));
     seen.flat_map(|(thread, was, now)| changes(was, now).into_iter().map(|change| (thread.clone(), change))).collect()
 }
 
-/// Whether the Work under way is through with every thread it watches, as
-/// last seen: none is open, and a pull request merged.
 pub fn finishes(state: &Workit, work: &WorkId) -> bool {
     let threads = state.links.iter().filter(|(linked, _)| linked == work);
     let seen: Option<Vec<State>> = threads.map(|(_, thread)| state.snapshots.get(thread).map(|snapshot| snapshot.state)).collect();
@@ -139,7 +107,6 @@ pub fn finishes(state: &Workit, work: &WorkId) -> bool {
     through && state.works.get(work).is_some_and(|work| matches!(work.status, Status::Processing | Status::Outbound))
 }
 
-/// Marks the Work done for its threads, and says which pull requests merged.
 pub fn finish(state: &mut Workit, id: WorkId) -> Result<Vec<(Url, Change)>, Refused> {
     if !finishes(state, &id) {
         return Err(refused!("{id} is not under way with every thread through"));
@@ -151,15 +118,10 @@ pub fn finish(state: &mut Workit, id: WorkId) -> Result<Vec<(Url, Change)>, Refu
     Ok(merged.map(|(_, thread)| (thread.clone(), Change::State { from: State::Open, to: State::Merged })).collect())
 }
 
-/// What the Work sent out was answered on its threads: it is back in
-/// processing.
 pub fn answered(state: &mut Workit, work: &WorkId) -> Result<(), Refused> {
     work::move_on(state, work, &[Status::Outbound], Status::Processing)
 }
 
-/// What the Work's agent is told of the changes on the threads it watches,
-/// as `state` stood before: what happened, that an outbound Work is back in
-/// processing, and that it reports before it changes anything.
 pub fn message(state: &Workit, work: &WorkId, told: &[(Url, Change)]) -> String {
     let lines: Vec<String> = told.iter().map(|(thread, change)| format!("- {thread}: {}", news(change))).collect();
     let outbound = state.works.get(work).is_some_and(|work| work.status == Status::Outbound);
@@ -182,16 +144,13 @@ fn news(change: &Change) -> String {
     }
 }
 
-/// The threads to look at: those watched by an unfinished Work.
 pub fn threads(state: &Workit) -> BTreeSet<Url> {
     state.links.iter().filter(|(work, _)| !state.is_finished(work)).map(|(_, thread)| thread.clone()).collect()
 }
 
-/// Where to look for pull requests made from an unfinished Work's branch:
-/// its project's address.
-pub fn branches(state: &Workit) -> BTreeMap<WorkId, Url> {
+pub fn branches(state: &Workit) -> BTreeMap<WorkId, (Url, String)> {
     let unfinished = state.works.iter().filter(|(_, work)| !work.status.is_finished());
-    unfinished.filter_map(|(id, work)| Some((id.clone(), state.projects.get(&work.project)?.url.clone()))).collect()
+    unfinished.filter_map(|(id, work)| Some((id.clone(), (state.projects.get(&work.project)?.url.clone(), id.branch())))).collect()
 }
 
 macro_rules! words {
@@ -212,20 +171,20 @@ macro_rules! words {
                 }
             }
         }
+
+        serde_plain::derive_serialize_from_display!($type);
+        serde_plain::derive_deserialize_from_fromstr!($type, stringify!($type));
     };
 }
 
 words!(State { Open = "open", Closed = "closed", Merged = "merged" });
 words!(Checks { Pending = "pending", Passed = "passed", Failed = "failed" });
 
-/// The checks as a word, `-` for none.
 fn word(checks: Option<Checks>) -> String {
     checks.map_or("-".into(), |checks| checks.to_string())
 }
 
 impl fmt::Display for Change {
-    /// One line, read back by `FromStr`: `state open merged`, `comments 3`,
-    /// `checks pending failed`.
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
         match self {
             Change::State { from, to } => write!(f, "state {from} {to}"),
@@ -234,6 +193,9 @@ impl fmt::Display for Change {
         }
     }
 }
+
+serde_plain::derive_serialize_from_display!(Change);
+serde_plain::derive_deserialize_from_fromstr!(Change, "what changed on a thread");
 
 impl FromStr for Change {
     type Err = Refused;
@@ -253,7 +215,7 @@ impl FromStr for Change {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{Project, Status, Work};
+    use crate::{Fresh, Project, Status, Work, lifecycle, work};
 
     const THREAD: &str = "https://github.com/owner/name/pull/1";
 
@@ -264,7 +226,7 @@ mod tests {
     fn with_work(id: &str, status: Status) -> Workit {
         let mut state = Workit::default();
         state.projects.insert("p".into(), Project { name: "p".parse().unwrap(), url: "git@github.com:owner/name.git".into() });
-        state.works.insert(id.into(), Work { status, ..Work::new("p".into()) });
+        work::create(&mut state, id.into(), Work { status, ..Work::new("p".into()) }).unwrap();
         state
     }
 
@@ -286,7 +248,7 @@ mod tests {
     #[test]
     fn a_thread_no_work_watches_is_forgotten_and_ignored() {
         let mut state = with_work("a", Status::Processing);
-        state.works.insert("b".into(), Work::new("p".into()));
+        work::create(&mut state, "b".into(), Work::new("p".into())).unwrap();
         link(&mut state, "a".into(), THREAD.into()).unwrap();
         link(&mut state, "b".into(), THREAD.into()).unwrap();
         observe(&mut state, THREAD.into(), snapshot(State::Open, 0, None));
@@ -304,12 +266,12 @@ mod tests {
     #[test]
     fn only_unfinished_works_are_looked_at() {
         let mut state = with_work("open", Status::Outbound);
-        state.works.insert("done".into(), Work { status: Status::Done, ..Work::new("p".into()) });
+        work::create(&mut state, "done".into(), Work { status: Status::Done, ..Work::new("p".into()) }).unwrap();
         link(&mut state, "open".into(), THREAD.into()).unwrap();
         link(&mut state, "done".into(), "https://github.com/owner/name/issues/2".into()).unwrap();
         assert_eq!(threads(&state), BTreeSet::from([Url::from(THREAD)]));
 
-        assert_eq!(branches(&state), BTreeMap::from([(WorkId::from("open"), Url::from("git@github.com:owner/name.git"))]));
+        assert_eq!(branches(&state), BTreeMap::from([(WorkId::from("open"), ("git@github.com:owner/name.git".into(), "workit/open".into()))]));
     }
 
     #[test]
@@ -325,8 +287,6 @@ mod tests {
 
     const ISSUE: &str = "https://github.com/owner/name/issues/2";
 
-    /// An outbound Work with its pull request at `THREAD`, open, and the issue
-    /// it came from, closed.
     fn outbound() -> Workit {
         let mut state = with_work("a", Status::Outbound);
         link(&mut state, "a".into(), THREAD.into()).unwrap();
@@ -405,8 +365,8 @@ mod tests {
     fn a_work_finishes_while_its_agent_runs() {
         let mut state = outbound();
         observe(&mut state, THREAD.into(), snapshot(State::Merged, 0, None));
-        state.sessions.insert(crate::Agent::Work("a".into()), "s".into());
-        state.running.insert(crate::Agent::Work("a".into()), "x".into());
+        let fresh = Fresh { sandbox: "x".into(), session: "s".into(), account: "claude".parse().unwrap() };
+        lifecycle::launch(&mut state, &"a".into(), None, fresh).unwrap();
         finish(&mut state, "a".into()).unwrap();
         assert_eq!(state.works[&WorkId::from("a")].status, Status::Done);
     }

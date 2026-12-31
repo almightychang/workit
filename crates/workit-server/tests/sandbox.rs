@@ -1,25 +1,23 @@
-//! A sandbox is the server's child: its program, a person's shell or the
-//! agent on a session, writes only to the Work's workspace, its screen is
-//! the server's, and it is closed when the program ends or the server does.
-//! What the program writes reaches the person who watches, and what the
-//! person does reaches the program the way the program asked for it.
-
 mod fixture;
 
 use std::time::{Duration, Instant};
 
-use fixture::{active_work, active_work_with, close_exited, start, start_at};
+use fixture::{active_work, agent_in, close_exited, start, start_at, user_home};
 use tempfile::TempDir;
 use workit_protocol::{Event, ImageKind, Input, Key, KeyCode, KeyModifiers, Line, Mouse, MouseAction, MouseButton, View};
-use workit_server::Workit;
-use workit_server::claude::Claude;
+use workit_server::{Ended, Workit};
 use workit_server::status::Status;
-use workit_core::{Agent, SandboxId, SessionId};
+use workit_agent::{AccountStore, Harness};
+use workit_core::{AccountName, Fresh, SandboxId, SessionId, WorkId, desk};
 use workit_server::Action;
 
 const PATIENCE: Duration = Duration::from_secs(10);
 
-/// A folder outside /tmp, which sandboxes cover with a fresh one.
+fn launch_as(workit: &mut Workit, work: WorkId, sandbox: SandboxId, session: SessionId) {
+    let fresh = Fresh { sandbox, session, account: "claude".parse().unwrap() };
+    workit.request(Action::Launch { work, account: None, fresh }).unwrap();
+}
+
 fn workdir() -> TempDir {
     tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap()
 }
@@ -97,7 +95,6 @@ fn a_program_reports_its_status_and_has_its_question_answered() {
     assert!(answered.contains("?   :   s   t"), "{answered}");
 }
 
-/// Polls until `done` holds or patience runs out.
 fn eventually(mut done: impl FnMut() -> bool) -> bool {
     let deadline = Instant::now() + PATIENCE;
     loop {
@@ -115,11 +112,11 @@ fn eventually(mut done: impl FnMut() -> bool) -> bool {
 fn the_screens_see_every_work_and_drive_its_sandboxes() {
     let dir = workdir();
     let (mut workit, id) = active_work(&dir);
-    let line_of = |workit: &mut Workit| workit.overview().unwrap().works.into_iter().find(|line| line.id == id.to_string()).unwrap();
+    let line_of = |workit: &mut Workit| workit.overview().unwrap().works.into_iter().find(|line| line.id == id).unwrap();
     let before = line_of(&mut workit);
     assert_eq!((before.agent, before.workspace.map(|workspace| workspace.sandboxes)), (None, Some(0)));
 
-    let agent = workit.launch(Agent::Work(id.clone())).unwrap();
+    let agent = workit.launch(id.clone(), None).unwrap();
     workit.input(&agent, b"echo hi-$((40 + 2))\r".to_vec()).unwrap();
     let wide = |frame: &workit_protocol::Frame| frame.cols == 100 && frame.cells.iter().map(|cell| cell.text.as_str()).collect::<String>().contains("hi-42");
     assert!(eventually(|| wide(&workit.screen(&agent, 100, 30, None).unwrap().frame)));
@@ -131,12 +128,12 @@ fn the_screens_see_every_work_and_drive_its_sandboxes() {
     assert!(report(line_of(&mut workit)).unwrap().seen, "showing its screen is looking at it");
 
     let line = line_of(&mut workit);
-    assert_eq!(line.agent.unwrap().sandbox, agent.to_string());
+    assert_eq!(line.agent.unwrap().sandbox, agent);
     let workspace = line.workspace.unwrap();
     assert_eq!(workspace.sandboxes, 1);
     assert!(workspace.memory.is_some_and(|bytes| bytes > 0), "its shell holds memory");
 
-    workit.stop(Agent::Work(id.clone())).unwrap();
+    workit.stop(id.clone()).unwrap();
     let stopped = line_of(&mut workit);
     assert_eq!((stopped.agent, stopped.conversation), (None, true), "a stopped agent's conversation stays to resume");
     assert_eq!(stopped.workspace.map(|workspace| workspace.sandboxes), Some(0));
@@ -147,9 +144,9 @@ fn a_shell_runs_what_it_is_poked_and_release_ends_every_shell() {
     let dir = workdir();
     let (mut workit, id) = active_work(&dir);
     let shells = [workit.open_shell(id.clone()).unwrap(), workit.open_shell(id.clone()).unwrap()];
-    let line = workit.overview().unwrap().works.into_iter().find(|line| line.id == id.to_string()).unwrap();
-    let listed: std::collections::BTreeSet<String> = line.shells.into_iter().collect();
-    assert_eq!(listed, shells.iter().map(ToString::to_string).collect());
+    let line = workit.overview().unwrap().works.into_iter().find(|line| line.id == id).unwrap();
+    let listed: std::collections::BTreeSet<SandboxId> = line.shells.into_iter().collect();
+    assert_eq!(listed, shells.iter().cloned().collect());
 
     assert!(eventually(|| workit.poke(&shells[0], "touch poked").is_ok()), "bash takes pastes once its prompt is up");
     let poked = dir.path().join("home/workspaces").join(id.to_string()).join("poked");
@@ -157,7 +154,7 @@ fn a_shell_runs_what_it_is_poked_and_release_ends_every_shell() {
 
     workit.request(Action::Release(id.clone())).unwrap();
     assert!(shells.iter().all(|shell| workit.terminal(shell).is_none()), "the shells end with the workspace");
-    assert!(workit.load().unwrap().shells.is_empty());
+    assert!(workit.load().unwrap().shells_in(&id.workspace()).next().is_none());
 }
 
 #[test]
@@ -170,8 +167,34 @@ fn a_sandbox_closes_when_its_program_ends() {
     workit.terminal(&sandbox).unwrap().handle.input(b"exit\r".to_vec());
 
     assert_eq!(close_exited(&mut workit, PATIENCE), Some(sandbox.clone()));
-    assert!(workit.load().unwrap().sandboxes().is_empty());
+    assert!(workit.load().unwrap().sandboxes.is_empty());
     assert!(workit.terminal(&sandbox).is_none());
+}
+
+#[test]
+fn what_an_agents_last_run_did_is_not_taken_for_its_next_runs() {
+    let dir = workdir();
+    let (mut workit, id) = active_work(&dir);
+    for (command, is_last) in [
+        ("printf '\\033]7501;state=working\\007\\033]7501;state=done\\007'\r", (|ended| matches!(ended, Ended::Turn(_))) as fn(&Ended) -> bool),
+        ("exit\r", |ended| matches!(ended, Ended::Program(_))),
+    ] {
+        let sandbox = workit.launch(id.clone(), None).unwrap();
+        workit.input(&sandbox, command.into()).unwrap();
+        let ended = loop {
+            match workit.next(Some(PATIENCE)).expect("the program is heard") {
+                workit_server::Event::Ended(ended) if is_last(&ended) => break ended,
+                _ => {}
+            }
+        };
+        workit.stop(id.clone()).unwrap();
+        assert_eq!(workit.launch(id.clone(), None).unwrap(), sandbox, "the next run is in the same sandbox");
+
+        workit.handle(ended).unwrap();
+        let state = workit.load().unwrap();
+        assert!(state.is_running(&id) && state.inbox.is_empty(), "{command:?}");
+        workit.stop(id.clone()).unwrap();
+    }
 }
 
 #[test]
@@ -184,8 +207,8 @@ fn a_restarted_server_finds_its_sandboxes_gone() {
     let workit = start(&dir);
 
     let state = workit.load().unwrap();
-    assert!(state.sandboxes().is_empty());
-    assert!(state.workspaces.contains(&id));
+    assert!(state.sandboxes.is_empty());
+    assert!(state.is_active(&id));
 }
 
 #[test]
@@ -193,7 +216,7 @@ fn launching_starts_the_works_conversation_and_resumes_it_later() {
     let dir = workdir();
     let (mut workit, id) = active_work(&dir);
     let session = SessionId::new();
-    workit.request(Action::Launch { agent: Agent::Work(id.clone()), sandbox: "x1".into(), fresh: session.clone() }).unwrap();
+    launch_as(&mut workit, id.clone(), "x1".into(), session.clone());
     let command = format!("agent --session-id {session}");
     let started = wait_for_screen(&workit, &"x1".into(), "told: # workit: start");
     assert!(started.contains(&command), "{started}");
@@ -201,61 +224,126 @@ fn launching_starts_the_works_conversation_and_resumes_it_later() {
     assert!(started.contains("told: # workit: start"), "a delegated Work's agent prepares to discuss it: {started}");
     assert_eq!(workit.load().unwrap().works[&id].status, workit_core::Status::Processing, "delegating starts the Work");
 
-    workit.request(Action::Stop(Agent::Work(id.clone()))).unwrap();
-    workit.request(Action::Launch { agent: Agent::Work(id.clone()), sandbox: "x2".into(), fresh: SessionId::new() }).unwrap();
+    workit.stop(id.clone()).unwrap();
+    launch_as(&mut workit, id.clone(), "x2".into(), SessionId::new());
 
-    let resumed = wait_for_screen(&workit, &"x2".into(), &format!("agent --resume {session}"));
+    let resumed = wait_for_screen(&workit, &"x1".into(), &format!("agent --resume {session}"));
     assert!(resumed.contains(&format!("agent --resume {session}")), "{resumed}");
     assert!(!resumed.contains("told:"), "a resumed conversation goes on as it was: {resumed}");
 }
 
 #[test]
-fn claude_code_trusts_the_project_and_resumes_only_a_conversation_it_saved() {
-    let dir = workdir();
-    let home = dir.path().join("claude-home");
-    std::fs::create_dir(&home).unwrap();
-    let (mut workit, id) = active_work_with(&dir, Some(Claude { home: home.clone() }));
-    let session = SessionId::new();
-    workit.request(Action::Launch { agent: Agent::Work(id.clone()), sandbox: "x1".into(), fresh: session.clone() }).unwrap();
-    let config = std::fs::read_to_string(home.join(".claude.json")).unwrap();
-    assert!(config.contains("hasTrustDialogAccepted"), "{config}");
-
-    workit.request(Action::Stop(Agent::Work(id.clone()))).unwrap();
-    workit.request(Action::Launch { agent: Agent::Work(id.clone()), sandbox: "x2".into(), fresh: SessionId::new() }).unwrap();
-    let fresh = format!("agent --session-id {session}");
-    assert!(wait_for_screen(&workit, &"x2".into(), &fresh).contains(&fresh), "nothing was said, so nothing to resume");
-
-    let workspace: String = dir.path().join("home/workspaces").join(id.to_string()).to_str().unwrap().into();
-    let folder: String = workspace.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect();
-    std::fs::create_dir_all(home.join(".claude/projects").join(&folder)).unwrap();
-    std::fs::write(home.join(".claude/projects").join(&folder).join(format!("{session}.jsonl")), "").unwrap();
-    workit.request(Action::Stop(Agent::Work(id.clone()))).unwrap();
-    workit.request(Action::Launch { agent: Agent::Work(id.clone()), sandbox: "x3".into(), fresh: SessionId::new() }).unwrap();
-    let resumed = format!("agent --resume {session}");
-    assert!(wait_for_screen(&workit, &"x3".into(), &resumed).contains(&resumed));
-}
-
-#[test]
-fn a_restarted_server_resumes_the_agents_that_were_running() {
+fn claude_code_trusts_the_project_and_starts_over_a_conversation_it_never_saved() {
     let dir = workdir();
     let (mut workit, id) = active_work(&dir);
     let session = SessionId::new();
-    workit.request(Action::Launch { agent: Agent::Work(id.clone()), sandbox: "x1".into(), fresh: session.clone() }).unwrap();
+    launch_as(&mut workit, id.clone(), "x1".into(), session.clone());
+    let config = std::fs::read_to_string(user_home(&dir).join(".claude.json")).unwrap();
+    assert!(config.contains("hasTrustDialogAccepted"), "{config}");
+    let fresh = format!("agent --session-id {session}");
+    assert!(wait_for_screen(&workit, &"x1".into(), "told:").contains(&fresh));
+
+    workit.stop(id.clone()).unwrap();
+    std::fs::remove_dir_all(user_home(&dir).join(".claude/projects")).unwrap();
+    launch_as(&mut workit, id.clone(), "x2".into(), SessionId::new());
+
+    assert!(wait_for_screen(&workit, &"x1".into(), &fresh).contains(&fresh), "nothing was saved, so nothing to resume");
+}
+
+#[test]
+fn a_restarted_server_resumes_the_agents_that_were_running_each_in_its_own_sandbox() {
+    let dir = workdir();
+    let (mut workit, id) = active_work(&dir);
+    let session = SessionId::new();
+    launch_as(&mut workit, id.clone(), "x1".into(), session.clone());
+    wait_for_screen(&workit, &"x1".into(), "told:");
     drop(workit);
 
     let workit = start(&dir);
 
-    let sandbox = workit.load().unwrap().running.get(&Agent::Work(id.clone())).cloned().expect("the agent runs again");
-    let screen = wait_for_screen(&workit, &sandbox, &format!("agent --resume {session}"));
+    let screen = wait_for_screen(&workit, &"x1".into(), &format!("agent --resume {session}"));
     assert!(screen.contains(&format!("agent --resume {session}")), "{screen}");
+}
+
+fn added(dir: &TempDir, account: &str) -> AccountName {
+    let accounts = AccountStore { user_home: user_home(dir), folder: dir.path().join("home/accounts"), programs: dir.path().into() };
+    let account = account.parse().unwrap();
+    std::fs::create_dir_all(user_home(dir).join(".claude")).unwrap();
+    std::fs::write(user_home(dir).join(".claude/settings.json"), "shared").unwrap();
+    accounts.add(Harness::Claude, &account).unwrap();
+    account
+}
+
+#[test]
+fn an_agent_works_on_the_account_it_started_on_and_writes_to_no_other() {
+    let dir = workdir();
+    let work = added(&dir, "work");
+    let (mut workit, id) = active_work(&dir);
+    let sandbox = workit.launch(id.clone(), Some(work.clone())).unwrap();
+    wait_for_screen(&workit, &sandbox, "told:");
+    let own = user_home(&dir).join(".claude");
+    run(&workit, &sandbox, &format!("touch $CLAUDE_CONFIG_DIR/mine {}/theirs; cat $CLAUDE_CONFIG_DIR/settings.json > read; echo >> $CLAUDE_CONFIG_DIR/settings.json; echo tried", own.display()));
+    assert!(eventually(|| screen_text(&workit, &sandbox).lines().any(|line| line == "tried")));
+    assert!(dir.path().join("home/accounts/claude/work/mine").exists() && !own.join("theirs").exists());
+    assert_eq!(std::fs::read_to_string(dir.path().join("home/workspaces").join(id.to_string()).join("read")).unwrap(), "shared");
+    assert_eq!(std::fs::read_to_string(own.join("settings.json")).unwrap(), "shared", "the settings accounts share are not an agent's to change");
+    let line = workit.overview().unwrap().works.remove(0);
+    assert_eq!(line.agent.unwrap().account, "work".parse().unwrap());
+
+    let session = agent_in(&workit, &id.workspace()).unwrap().1.session;
+    workit.stop(id.clone()).unwrap();
+    assert!(workit.launch(id.clone(), Some("claude".parse().unwrap())).is_err(), "its conversation is kept on the other account");
+    assert_eq!(workit.launch(id, None).unwrap(), sandbox, "an agent keeps its sandbox");
+    let resumed = format!("agent --resume {session}");
+    assert!(wait_for_screen(&workit, &sandbox, &resumed).contains(&resumed));
+}
+
+#[test]
+fn an_agent_starts_on_no_account_that_was_not_added_nor_one_workit_cannot_show() {
+    let dir = workdir();
+    let (mut workit, id) = active_work(&dir);
+    for account in ["wrok", "codex"] {
+        assert!(workit.launch(id.clone(), Some(account.parse().unwrap())).is_err(), "{account}");
+        assert!(workit.load().unwrap().sandboxes.is_empty(), "a refused launch leaves no conversation");
+    }
+}
+
+#[test]
+fn a_restarted_server_leaves_off_only_the_agents_whose_account_is_gone() {
+    let dir = workdir();
+    let work = added(&dir, "work");
+    let (mut workit, id) = active_work(&dir);
+    workit.launch(id.clone(), Some(work)).unwrap();
+    workit.launch_desk().unwrap();
+    drop(workit);
+    std::fs::remove_dir_all(dir.path().join("home/accounts/claude/work")).unwrap();
+
+    let state = start(&dir).load().unwrap();
+
+    assert_eq!(state.all_running().map(|(_, sandbox)| sandbox.workspace.clone()).collect::<Vec<_>>(), [desk::workspace()]);
+    assert!(state.agent_in(&id.workspace()).is_some());
+}
+
+#[test]
+fn a_restarted_server_leaves_off_an_agent_whose_account_it_can_no_longer_show() {
+    let dir = workdir();
+    let work = added(&dir, "work");
+    let (mut workit, id) = active_work(&dir);
+    workit.launch(id, Some(work)).unwrap();
+    drop(workit);
+    let accounts = dir.path().join("home/accounts");
+    std::fs::create_dir_all(accounts.join("codex")).unwrap();
+    std::fs::rename(accounts.join("claude/work"), accounts.join("codex/work")).unwrap();
+
+    assert!(start(&dir).load().unwrap().all_running().next().is_none());
 }
 
 #[test]
 fn the_desk_works_in_its_own_folder_and_resumes_after_a_restart() {
     let dir = workdir();
     let mut workit = start(&dir);
-    let sandbox = workit.launch(Agent::Desk).unwrap();
-    let session = workit.load().unwrap().sessions.get(&Agent::Desk).cloned().expect("the Desk's conversation is recorded");
+    let sandbox = workit.launch_desk().unwrap();
+    let session = agent_in(&workit, &desk::workspace()).map(|(_, agent)| agent.session).expect("the Desk's conversation is recorded");
     let started = wait_for_screen(&workit, &sandbox, "told: # workit: welcome");
     assert!(started.contains(&format!("agent --session-id {session}")), "{started}");
     assert!(started.contains("told: # workit: welcome"), "with no project yet, the Desk greets the person: {started}");
@@ -267,7 +355,6 @@ fn the_desk_works_in_its_own_folder_and_resumes_after_a_restart() {
 
     let workit = start(&dir);
 
-    let sandbox = workit.load().unwrap().running.get(&Agent::Desk).cloned().expect("the Desk runs again");
     let resumed = format!("agent --resume {session}");
     assert!(wait_for_screen(&workit, &sandbox, &resumed).contains(&resumed));
 }
@@ -276,7 +363,7 @@ fn the_desk_works_in_its_own_folder_and_resumes_after_a_restart() {
 fn claude_code_draws_fullscreen_even_once_it_gave_fullscreen_up_on_this_machine() {
     let dir = workdir();
     let mut workit = start(&dir);
-    let sandbox = workit.launch(Agent::Desk).unwrap();
+    let sandbox = workit.launch_desk().unwrap();
     wait_for_screen(&workit, &sandbox, "You are the Desk");
     workit.input(&sandbox, b"echo $CLAUDE_CODE_NO_FLICKER > flicker\n".to_vec()).unwrap();
     let flicker = dir.path().join("home/desk/flicker");
@@ -287,7 +374,7 @@ fn claude_code_draws_fullscreen_even_once_it_gave_fullscreen_up_on_this_machine(
 fn the_desk_greets_no_one_once_there_is_a_project() {
     let dir = workdir();
     let (mut workit, _) = active_work(&dir);
-    let sandbox = workit.launch(Agent::Desk).unwrap();
+    let sandbox = workit.launch_desk().unwrap();
     let started = wait_for_screen(&workit, &sandbox, "You are the Desk");
     assert!(!started.contains("told:"), "{started}");
 }
@@ -295,8 +382,8 @@ fn the_desk_greets_no_one_once_there_is_a_project() {
 #[test]
 fn a_sandbox_reaches_the_socket_its_server_makes_later_even_with_the_home_under_tmp() {
     let (dir, home) = (workdir(), tempfile::tempdir_in("/tmp").unwrap());
-    let mut workit = start_at(&dir, home.path().to_owned(), None);
-    let sandbox = workit.launch(Agent::Desk).unwrap();
+    let mut workit = start_at(&dir, home.path().to_owned());
+    let sandbox = workit.launch_desk().unwrap();
     wait_for_screen(&workit, &sandbox, "You are the Desk");
     let socket = workit_protocol::socket(home.path());
     let _server = std::os::unix::net::UnixListener::bind(&socket).unwrap();
@@ -308,7 +395,7 @@ fn a_sandbox_reaches_the_socket_its_server_makes_later_even_with_the_home_under_
 fn the_mouse_reaches_a_program_only_once_it_asks_for_the_mouse() {
     let dir = workdir();
     let mut workit = start(&dir);
-    let sandbox = workit.launch(Agent::Desk).unwrap();
+    let sandbox = workit.launch_desk().unwrap();
     wait_for_screen(&workit, &sandbox, "You are the Desk");
     let click = Mouse { action: MouseAction::Press, button: Some(MouseButton::Left), col: 2, row: 3 };
     workit.send(&sandbox, Input::Mouse(click)).unwrap();
@@ -323,7 +410,6 @@ fn the_mouse_reaches_a_program_only_once_it_asks_for_the_mouse() {
     assert!(workit.screen(&sandbox, 80, 24, None).unwrap().frame.mouse, "and then that the program reads it");
 }
 
-/// Every process the one at `root` started, and theirs, in the order /proc lists them.
 fn descendants(root: u32) -> Vec<u32> {
     let children = |pid: u32| std::fs::read_to_string(format!("/proc/{pid}/task/{pid}/children")).unwrap_or_default();
     let mut found = vec![root];
@@ -339,7 +425,7 @@ fn descendants(root: u32) -> Vec<u32> {
 fn a_process_is_known_by_the_sandbox_it_runs_in_however_deep() {
     let dir = workdir();
     let mut workit = start(&dir);
-    let sandbox = workit.launch(Agent::Desk).unwrap();
+    let sandbox = workit.launch_desk().unwrap();
     wait_for_screen(&workit, &sandbox, "You are the Desk");
     workit.input(&sandbox, b"sh -c 'sleep 30'\n".to_vec()).unwrap();
     let program = workit.terminal(&sandbox).unwrap().pid.unwrap();
@@ -354,7 +440,7 @@ fn a_process_is_known_by_the_sandbox_it_runs_in_however_deep() {
 fn a_poke_is_pasted_whole_and_sent_only_to_a_program_that_takes_pastes() {
     let dir = workdir();
     let mut workit = start(&dir);
-    let sandbox = workit.launch(Agent::Desk).unwrap();
+    let sandbox = workit.launch_desk().unwrap();
     wait_for_screen(&workit, &sandbox, "You are the Desk");
     assert!(workit.poke(&sandbox, "echo typed").is_err(), "a program that never turned on bracketed paste takes no poke");
 
@@ -367,10 +453,9 @@ fn a_poke_is_pasted_whole_and_sent_only_to_a_program_that_takes_pastes() {
     assert_eq!(read(), b"\x1b[200~a\n [201~b\x1b[201~\r", "one paste, its escape blanked so it cannot end the paste early, then Enter");
 }
 
-/// The Desk's shell, ready for commands, in the folder it works in.
 fn shell(dir: &TempDir) -> (Workit, SandboxId) {
     let mut workit = start(dir);
-    let sandbox = workit.launch(Agent::Desk).unwrap();
+    let sandbox = workit.launch_desk().unwrap();
     assert!(eventually(|| text(&view(&mut workit, &sandbox, None)).contains("You are the Desk")));
     (workit, sandbox)
 }
@@ -387,8 +472,6 @@ fn run(workit: &Workit, sandbox: &SandboxId, command: &str) {
     workit.input(sandbox, format!("{command}\n").into_bytes()).unwrap();
 }
 
-/// What a person watching gets from what the program prints, read once the
-/// program says it printed it.
 fn events_after(workit: &mut Workit, sandbox: &SandboxId, printed: &str, at: usize) -> Vec<Event> {
     let next = view(workit, sandbox, None).next;
     run(workit, sandbox, &format!("printf '{printed}'; echo; echo printed-{at}"));
@@ -458,8 +541,6 @@ fn the_wheel_scrolls_back_through_what_left_the_screen_and_typing_returns() {
     assert!(eventually(|| view(&mut workit, &sandbox, None).frame.scrolled == 0));
 }
 
-/// The bytes the program reads for what a person does, once it turned on
-/// `modes`.
 fn heard(dir: &TempDir, workit: &Workit, sandbox: &SandboxId, modes: &str, input: Input, count: usize) -> Vec<u8> {
     let heard = dir.path().join("home/desk/heard");
     let _ = std::fs::remove_file(&heard);
@@ -501,7 +582,6 @@ fn a_sandbox_names_its_terminal_so_programs_turn_on_what_it_does() {
     assert!(eventually(|| std::fs::read_to_string(&terminal).is_ok_and(|text| text == "ghostty\n")));
 }
 
-/// Whether a person and a peek are both shown the text.
 fn shown(workit: &mut Workit, sandbox: &SandboxId, wanted: &str) -> bool {
     text(&view(workit, sandbox, None)).contains(wanted) && workit.peek(sandbox).unwrap().lines().join("\n").contains(wanted)
 }

@@ -1,18 +1,13 @@
-//! A Work watches issues and pull requests on a forge by their threads. What
-//! the server sees of a thread is kept, and each look after the first adds
-//! what changed, which outlives the server. What a forge says is given here
-//! as the look's result would be, so no test reaches the web.
-
 #[allow(dead_code)]
 mod fixture;
 
 use std::time::{Duration, Instant};
 
-use fixture::{active_work, project, start, text};
+use fixture::{active_work, project, agent_in, start, text};
 use jiff::Timestamp;
 use workit_core::watch::{Change, Checks, Snapshot, State};
 use tempfile::TempDir;
-use workit_core::{Actor, Agent, Status, Url, Work, WorkId};
+use workit_core::{Actor, Status, Url, Work, WorkId};
 use workit_server::watch::Seen;
 use workit_server::{Action, Workit};
 
@@ -79,7 +74,6 @@ fn looked(workit: &mut Workit, state: State, checks: Option<Checks>) {
     workit.take_in(Seen { snapshots: vec![(THREAD.into(), snapshot)], ..Seen::default() }).unwrap();
 }
 
-/// The Work's pull request is at `THREAD`, and the Work waits for an answer on it.
 fn sent_out(workit: &mut Workit, work: &WorkId) {
     workit.watch(work.clone(), THREAD).unwrap();
     let (_, text) = workit.text(work).unwrap();
@@ -87,9 +81,8 @@ fn sent_out(workit: &mut Workit, work: &WorkId) {
     workit.request(Action::Apply { actor: Actor::Outside, id: work.clone(), work: reviewed, text }).unwrap();
 }
 
-/// What the Work's agent was told, once its screen shows it.
 fn told(workit: &Workit, work: &WorkId) -> String {
-    let sandbox = workit.load().unwrap().running[&Agent::Work(work.clone())].clone();
+    let sandbox = agent_in(workit, &work.workspace()).unwrap().0;
     let deadline = Instant::now() + Duration::from_secs(10);
     loop {
         let screen = workit.peek(&sandbox).unwrap().lines().join("\n");
@@ -127,7 +120,7 @@ fn failed_ci_puts_the_work_back_in_processing_and_starts_its_agent_on_the_news()
     sent_out(&mut workit, &id);
     looked(&mut workit, State::Open, Some(Checks::Pending));
     looked(&mut workit, State::Open, Some(Checks::Passed));
-    assert!(workit.load().unwrap().running.is_empty(), "passing CI asks nothing");
+    assert!(workit.load().unwrap().all_running().next().is_none(), "passing CI asks nothing");
 
     looked(&mut workit, State::Open, Some(Checks::Failed));
     assert_eq!(workit.load().unwrap().works[&id].status, Status::Processing, "the answer is the agent's to work on");

@@ -1,15 +1,24 @@
-//! The ids things go by: short random ones workit makes up for Works,
-//! projects and sandboxes, the agent's own for sessions, and the address a
-//! project is cloned from.
-
 use rand::RngExt;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 macro_rules! id {
-    ($(#[$meta:meta])* $id:ident) => {
-        $(#[$meta])*
-        #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+    ($(#[$about:meta])* $id:ident) => {
+        $(#[$about])*
+        #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+        #[serde(transparent)]
         pub struct $id(String);
+
+        impl $id {
+            pub fn as_str(&self) -> &str {
+                &self.0
+            }
+        }
+
+        impl PartialEq<&str> for $id {
+            fn eq(&self, text: &&str) -> bool {
+                self.0 == *text
+            }
+        }
 
         impl From<&str> for $id {
             fn from(text: &str) -> $id {
@@ -33,11 +42,14 @@ macro_rules! id {
     };
 }
 
-id!(#[derive(Serialize)] #[serde(transparent)] WorkId);
+id!(WorkId);
 id!(ProjectId);
 id!(SandboxId);
 id!(SessionId);
 id!(Url);
+id!(
+    Workspace
+);
 
 impl WorkId {
     pub const LEN: usize = 6;
@@ -63,7 +75,6 @@ impl SandboxId {
 }
 
 impl SessionId {
-    /// A new conversation's id, in the form `claude --session-id` takes.
     #[allow(clippy::new_without_default)]
     pub fn new() -> SessionId {
         SessionId(uuid::Uuid::new_v4().to_string())

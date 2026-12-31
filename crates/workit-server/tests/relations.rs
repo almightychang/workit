@@ -1,7 +1,3 @@
-//! Replays traces of spec/relations.qnt against the core's rules for Works:
-//! every Work the spec accepts, the core accepts, every one it refuses, the
-//! core refuses, and the Works match after every step.
-
 mod spec;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -42,7 +38,6 @@ fn work(spec: SpecStatus, blockers: BTreeSet<Id>, origins: BTreeSet<Id>) -> Work
     Work { status: status(spec), project: PROJECT.into(), relations }
 }
 
-/// The relations spec knows no projects; every Work is in this one.
 const PROJECT: &str = "p";
 
 struct WorksDriver {
@@ -58,8 +53,6 @@ impl Default for WorksDriver {
 }
 
 impl WorksDriver {
-    /// Runs the action on a copy and keeps it only if the action succeeds,
-    /// as the server does.
     fn request(
         &mut self,
         action: impl FnOnce(&mut workit_core::State) -> std::result::Result<(), workit_core::Refused>,

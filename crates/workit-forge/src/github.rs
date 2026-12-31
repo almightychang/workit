@@ -1,10 +1,3 @@
-//! GitHub's GraphQL API, https://docs.github.com/en/graphql: a look's
-//! threads, then its branches, fifty to a query, which GitHub answers in a
-//! few seconds and counts as a few points. What people wrote on a thread is
-//! counted from its comments, and on a pull request also its reviews and
-//! the comments in each, leaving out the token's owner's. A pull request's
-//! CI is its latest commit's checks and statuses, rolled up.
-
 use std::cell::Cell;
 use std::collections::BTreeMap;
 use std::process::Command;
@@ -19,15 +12,11 @@ use crate::address::{Kind, Repository, Thread};
 use crate::http::{Auth, Http};
 use crate::{Asked, Error, Found, Left, Memo, by_other, by_others};
 
-/// How many threads or branches one query asks for: fifty take about four
-/// seconds, well under the ten GitHub allows a query.
 const CHUNK: usize = 50;
 
 const WRITTEN: &str = "author { login }";
 const REVIEW: &str = "author { login } comments { totalCount }";
 
-/// Asks for the threads, then the branches, a chunk to a query, until the
-/// host asks to wait.
 pub fn look<T, B>(http: &Http, host: &str, auth: Option<&Auth>, asked: Asked<T, B>, found: &mut Found<T, B>) {
     let graphql = Graphql { http, url: graphql(host), auth, left: Cell::new(None) };
     let looked = graphql.threads(asked.threads, found).and_then(|()| graphql.branches(asked.branches, found));
@@ -41,12 +30,10 @@ struct Graphql<'a> {
     http: &'a Http,
     url: String,
     auth: Option<&'a Auth>,
-    /// The limit as the last answer left it.
     left: Cell<Option<Left>>,
 }
 
 impl Graphql<'_> {
-    /// Reads the threads; fails only when the host asks to wait.
     fn threads<T, B>(&self, threads: Vec<(T, Thread, Option<Memo>)>, found: &mut Found<T, B>) -> Result<(), Error> {
         for chunk in chunks(threads) {
             let fields = chunk.iter().enumerate().map(|(index, (_, thread, _))| format!("t{index}: {}", thread_fields(thread)));
@@ -63,8 +50,6 @@ impl Graphql<'_> {
         Ok(())
     }
 
-    /// Finds the pull requests made from each branch, from the repository
-    /// or a fork of it; fails only when the host asks to wait.
     fn branches<T, B>(&self, branches: Vec<(B, Repository, String)>, found: &mut Found<T, B>) -> Result<(), Error> {
         for chunk in chunks(branches) {
             let fields = chunk.iter().enumerate().map(|(index, (_, repository, branch))| {
@@ -84,8 +69,6 @@ impl Graphql<'_> {
         Ok(())
     }
 
-    /// What each aliased field answered, or none when the query failed for
-    /// a reason other than a limit.
     fn answered<D: DeserializeOwned, T, B>(&self, fields: impl Iterator<Item = String>, found: &mut Found<T, B>) -> Result<Option<Answered<D>>, Error> {
         match self.query::<D>(&fields.collect::<Vec<_>>().join(" ")) {
             Ok(answered) => Ok(Some(answered)),
@@ -127,8 +110,6 @@ impl Graphql<'_> {
         Ok(Memo { snapshot, etag: None })
     }
 
-    /// Every node of the list on the thread, which is `on` an Issue or a
-    /// PullRequest, asking for the pages after the first.
     fn all<N: DeserializeOwned>(&self, thread: &Thread, on: &str, list: &str, fields: &str, mut page: Page<N>) -> Result<Vec<N>, Error> {
         let mut nodes = Vec::new();
         loop {
@@ -142,15 +123,12 @@ impl Graphql<'_> {
     }
 }
 
-/// The aliased fields a query answered, and the problems GitHub had with
-/// some of them.
 struct Answered<D> {
     data: BTreeMap<String, Option<D>>,
     problems: Vec<Problem>,
 }
 
 impl<D> Answered<D> {
-    /// What the alias answered, or why it did not, said of `what`.
     fn take(&mut self, alias: &str, what: &str) -> Result<D, Error> {
         self.data.remove(alias).flatten().ok_or_else(|| {
             let problems: Vec<&Problem> = self.problems.iter().filter(|problem| problem.path.first().and_then(|first| first.as_str()) == Some(alias)).collect();
@@ -168,14 +146,11 @@ fn messages(problems: &[Problem]) -> String {
     problems.iter().map(|problem| problem.message.as_str()).collect::<Vec<_>>().join("; ")
 }
 
-/// The items, a chunk at a time.
 fn chunks<I>(items: Vec<I>) -> impl Iterator<Item = Vec<I>> {
     let mut items = items.into_iter();
     std::iter::from_fn(move || Some(items.by_ref().take(CHUNK).collect::<Vec<_>>()).filter(|chunk| !chunk.is_empty()))
 }
 
-/// The fields a thread is read from, either kind. A rollup's state counts
-/// a failed check only when its contexts are asked for too.
 fn thread_fields(thread: &Thread) -> String {
     let comments = page_field("comments", WRITTEN, None);
     let reviews = page_field("reviews", REVIEW, None);
@@ -199,12 +174,10 @@ fn repository_field(repository: &Repository) -> String {
     format!("repository(owner: {}, name: {})", quoted(owner), quoted(name))
 }
 
-/// A GraphQL string: JSON's quoting is GraphQL's.
 fn quoted(text: &str) -> String {
     serde_json::Value::from(text).to_string()
 }
 
-/// The token `gh` uses for the host, and whose it is.
 pub fn auth(http: &Http, host: &str) -> Option<Auth> {
     let token = token(host)?;
     let mut auth = Auth { header: "Authorization", value: format!("Bearer {token}"), owner: None };
@@ -212,8 +185,6 @@ pub fn auth(http: &Http, host: &str) -> Option<Auth> {
     Some(auth)
 }
 
-/// The token `gh` uses for the host: its environment variables first, as
-/// `gh` reads them, then what `gh auth login` stored.
 pub fn token(host: &str) -> Option<String> {
     let variables = match host {
         "github.com" => ["GH_TOKEN", "GITHUB_TOKEN"],
@@ -250,8 +221,6 @@ struct Response<D> {
     errors: Vec<Problem>,
 }
 
-/// A problem GitHub had with the query, and the aliased field it had it
-/// with, if any.
 #[derive(Deserialize)]
 struct Problem {
     message: String,
@@ -259,7 +228,6 @@ struct Problem {
     path: Vec<serde_json::Value>,
 }
 
-/// A repository's issue or pull request, none if it has no such number.
 #[derive(Deserialize)]
 struct Holder {
     #[serde(rename = "issueOrPullRequest")]
@@ -298,7 +266,6 @@ struct Pull {
 enum Standing {
     Open,
     Closed,
-    /// Only a pull request merges.
     Merged,
 }
 
@@ -312,7 +279,6 @@ impl From<Standing> for State {
     }
 }
 
-/// One page of a list.
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Page<N> {
@@ -327,7 +293,6 @@ struct PageInfo {
     end_cursor: Option<String>,
 }
 
-/// A later page of a thread's list.
 #[derive(Deserialize)]
 struct Paged<N> {
     #[serde(rename = "issueOrPullRequest")]
@@ -344,7 +309,6 @@ struct Nodes<N> {
     nodes: Vec<N>,
 }
 
-/// A comment. Its author is none once their account is gone.
 #[derive(Deserialize)]
 struct Written {
     author: Option<User>,
@@ -356,7 +320,6 @@ impl Written {
     }
 }
 
-/// A review, and the comments it left on the code.
 #[derive(Deserialize)]
 struct Review {
     author: Option<User>,
@@ -401,9 +364,7 @@ struct Rollup {
 enum Rolled {
     Success,
     Pending,
-    /// A required check that has not reported yet.
     Expected,
-    /// Failure, error, or one GitHub adds later.
     #[serde(other)]
     Failed,
 }
@@ -418,7 +379,6 @@ impl From<Rolled> for Checks {
     }
 }
 
-/// The pull requests made from a branch.
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Branch {
@@ -438,7 +398,6 @@ mod tests {
         "https://github.com/owner/name/pull/1".parse().unwrap()
     }
 
-    /// The snapshot of one aliased answer, the token being `me`'s.
     fn read(node: &str) -> Result<Snapshot, Error> {
         let http = Http::new();
         let auth = Auth { header: "Authorization", value: String::new(), owner: Some("me".into()) };

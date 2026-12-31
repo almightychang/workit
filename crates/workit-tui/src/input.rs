@@ -1,7 +1,3 @@
-//! What a terminal event asks of the app: keys and clicks become `Input`s,
-//! and while a person interacts with a sandbox its keys and pastes go to the
-//! sandbox as they are and its mouse to a cell of the sandbox's screen.
-
 use std::time::Instant;
 
 use ratatui::crossterm::event::{Event, KeyCode, KeyEventKind, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
@@ -12,7 +8,6 @@ use crate::app::{App, Details, Front, Input, Tab};
 use crate::search::Search;
 use crate::view::{self, Spot};
 
-/// What a terminal event asks of the app, by where the person is.
 pub fn input(app: &App, event: Event, area: Rect, now: Instant) -> Option<Input> {
     if matches!(&event, Event::Key(key) if key.kind == KeyEventKind::Release) {
         return None;
@@ -69,7 +64,7 @@ fn at_search(app: &App, search: &Search, event: Event, area: Rect) -> Option<Inp
             KeyCode::Backspace => Some(Input::Erase),
             KeyCode::Up => Some(Input::Step(-1)),
             KeyCode::Down => Some(Input::Step(1)),
-            KeyCode::Enter => search.chosen().map(|work| Input::Visit(work.into())),
+            KeyCode::Enter => search.chosen().map(|work| Input::Visit(work.clone())),
             KeyCode::Esc => Some(Input::Close),
             _ => None,
         },
@@ -109,8 +104,6 @@ fn at_question(event: Event) -> Option<Input> {
     }
 }
 
-/// Everything but the keys that leave the sandbox and a click on the
-/// sidebar goes to the sandbox.
 fn in_sandbox(app: &App, event: Event, area: Rect) -> Option<Input> {
     match event {
         Event::Paste(text) => Some(Input::Paste(text)),
@@ -124,8 +117,6 @@ fn in_sandbox(app: &App, event: Event, area: Rect) -> Option<Input> {
     }
 }
 
-/// The mouse at a cell of the sandbox's screen drawn in `screen`, if it is
-/// over it.
 fn on_screen(mouse: MouseEvent, screen: Rect) -> Option<Mouse> {
     if !screen.contains(Position { x: mouse.column, y: mouse.row }) {
         return None;
@@ -147,10 +138,6 @@ fn on_screen(mouse: MouseEvent, screen: Rect) -> Option<Mouse> {
     Some(Mouse { action, button, col: mouse.column - screen.x, row: mouse.row - screen.y })
 }
 
-/// The keys that leave the sandbox a person interacts with: Ctrl-Space,
-/// and Ctrl-] because macOS takes Ctrl-Space to switch input sources. A
-/// terminal that does not tell keys apart sends Ctrl-] as crossterm reads
-/// Ctrl-5.
 const LEAVE: [(Code, Modifiers); 3] = [(Code::Char(' '), Modifiers::CTRL), (Code::Char(']'), Modifiers::CTRL), (Code::Char('5'), Modifiers::CTRL)];
 
 fn key(event: Event) -> Option<Key> {
@@ -175,7 +162,7 @@ mod tests {
     #[test]
     fn the_mouse_over_the_desk_reaches_it_at_its_own_cell_and_not_elsewhere() {
         let mut app = app();
-        app.desk = Some(Agent { sandbox: "desk".into(), program: "claude".into(), running: 0, status: None });
+        app.desk = Some(Agent { sandbox: "desk".into(), account: "claude".parse().unwrap(), running: 0, status: None });
         app.enter("desk".into(), None);
         let area = Rect::new(0, 0, 100, 40);
         let inside = view::sandbox_area(&app, area);

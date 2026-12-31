@@ -1,0 +1,28 @@
+id: no-docstrings
+language: rust
+severity: error
+message: names and types say what the code is; rename or restructure instead of explaining it
+files:
+  - crates/**
+ignores:
+  - crates/workit-cli/src/command.rs # clap prints these as help
+rule:
+  any:
+    - kind: line_comment
+      regex: ^//[/!]
+    - kind: block_comment
+      regex: ^/\*[*!]
+---
+id: no-docstrings-but-help
+language: rust
+severity: error
+message: only what clap prints as help is a docstring here
+files:
+  - crates/workit-cli/src/command.rs
+rule:
+  kind: line_comment
+  regex: ^//[/!]
+  not:
+    inside:
+      kind: enum_item
+      stopBy: end

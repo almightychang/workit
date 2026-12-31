@@ -1,6 +1,3 @@
-//! A remote to clone from, a server whose agent only says how it was run,
-//! and a Work with a workspace on it.
-
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -9,8 +6,8 @@ use std::time::{Duration, Instant};
 use tempfile::TempDir;
 use jiff::civil::date;
 use workit_server::{Action, Ended, Event, Workit};
-use workit_core::{Project, ProjectId, SandboxId, Work, WorkId};
-use workit_server::claude::Claude;
+use workit_core::{Agent, Project, ProjectId, SandboxId, Work, WorkId, Workspace};
+use workit_agent::AccountStore;
 use workit_server::store::Text;
 use workit_server::sandbox::Programs;
 
@@ -33,7 +30,6 @@ pub fn remote(dir: &TempDir) -> String {
     remote.to_str().unwrap().to_owned()
 }
 
-/// Adds a project of a repository in `dir`.
 pub fn project(dir: &TempDir, workit: &mut Workit) -> ProjectId {
     let id = ProjectId::new();
     let repo = Project { name: "repo".parse().unwrap(), url: remote(dir).as_str().into() };
@@ -41,42 +37,33 @@ pub fn project(dir: &TempDir, workit: &mut Workit) -> ProjectId {
     id
 }
 
-/// Starts the server in `dir`, or starts it again.
 pub fn text(body: &str) -> Text {
     Text { title: "title".into(), created: date(2026, 12, 1), body: body.into() }
 }
 
 pub fn start(dir: &TempDir) -> Workit {
-    start_with(dir, None)
+    start_at(dir, dir.path().join("home"))
 }
 
-/// Starts the server, its agent standing in for Claude Code with this home.
-pub fn start_with(dir: &TempDir, claude: Option<Claude>) -> Workit {
-    start_at(dir, dir.path().join("home"), claude)
-}
-
-/// Starts the server on `home`, its agent kept in `dir`. The agent is
-/// written once: a server started again runs the same file, which a process
-/// still forking from the last server could hold open for writing.
-pub fn start_at(dir: &TempDir, home: PathBuf, claude: Option<Claude>) -> Workit {
-    let agent = dir.path().join("agent");
-    if !agent.exists() {
-        let script = "#!/bin/sh\necho \"agent $1 $2\"\nprintf '%s\\n' \"$4\" | grep -E 'Your Work is|You are the Desk'\n[ -n \"$5\" ] && printf 'told: %s\\n' \"$(printf '%s' \"$5\" | tr -s '\\n' ' ')\"\nexec sh\n";
-        std::fs::write(&agent, script).unwrap();
-        std::fs::set_permissions(&agent, std::fs::Permissions::from_mode(0o755)).unwrap();
+pub fn start_at(dir: &TempDir, home: PathBuf) -> Workit {
+    let claude = dir.path().join("claude");
+    if !claude.exists() {
+        std::fs::write(&claude, include_str!("claude.sh")).unwrap();
+        std::fs::set_permissions(&claude, std::fs::Permissions::from_mode(0o755)).unwrap();
     }
-    let programs = Programs { shell: vec!["bash".into(), "--norc".into(), "--noprofile".into()], agent: vec![agent.to_str().unwrap().into()], claude };
+    let user_home = user_home(dir);
+    std::fs::create_dir_all(user_home.join(".claude")).unwrap();
+    let accounts = AccountStore { user_home, folder: home.join("accounts"), programs: dir.path().into() };
+    let programs = Programs { shell: vec!["bash".into(), "--norc".into(), "--noprofile".into()], accounts };
     Workit::start(home, programs).unwrap()
 }
 
-/// A server with one project and one Active Work in it, the shell that
-/// made its workspace already ended.
-pub fn active_work(dir: &TempDir) -> (Workit, WorkId) {
-    active_work_with(dir, None)
+pub fn user_home(dir: &TempDir) -> PathBuf {
+    dir.path().join("user_home")
 }
 
-pub fn active_work_with(dir: &TempDir, claude: Option<Claude>) -> (Workit, WorkId) {
-    let mut workit = start_with(dir, claude);
+pub fn active_work(dir: &TempDir) -> (Workit, WorkId) {
+    let mut workit = start(dir);
     let id = WorkId::new();
     let work = Work::new(project(dir, &mut workit));
     workit.request(Action::CreateWork { id: id.clone(), work, text: text("") }).unwrap();
@@ -86,26 +73,18 @@ pub fn active_work_with(dir: &TempDir, claude: Option<Claude>) -> (Workit, WorkI
     (workit, id)
 }
 
-/// Runs the event loop for up to `patience` until a sandbox's program ends,
-/// closes it, and names it. No client asks in a test.
 pub fn close_exited(workit: &mut Workit, patience: Duration) -> Option<SandboxId> {
     until_ended(workit, patience, |ended| match ended {
-        Ended::Program(exit) => Some(exit.sandbox.clone()),
+        Ended::Program(run) => Some(run.sandbox.clone()),
         _ => None,
     })
 }
 
-/// Handles events as the event loop thread would, until `wanted` picks one
-/// out, or `patience` runs out.
 pub fn until_ended<T>(workit: &mut Workit, patience: Duration, wanted: impl Fn(&Ended) -> Option<T>) -> Option<T> {
     let deadline = Instant::now() + patience;
     loop {
         let ended = match workit.next(Some(deadline.saturating_duration_since(Instant::now())))? {
             Event::Ended(ended) => ended,
-            Event::TurnEnded(sandbox) => {
-                workit.turn_ended(sandbox).unwrap();
-                continue;
-            }
             Event::Seen(sandbox) => {
                 workit.attend(&sandbox).unwrap();
                 continue;
@@ -118,4 +97,8 @@ pub fn until_ended<T>(workit: &mut Workit, patience: Duration, wanted: impl Fn(&
             return found;
         }
     }
+}
+
+pub fn agent_in(workit: &Workit, workspace: &Workspace) -> Option<(SandboxId, Agent)> {
+    workit.load().unwrap().agent_in(workspace).map(|(sandbox, agent)| (sandbox.clone(), agent.clone()))
 }

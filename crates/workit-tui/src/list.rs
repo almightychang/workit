@@ -1,5 +1,3 @@
-//! The lists of Works: what each shows of a Work, in columns of its own.
-
 use ratatui::layout::{Alignment, Constraint, Layout as Split, Rect};
 use ratatui::style::Color;
 use ratatui::text::{Line as Text, Span, Text as Lines};
@@ -9,12 +7,9 @@ use workit_protocol::{Change, Checks, Line, Notice, ThreadState};
 use crate::app::{App, Attention, attention};
 use crate::view::{DIM, bytes, icon, progress, seen, work_id};
 
-/// A list of Works, drawn as a table.
 pub(crate) struct List {
     columns: &'static [Column],
-    /// What it says while it holds no Work.
     pub empty: &'static str,
-    /// Whether a thin rule parts each row from the next.
     pub ruled: bool,
 }
 
@@ -25,12 +20,10 @@ struct Column {
     cell: fn(&Row) -> Lines<'static>,
 }
 
-/// A Work as one column shows it.
 struct Row<'a> {
     app: &'a App,
     line: &'a Line,
     tick: usize,
-    /// How wide the column is.
     width: u16,
 }
 
@@ -47,7 +40,6 @@ pub(crate) static INBOX: List = List {
     ruled: true,
 };
 
-/// One status's Works; how many there are is in its title.
 pub(crate) static WORKS: List = List {
     columns: &[AGENT, ID, fill(|row| above_marks(Text::from(vec![project(row.line), Span::raw(format!(" {}", row.line.title))]), row))],
     empty: "",
@@ -61,7 +53,7 @@ pub(crate) static AGENTS: List = List {
         ID,
         PROJECT,
         TITLE,
-        left(8, "agent", |row| Lines::raw(row.line.agent.as_ref().map_or("-".into(), |agent| agent.program.clone()))),
+        left(11, "account", |row| Lines::raw(row.line.agent.as_ref().map_or("-".into(), |agent| agent.account.to_string()))),
         right(3, "sbx", |row| Lines::raw(row.line.workspace.as_ref().map_or(0, |workspace| workspace.sandboxes).to_string())),
         right(5, "up", |row| Lines::raw(row.line.agent.as_ref().map_or("-".into(), |agent| ago(agent.running)))),
         right(5, "cpu", |row| Lines::raw(row.line.workspace.as_ref().and_then(|workspace| workspace.cpu).map_or("-".into(), |cpu| format!("{cpu}%")))),
@@ -88,7 +80,6 @@ const fn right(width: u16, label: &'static str, cell: fn(&Row) -> Lines<'static>
     Column { width: Constraint::Length(width), label, align: Alignment::Right, cell }
 }
 
-/// The column that takes what room the others leave.
 const fn fill(cell: fn(&Row) -> Lines<'static>) -> Column {
     Column { width: Constraint::Fill(1), label: "", align: Alignment::Left, cell }
 }
@@ -98,7 +89,6 @@ impl List {
         self.columns.iter().map(|column| column.width)
     }
 
-    /// How wide each column is where the rows go in `rows`.
     pub fn widths(&self, rows: Rect) -> Vec<u16> {
         Split::horizontal(self.constraints()).spacing(1).split(rows).iter().map(|column| column.width).collect()
     }
@@ -111,7 +101,6 @@ impl List {
         self.columns.iter().map(|column| Lines::raw(column.label).alignment(column.align))
     }
 
-    /// The Work's cells, in columns of these widths.
     pub fn cells(&self, app: &App, line: &Line, tick: usize, widths: &[u16]) -> Vec<Lines<'static>> {
         self.columns.iter().zip(widths).map(|(column, &width)| (column.cell)(&Row { app, line, tick, width }).alignment(column.align)).collect()
     }
@@ -125,13 +114,10 @@ fn project(line: &Line) -> Span<'static> {
     Span::styled(line.project.clone(), Color::Magenta)
 }
 
-/// `head`, and under it the threads the Work watches.
 fn above_marks(head: Text<'static>, row: &Row) -> Lines<'static> {
     Lines::from([vec![head], marks(row.line, row.width)].concat())
 }
 
-/// The threads a Work watches as marks, laid in lines no wider than
-/// `width`; a mark is never split across two.
 fn marks(line: &Line, width: u16) -> Vec<Text<'static>> {
     let mut lines: Vec<Text<'static>> = Vec::new();
     for thread in &line.threads {
@@ -144,9 +130,6 @@ fn marks(line: &Line, width: u16) -> Vec<Text<'static>> {
     lines
 }
 
-/// What a person needs, under each Work in the Inbox, to check its news:
-/// what changed on its threads, then what its agent last said or the Works
-/// its finish unblocked.
 fn details(app: &App, line: &Line) -> Vec<Text<'static>> {
     let Some(notice) = &line.inbox else { return Vec::new() };
     let done = notice.finished.then(|| Span::raw(" → done"));
@@ -162,18 +145,16 @@ fn details(app: &App, line: &Line) -> Vec<Text<'static>> {
             .collect(),
         (false, None) => vec![Text::styled("its agent stopped", DIM)],
         (false, Some(agent)) => {
-            app.said.get(&agent.sandbox).into_iter().flatten().map(|said| Text::styled(format!("│ {said}"), DIM)).collect()
+            app.last_lines.get(&agent.sandbox).into_iter().flatten().map(|line| Text::styled(format!("│ {line}"), DIM)).collect()
         }
     };
     updates.chain(middle).collect()
 }
 
-/// What the news is about: the agent's work, or the forge's finish.
 fn about(notice: &Notice) -> &'static str {
     if notice.finished { "🔔" } else { "🤖" }
 }
 
-/// Each thread's address and what changed on it, in the order they came.
 fn threads(updates: &[(String, Change)]) -> Vec<(&str, Vec<&Change>)> {
     let mut threads: Vec<(&str, Vec<&Change>)> = Vec::new();
     for (thread, change) in updates {
@@ -185,7 +166,6 @@ fn threads(updates: &[(String, Change)]) -> Vec<(&str, Vec<&Change>)> {
     threads
 }
 
-/// What changed on a thread, marked as the threads' lines mark it.
 fn news(changes: &[&Change]) -> Vec<Span<'static>> {
     let comments: u32 = changes.iter().map(|change| if let Change::Comments { added } = change { *added } else { 0 }).sum();
     let mut news: Vec<Span<'static>> = changes

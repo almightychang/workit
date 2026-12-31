@@ -6,6 +6,7 @@ publish = false
 
 [dependencies]
 workit-core.workspace = true
+workit-agent.workspace = true
 workit-protocol.workspace = true
 workit-forge.workspace = true
 tokio.workspace = true
@@ -15,6 +16,7 @@ portable-pty.workspace = true
 terminput.workspace = true
 rusqlite.workspace = true
 rusqlite_migration.workspace = true
+serde_rusqlite.workspace = true
 thiserror.workspace = true
 serde_json = "1"
 serde.workspace = true

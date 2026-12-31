@@ -1,6 +1,3 @@
-//! The command line: what each command asks the server, and how it prints
-//! the answer.
-
 use std::env;
 use std::error::Error;
 use std::io::{self, Write};
@@ -9,14 +6,15 @@ use std::path::Path;
 
 use clap::{Parser, Subcommand};
 use jiff::Timestamp;
+use workit_agent::{AccountStore, Harness};
 use workit_core::document::Reference;
-use workit_core::{ProjectName, Status, WorkId};
+use workit_core::{AccountName, ProjectName, SandboxId, Status, WorkId};
 use workit_protocol::{Ask, Edit, Link, Place, Project, Reply};
-use workit_server::sandbox::DESK_GUIDE;
+use workit_server::conversation::DESK_GUIDE;
 
 use crate::client::{self, piped, unexpected};
 use crate::query::Term;
-use crate::{BIN, markdown};
+use crate::{BIN, account, markdown};
 
 const TUTORIAL: &str = include_str!("tutorial.md");
 
@@ -75,7 +73,23 @@ enum Command {
     },
     /// Delegate a Work: run its agent in a sandbox of its own, resuming its conversation.
     /// The agent keeps running; interact with it from the TUI
-    Launch { id: WorkId },
+    Launch {
+        id: WorkId,
+        /// The account to start its conversation on, by its name; `claude` if not
+        /// given. An agent stays on the account it started on
+        #[arg(long)]
+        account: Option<AccountName>,
+    },
+    /// Sign in to an account, again if you did before. `claude` and `codex` are the accounts
+    /// those programs use outside workit; a new one is added under the name you give it, and
+    /// shares its harness's settings but no conversations
+    #[command(allow_missing_positional = true)]
+    Login {
+        /// claude or codex, for a new account
+        harness: Option<Harness>,
+        /// The account's name
+        account: AccountName,
+    },
     /// Free the disk of a Work that is not finished: its folder is deleted and opening it
     /// again resumes from its branch, and a person's shell in it ends. Refused while its agent
     /// runs, or while it has uncommitted changes
@@ -95,21 +109,22 @@ enum Command {
     /// stay once the Work is done
     #[command(subcommand)]
     Doc(DocCommand),
-    /// Print the Work, sandbox and session this command runs in, from inside a sandbox;
+    /// Print the Work, sandbox, account and session this command runs in, from inside a sandbox;
     /// in the Desk, that it is the Desk and how to use workit from it. A person's shell
-    /// has no session
+    /// has no account and no session
     Me,
     /// Print what a sandbox's screen shows. `workit show <id>` names a Work's sandboxes
-    Peek { sandbox: String },
+    Peek { sandbox: SandboxId },
     /// Send a sandbox a message, pasted as one piece and sent with Enter: an agent reads it,
     /// a shell runs it as commands. Its first
     /// line, `# workit poke from <sender>`, names the sandbox that sends it, or `outside`
     /// for any process in no sandbox, so the agent can answer with a poke of its own.
     /// - reads the message from stdin
-    Poke { sandbox: String, message: String },
+    Poke { sandbox: SandboxId, message: String },
     /// Print the full guide for humans and agents
     Tutorial,
-    /// Check what workit needs from this machine, as the server sees it
+    /// Check what workit needs from this machine, as the server sees it, and who is signed
+    /// in to each account
     Doctor,
 }
 
@@ -158,7 +173,6 @@ fn rules() -> String {
     )
 }
 
-/// The answer's content, if it is of the kind the question has.
 macro_rules! answer {
     ($kind:path, $reply:expr) => {
         match $reply {
@@ -168,12 +182,11 @@ macro_rules! answer {
     };
 }
 
-/// Carries out the command line and returns its exit code.
-pub fn run(home: &Path, args: Vec<String>) -> Result<u8, Box<dyn Error>> {
+pub fn run(home: &Path, accounts: &AccountStore, args: Vec<String>) -> Result<u8, Box<dyn Error>> {
     match Command::try_parse_from(iter::once(BIN.to_owned()).chain(args)) {
         Ok(command) => {
             let mut out = Vec::new();
-            execute(command, |ask| client::ask(home, ask), &mut out)?;
+            execute(command, accounts, |ask| client::ask(home, ask), &mut out)?;
             io::stdout().write_all(&out)?;
             Ok(0)
         }
@@ -185,7 +198,7 @@ pub fn run(home: &Path, args: Vec<String>) -> Result<u8, Box<dyn Error>> {
     }
 }
 
-fn execute(command: Command, ask: impl FnOnce(Ask) -> io::Result<Reply>, out: &mut Vec<u8>) -> Result<(), Box<dyn Error>> {
+fn execute(command: Command, accounts: &AccountStore, ask: impl FnOnce(Ask) -> io::Result<Reply>, out: &mut Vec<u8>) -> Result<(), Box<dyn Error>> {
     match command {
         Command::Project(ProjectCommand::Add { name, url }) => {
             done(ask(Ask::AddProject(Project { name: name.to_string(), url: absolute(url)? }))?)?;
@@ -205,21 +218,21 @@ fn execute(command: Command, ask: impl FnOnce(Ask) -> io::Result<Reply>, out: &m
             }
         }
         Command::Graph { id } => {
-            for neighbor in answer!(Reply::Neighbors, ask(Ask::Neighbors { work: id.to_string() })?) {
+            for neighbor in answer!(Reply::Neighbors, ask(Ask::Neighbors { work: id })?) {
                 writeln!(out, "{}\t{}\t{}\t{}", relation(neighbor.link), neighbor.id, neighbor.status, neighbor.title)?;
             }
         }
         Command::Show { id, at } => {
-            let work = answer!(Reply::Work, ask(Ask::Show { work: id.to_string(), at })?);
+            let work = answer!(Reply::Work, ask(Ask::Show { work: id, at })?);
             write!(out, "{}", markdown::render(&work))?;
         }
         Command::History { id } => {
-            for revision in answer!(Reply::Revisions, ask(Ask::Revisions { work: id.to_string() })?) {
+            for revision in answer!(Reply::Revisions, ask(Ask::Revisions { work: id })?) {
                 writeln!(out, "{}\t{}\t{}\t{}", revision.number, time(revision.at), revision.status, revision.title)?;
             }
         }
         Command::Edit { id, status, project, title, blocked_by, derives_from, brief } => {
-            let ids = |ids: String| ids.split(',').filter(|id| !id.is_empty()).map(String::from).collect();
+            let ids = |ids: String| ids.split(',').filter(|id| !id.is_empty()).map(WorkId::from).collect();
             let edit = Edit {
                 status,
                 project: project.map(|name| name.to_string()),
@@ -228,52 +241,54 @@ fn execute(command: Command, ask: impl FnOnce(Ask) -> io::Result<Reply>, out: &m
                 derives_from: derives_from.map(ids),
                 brief: brief.map(|brief| given_or_piped(brief, "pipe the brief into --brief -")).transpose()?,
             };
-            done(ask(Ask::Edit { work: id.to_string(), edit: Box::new(edit) })?)?;
+            done(ask(Ask::Edit { work: id, edit: Box::new(edit) })?)?;
         }
-        Command::Launch { id } => match ask(Ask::Launch { agent: id.to_string() })? {
+        Command::Launch { id, account } => match ask(Ask::Launch { work: id, account })? {
             Reply::Opened { .. } => {}
             other => return Err(unexpected(other).into()),
         },
-        Command::Release { id } => done(ask(Ask::Release { work: id.to_string() })?)?,
+        Command::Login { harness, account } => account::login(accounts, harness, &account, out)?,
+        Command::Release { id } => done(ask(Ask::Release { work: id })?)?,
         Command::Watch { id, url: Some(url) } => {
-            writeln!(out, "{}", answer!(Reply::Watching, ask(Ask::Watch { work: id.to_string(), url })?))?;
+            writeln!(out, "{}", answer!(Reply::Watching, ask(Ask::Watch { work: id, url })?))?;
         }
         Command::Watch { id, url: None } => {
-            let work = answer!(Reply::Work, ask(Ask::Show { work: id.to_string(), at: None })?);
+            let work = answer!(Reply::Work, ask(Ask::Show { work: id, at: None })?);
             for thread in work.now.into_iter().flat_map(|now| now.threads) {
                 let state = thread.state.map_or("-".into(), |state| state.to_string());
                 let checks = thread.checks.map_or("-".into(), |checks| checks.to_string());
                 writeln!(out, "{}\t{state}\t{checks}\t{}", thread.url, thread.title.as_deref().unwrap_or("(not looked at yet)"))?;
             }
         }
-        Command::Unwatch { id, url } => done(ask(Ask::Unwatch { work: id.to_string(), url })?)?,
+        Command::Unwatch { id, url } => done(ask(Ask::Unwatch { work: id, url })?)?,
         Command::Events { id } => {
-            for changed in answer!(Reply::Changes, ask(Ask::Changes { work: id.to_string() })?) {
+            for changed in answer!(Reply::Changes, ask(Ask::Changes { work: id })?) {
                 writeln!(out, "{}\t{}\t{}", time(changed.at), changed.thread, changed.change)?;
             }
         }
         Command::Doc(DocCommand::List { id }) => {
-            let work = answer!(Reply::Work, ask(Ask::Show { work: id.to_string(), at: None })?);
+            let work = answer!(Reply::Work, ask(Ask::Show { work: id, at: None })?);
             for document in work.now.into_iter().flat_map(|now| now.documents) {
                 writeln!(out, "{}\t{}\t{}", document.name, document.bytes, time(document.at))?;
             }
         }
-        Command::Doc(DocCommand::Read { document: Reference { work, name } }) => {
-            write!(out, "{}", answer!(Reply::Document, ask(Ask::Document { work: work.to_string(), name: name.to_string() })?))?;
+        Command::Doc(DocCommand::Read { document }) => {
+            write!(out, "{}", answer!(Reply::Document, ask(Ask::Document(document))?))?;
         }
-        Command::Doc(DocCommand::Write { document: Reference { work, name } }) => {
+        Command::Doc(DocCommand::Write { document }) => {
             let text = piped()?.ok_or("pipe the document into write")?;
-            done(ask(Ask::WriteDocument { work: work.to_string(), name: name.to_string(), text })?)?;
+            done(ask(Ask::WriteDocument { document, text })?)?;
         }
-        Command::Doc(DocCommand::Delete { document: Reference { work, name } }) => {
-            done(ask(Ask::DeleteDocument { work: work.to_string(), name: name.to_string() })?)?;
+        Command::Doc(DocCommand::Delete { document }) => {
+            done(ask(Ask::DeleteDocument(document))?)?;
         }
         Command::Me => {
-            let Place { sandbox, work, session } = answer!(Reply::Place, ask(Ask::Me)?);
-            let session = session.unwrap_or("-".into());
+            let Place { sandbox, work, account, session } = answer!(Reply::Place, ask(Ask::Me)?);
+            let account = account.map_or("-".into(), |account| account.to_string());
+            let session = session.map_or("-".into(), |session| session.to_string());
             match work {
-                Some(work) => write!(out, "work\t{work}\nsandbox\t{sandbox}\nsession\t{session}\n")?,
-                None => write!(out, "desk\nsandbox\t{sandbox}\nsession\t{session}\n\n{DESK_GUIDE}")?,
+                Some(work) => write!(out, "work\t{work}\nsandbox\t{sandbox}\naccount\t{account}\nsession\t{session}\n")?,
+                None => write!(out, "desk\nsandbox\t{sandbox}\naccount\t{account}\nsession\t{session}\n\n{DESK_GUIDE}")?,
             }
         }
         Command::Peek { sandbox } => {
@@ -293,6 +308,7 @@ fn execute(command: Command, ask: impl FnOnce(Ask) -> io::Result<Reply>, out: &m
                     false => writeln!(out, "✗ {} — {}", need.what, need.fix)?,
                 }
             }
+            write!(out, "{}", account::report(accounts))?;
         }
     }
     Ok(())
@@ -305,13 +321,10 @@ fn done(reply: Reply) -> io::Result<()> {
     }
 }
 
-/// The text as given, or what is piped in where it is `-`.
 fn given_or_piped(text: String, missing: &'static str) -> Result<String, Box<dyn Error>> {
     if text == "-" { Ok(String::from_utf8(piped()?.ok_or(missing)?)?) } else { Ok(text) }
 }
 
-/// The repository's address, a folder here by its whole path: the server
-/// runs elsewhere.
 fn absolute(url: String) -> io::Result<String> {
     let local = env::current_dir()?.join(&url);
     Ok(if Path::new(&url).is_relative() && local.exists() { local.display().to_string() } else { url })

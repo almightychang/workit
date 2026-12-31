@@ -1,8 +1,3 @@
-//! A program on a pseudo-terminal, its screen kept by libghostty. A thread
-//! of its own owns the terminal and the screen, which may not cross
-//! threads; the handle talks to it over a channel and ends the program when
-//! dropped.
-
 use std::cell::RefCell;
 use std::collections::VecDeque;
 use std::fmt::Display;
@@ -23,28 +18,21 @@ use terminput::{Encoding, KittyFlags};
 use portable_pty::{ChildKiller, CommandBuilder, MasterPty, PtySize, native_pty_system};
 
 use crate::Error;
-use crate::status::{Heard, Reader, Report, ends_turn, find};
+use crate::status::{self, Reader, Report, ends_turn, find};
 
 const COLS: u16 = 80;
 const ROWS: u16 = 24;
 const SCROLLBACK: usize = 10_000;
-/// The pixel size libghostty is told a cell has; workit draws no pixels.
 const CELL: (u32, u32) = (8, 16);
-/// How many of the program's latest events are kept for a person to see.
 const KEPT: usize = 16;
-/// The most text a program may put on a person's clipboard at once.
 const CLIPBOARD: usize = 1 << 20;
-/// How a program turns synchronized output on before it draws a screen, and
-/// off once the screen is whole.
-const SYNC_ON: &[u8] = b"\x1b[?2026h";
-const SYNC_OFF: &[u8] = b"\x1b[?2026l";
-/// How long a program may take to draw a screen, as Ghostty allows.
-const SYNC_TIMEOUT: Duration = Duration::from_secs(1);
+const SYNC_OUTPUT_ON: &[u8] = b"\x1b[?2026h";
+const SYNC_OUTPUT_OFF: &[u8] = b"\x1b[?2026l";
+const SYNC_OUTPUT_TIMEOUT: Duration = Duration::from_secs(1);
 
 pub struct Terminal {
     pub handle: Handle,
     killer: Box<dyn ChildKiller + Send + Sync>,
-    /// The program's process, outside the sandbox's namespace.
     pub pid: Option<u32>,
     pub started: Instant,
 }
@@ -54,25 +42,16 @@ use workit_protocol::{Event, ImageKind, Input, Key, Mouse, MouseAction, MouseBut
 
 enum Message {
     Output(Vec<u8>),
-    /// Bytes for the program as they are.
     Input(Vec<u8>),
-    /// What a person does, written the way the program asked for it.
     Send(Input),
-    /// Text pasted as one piece and sent with Enter, if the program takes
-    /// pastes; answers whether it did.
     Paste(Vec<u8>, Sender<bool>),
     Resize { cols: u16, rows: u16 },
-    /// The screen, and whether a person sees it, which marks the program's
-    /// last report as seen.
     Frame { reply: Sender<Result<Frame, Error>>, seen: bool },
-    /// The screen a person sees, with what the program did after `since`.
     View { reply: Sender<Result<View, Error>>, since: Option<u64> },
     Status(Sender<Option<Report>>),
 }
 
 impl Terminal {
-    /// Runs `command`, calls `turned` each time the program ends a turn, and
-    /// `exited` once it ends.
     pub fn spawn(
         command: CommandBuilder,
         turned: impl Fn() + Send + 'static,
@@ -109,8 +88,6 @@ impl Terminal {
 
 }
 
-/// What reaches a terminal from any thread: its screen, and what is typed
-/// and clicked into it. It does not keep the program running.
 #[derive(Clone)]
 pub struct Handle {
     inbox: Sender<Message>,
@@ -129,19 +106,14 @@ impl Handle {
         let _ = self.inbox.send(Message::Resize { cols: cols.max(1), rows: rows.max(1) });
     }
 
-    /// The screen as a person sees it.
     pub fn frame(&self) -> Result<Frame, Error> {
         self.screen(true)
     }
 
-    /// The screen, read without a person seeing it.
     pub fn peek(&self) -> Result<Frame, Error> {
         self.screen(false)
     }
 
-    /// The screen as a person sees it, and what the program did after
-    /// `since`; nothing of that on a first look, so what a program did
-    /// while no one watched reaches no one.
     pub fn view(&self, since: Option<u64>) -> Result<View, Error> {
         let (reply, view) = mpsc::channel();
         self.inbox.send(Message::View { reply, since }).map_err(|_| stopped())?;
@@ -154,15 +126,12 @@ impl Handle {
         frame.recv().map_err(|_| stopped())?
     }
 
-    /// Pastes the text and presses Enter; false, sending nothing, if the
-    /// program does not take pastes, since each line would then run alone.
     pub fn paste(&self, text: &str) -> Result<bool, Error> {
         let (reply, pasted) = mpsc::channel();
         self.inbox.send(Message::Paste(text.as_bytes().to_vec(), reply)).map_err(|_| stopped())?;
         pasted.recv().map_err(|_| stopped())
     }
 
-    /// The status the program last reported about itself, if any.
     pub fn status(&self) -> Result<Option<Report>, Error> {
         let (reply, status) = mpsc::channel();
         self.inbox.send(Message::Status(reply)).map_err(|_| stopped())?;
@@ -176,9 +145,6 @@ impl Drop for Terminal {
     }
 }
 
-/// Feeds the program's output to the screen and the person's input to the
-/// program, until the handle is dropped. `pid` is the program's, whose
-/// own /tmp takes the images pasted into it.
 fn own(
     master: Box<dyn MasterPty + Send>,
     writer: Box<dyn Write + Send>,
@@ -221,14 +187,14 @@ fn own(
     for message in messages {
         match message {
             Message::Output(bytes) => {
-                for heard in reader.read(&bytes) {
-                    match heard {
-                        Heard::Query(answer) => {
+                for message in reader.read(&bytes) {
+                    match message {
+                        status::Message::Query(answer) => {
                             let _ = writer.borrow_mut().write_all(&answer);
                         }
-                        Heard::Report(heard) => {
+                        status::Message::Report(reported) => {
                             let last = status.map(|report| report.status);
-                            status = Report::heard(status, heard, Instant::now());
+                            status = Report::updated(status, reported, Instant::now());
                             if ends_turn(last, status.map(|report| report.status)) {
                                 turned();
                             }
@@ -292,8 +258,6 @@ fn own(
     }
 }
 
-/// What the program did lately that its screen does not show, oldest
-/// first, each counted.
 #[derive(Default)]
 struct Events {
     next: u64,
@@ -309,7 +273,6 @@ impl Events {
         self.next += 1;
     }
 
-    /// What happened after `since`; nothing for a first look.
     fn since(&self, since: Option<u64>) -> Vec<Event> {
         let Some(since) = since else { return Vec::new() };
         let oldest = self.next - self.kept.len() as u64;
@@ -318,15 +281,11 @@ impl Events {
     }
 }
 
-/// The text a program put on the clipboard, if it put text there and not
-/// too much of it.
 fn plain_text(write: &ClipboardWrite) -> Option<String> {
     let text = write.contents().find(|content| content.mime.starts_with("text/plain"))?;
     (text.data.len() <= CLIPBOARD).then(|| text.data.to_owned())
 }
 
-/// The key as the program asked keys to come: in the kitty keyboard
-/// protocol once it turned that on, as xterm sends them before.
 fn typed(screen: &Screen<'static, 'static>, key: Key) -> Vec<u8> {
     let flags = screen.kitty_keyboard_flags().unwrap_or(KittyKeyFlags::DISABLED);
     let encoding = if flags.is_empty() { Encoding::Xterm } else { Encoding::Kitty(kitty(flags)) };
@@ -337,7 +296,6 @@ fn typed(screen: &Screen<'static, 'static>, key: Key) -> Vec<u8> {
     }
 }
 
-/// libghostty's kitty keyboard flags as terminput names them.
 fn kitty(flags: KittyKeyFlags) -> KittyFlags {
     [
         (KittyKeyFlags::DISAMBIGUATE, KittyFlags::DISAMBIGUATE_ESCAPE_CODES),
@@ -350,8 +308,6 @@ fn kitty(flags: KittyKeyFlags) -> KittyFlags {
     .fold(KittyFlags::empty(), |all, (_, terminput)| all | terminput)
 }
 
-/// The text as the program takes a paste, and whether it takes pastes:
-/// bracketed once it asked for that, its line ends made Enter before.
 fn pasted(screen: &Screen<'static, 'static>, text: &[u8]) -> (Vec<u8>, bool) {
     let bracketed = screen.mode(Mode::BRACKETED_PASTE).unwrap_or(false);
     let (mut text, mut pasted) = (text.to_vec(), vec![0; text.len() + 16]);
@@ -364,15 +320,12 @@ fn pasted(screen: &Screen<'static, 'static>, text: &[u8]) -> (Vec<u8>, bool) {
     }
 }
 
-/// Images pasted into the program, each kept as a file in the sandbox's
-/// own /tmp, which goes with it.
 struct Images {
     pid: Option<u32>,
     pasted: u32,
 }
 
 impl Images {
-    /// Keeps the image and returns its path as the program sees it.
     fn keep(&mut self, bytes: &[u8], kind: ImageKind) -> Option<String> {
         self.pasted += 1;
         let path = format!("/tmp/workit-paste-{}.{}", self.pasted, kind.extension());
@@ -381,25 +334,19 @@ impl Images {
     }
 }
 
-/// The sandbox's first process: bwrap's child, which bwrap starts in the
-/// sandbox's own mounts while bwrap itself stays outside them.
 fn inside(bwrap: u32) -> Option<u32> {
     let children = std::fs::read_to_string(format!("/proc/{bwrap}/task/{bwrap}/children")).ok()?;
     children.split_whitespace().next()?.parse().ok()
 }
 
-/// What a person is shown: the screen as it is, or as it was before the
-/// program began to draw the next.
 enum Shown {
     Live,
     Snapshot { frame: Frame, since: Instant },
 }
 
-/// Writes the program's output to the screen and turns the screen into
-/// frames, with libghostty's render objects.
 struct Painter {
     shown: Shown,
-    splitter: Splitter,
+    splitter: ScreenSplitter,
     state: RenderState<'static>,
     rows: RowIterator<'static>,
     cells: CellIterator<'static>,
@@ -407,7 +354,7 @@ struct Painter {
 
 impl Painter {
     fn new() -> Result<Painter, Error> {
-        Ok(Painter { shown: Shown::Live, splitter: Splitter::default(), state: RenderState::new()?, rows: RowIterator::new()?, cells: CellIterator::new()? })
+        Ok(Painter { shown: Shown::Live, splitter: ScreenSplitter::default(), state: RenderState::new()?, rows: RowIterator::new()?, cells: CellIterator::new()? })
     }
 
     fn write(&mut self, screen: &mut Screen<'static, 'static>, output: &[u8]) {
@@ -425,7 +372,7 @@ impl Painter {
 
     fn frame(&mut self, screen: &Screen<'static, 'static>) -> Result<Frame, Error> {
         match &self.shown {
-            Shown::Snapshot { frame, since } if since.elapsed() < SYNC_TIMEOUT => Ok(frame.clone()),
+            Shown::Snapshot { frame, since } if since.elapsed() < SYNC_OUTPUT_TIMEOUT => Ok(frame.clone()),
             Shown::Snapshot { .. } | Shown::Live => self.paint(screen),
         }
     }
@@ -470,38 +417,31 @@ impl Painter {
     }
 }
 
-/// Splits a program's output where it begins a screen it has not finished.
 #[derive(Default)]
-struct Splitter {
-    /// The start of a sequence the last read cut off.
-    cut: Vec<u8>,
+struct ScreenSplitter {
+    cut_sequence: Vec<u8>,
 }
 
-impl Splitter {
-    /// The output up to the unfinished screen, and that screen's.
+impl ScreenSplitter {
     fn split(&mut self, output: &[u8]) -> (Vec<u8>, Vec<u8>) {
-        let mut whole = [&self.cut, output].concat();
-        self.cut = whole.split_off(whole.len() - cut_off(&whole));
-        let finished = whole.windows(SYNC_OFF.len()).rposition(|window| window == SYNC_OFF).map_or(0, |at| at + SYNC_OFF.len());
-        let drawing = find(&whole[finished..], SYNC_ON).map_or_else(Vec::new, |at| whole.split_off(finished + at));
+        let mut whole = [&self.cut_sequence, output].concat();
+        self.cut_sequence = whole.split_off(whole.len() - cut_sequence_length(&whole));
+        let finished = whole.windows(SYNC_OUTPUT_OFF.len()).rposition(|window| window == SYNC_OUTPUT_OFF).map_or(0, |at| at + SYNC_OUTPUT_OFF.len());
+        let drawing = find(&whole[finished..], SYNC_OUTPUT_ON).map_or_else(Vec::new, |at| whole.split_off(finished + at));
         (whole, drawing)
     }
 }
 
-/// How many bytes at the output's end may begin a synchronized output
-/// sequence.
-fn cut_off(output: &[u8]) -> usize {
-    (1..SYNC_ON.len()).rev().find(|&length| output.ends_with(&SYNC_ON[..length])).unwrap_or(0)
+fn cut_sequence_length(output: &[u8]) -> usize {
+    (1..SYNC_OUTPUT_ON.len()).rev().find(|&length| output.ends_with(&SYNC_OUTPUT_ON[..length])).unwrap_or(0)
 }
 
-/// The links a frame's cells point into, each once.
 #[derive(Default)]
 struct Links {
     uris: Vec<String>,
 }
 
 impl Links {
-    /// Where the cell at a column and row of the screen as shown links to.
     fn at(&mut self, screen: &Screen<'static, 'static>, x: u16, y: u32) -> Option<u16> {
         let cell = screen.grid_ref(Point::Viewport(PointCoordinate { x, y })).ok()?;
         let mut uri = vec![0; 2048];
@@ -515,8 +455,6 @@ impl Links {
     }
 }
 
-/// libghostty's mouse encoder: it writes a mouse event the way the program
-/// asked for the mouse, or nothing if it did not ask.
 struct Pointer {
     encoder: mouse::Encoder<'static>,
     event: mouse::Event<'static>,
@@ -592,7 +530,7 @@ mod tests {
         ];
         let bytes = |text: &str| text.replace('<', "\x1b[?2026h").replace('>', "\x1b[?2026l").into_bytes();
         for (output, whole, drawing) in cases {
-            assert_eq!(Splitter::default().split(&bytes(output)), (bytes(whole), bytes(drawing)), "{output}");
+            assert_eq!(ScreenSplitter::default().split(&bytes(output)), (bytes(whole), bytes(drawing)), "{output}");
         }
     }
 

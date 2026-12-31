@@ -1,10 +1,6 @@
-//! A Work as `show` prints it: YAML frontmatter, a `# title` line, then
-//! its brief. The current revision also names the sandboxes open in the
-//! Work, the threads it watches and its documents.
-
 use serde::Serialize;
-use workit_core::{Relation, Status, WorkId};
-use workit_protocol::{self as protocol, Now, ThreadState, Work};
+use workit_core::{AccountName, Relation, RelationKind, SandboxId, Status, WorkId};
+use workit_protocol::{self as protocol, Checks, Now, ThreadState, Work};
 
 const FENCE: &str = "---\n";
 const TITLE: &str = "# ";
@@ -18,6 +14,8 @@ struct Frontmatter<'a> {
     #[serde(skip_serializing_if = "Vec::is_empty")]
     relations: Vec<Relation>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    account: Option<&'a AccountName>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     sandboxes: Option<Sandboxes<'a>>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     threads: Vec<Thread<'a>>,
@@ -25,51 +23,48 @@ struct Frontmatter<'a> {
     documents: Vec<&'a str>,
 }
 
-/// The sandboxes open in a Work now: its agent's and a person's shells.
 #[derive(Serialize)]
 struct Sandboxes<'a> {
     #[serde(skip_serializing_if = "Option::is_none")]
-    agent: Option<&'a str>,
-    #[serde(skip_serializing_if = "<[String]>::is_empty")]
-    shells: &'a [String],
+    agent: Option<&'a SandboxId>,
+    #[serde(skip_serializing_if = "<[SandboxId]>::is_empty")]
+    shells: &'a [SandboxId],
 }
 
 impl Sandboxes<'_> {
-    /// None while nothing is open in the Work.
     fn of(now: &Now) -> Option<Sandboxes<'_>> {
-        (now.agent.is_some() || !now.shells.is_empty()).then_some(Sandboxes { agent: now.agent.as_deref(), shells: &now.shells })
+        (now.agent.is_some() || !now.shells.is_empty()).then_some(Sandboxes { agent: now.agent.as_ref(), shells: &now.shells })
     }
 }
 
-/// An issue or a pull request the Work watches, as workit last saw it; its
-/// CI matters only while it is open.
 #[derive(Serialize)]
 struct Thread<'a> {
     url: &'a str,
     #[serde(skip_serializing_if = "Option::is_none")]
-    state: Option<String>,
+    state: Option<ThreadState>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    checks: Option<String>,
+    checks: Option<Checks>,
 }
 
-impl Thread<'_> {
-    fn of(thread: &protocol::Thread) -> Thread<'_> {
+impl<'a> From<&'a protocol::Thread> for Thread<'a> {
+    fn from(thread: &'a protocol::Thread) -> Thread<'a> {
         let checks = thread.checks.filter(|_| thread.state == Some(ThreadState::Open));
-        Thread { url: &thread.url, state: thread.state.map(|state| state.to_string()), checks: checks.map(|checks| checks.to_string()) }
+        Thread { url: &thread.url, state: thread.state, checks }
     }
 }
 
 pub fn render(work: &Work) -> String {
-    let relations = |ids: &[String], relation: fn(WorkId) -> Relation| ids.iter().map(|id| relation(id.as_str().into())).collect::<Vec<_>>();
+    let relations = |ids: &[WorkId], kind: RelationKind| ids.iter().cloned().map(|id| kind.to(id)).collect::<Vec<_>>();
     let now = work.now.as_ref();
     let frontmatter = Frontmatter {
         revision: work.revision,
         status: work.status,
         project: &work.project,
         created: &work.created,
-        relations: [relations(&work.blocked_by, Relation::BlockedBy), relations(&work.derives_from, Relation::DerivesFrom)].concat(),
+        relations: [relations(&work.blocked_by, RelationKind::BlockedBy), relations(&work.derives_from, RelationKind::DerivesFrom)].concat(),
+        account: now.and_then(|now| now.account.as_ref()),
         sandboxes: now.and_then(Sandboxes::of),
-        threads: now.map_or(Vec::new(), |now| now.threads.iter().map(Thread::of).collect()),
+        threads: now.map_or(Vec::new(), |now| now.threads.iter().map(Thread::from).collect()),
         documents: now.map_or(Vec::new(), |now| now.documents.iter().map(|document| document.name.as_str()).collect()),
     };
     let options = serde_saphyr::ser_options! { yaml_12: true, no_lang_directive: true };

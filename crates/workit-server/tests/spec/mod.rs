@@ -1,11 +1,8 @@
-//! What both spec drivers share: the spec's names for statuses and Works.
-
 use workit_core::{Status, WorkId};
 use serde::Deserialize;
 
 pub type Id = String;
 
-/// The spec's statuses, each the twin of the Status of the same name.
 macro_rules! twins {
     ($($status:ident),*) => {
         #[derive(Debug, Clone, Copy, PartialEq, Deserialize)]

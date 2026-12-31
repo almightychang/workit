@@ -1,7 +1,3 @@
-//! Asks the real GitHub and GitLab, so it is left out unless asked for:
-//! `cargo test -p workit-forge -- --ignored`. GitHub is asked with the
-//! token `gh` holds; GitLab reads public projects without one.
-
 use workit_core::watch::{Snapshot, State};
 use workit_forge::{Error, Forge, Memo, Repository, Thread};
 
@@ -13,15 +9,12 @@ fn repository(url: &str) -> Repository {
     url.parse().unwrap()
 }
 
-/// What the thread is, read after `last`.
 fn read(forge: &Forge, thread: &Thread, last: Option<Memo>) -> Memo {
     let found = forge.look(vec![((), thread.clone(), last)], Vec::<((), Repository, String)>::new());
     assert!(found.failed.is_empty(), "{:?}", found.failed);
     found.threads.into_iter().next().map(|((), memo)| memo).unwrap()
 }
 
-/// Reads the thread, then asks again with what it was read as, and finds
-/// it the same.
 fn read_twice(thread: &Thread) -> Snapshot {
     let forge = Forge::new();
     let first = read(&forge, thread, None);
@@ -30,7 +23,6 @@ fn read_twice(thread: &Thread) -> Snapshot {
     first.snapshot().clone()
 }
 
-/// The pull requests made from the repository's branch.
 fn pull_requests(repository: Repository, branch: &str) -> Vec<Thread> {
     let found = Forge::new().look(Vec::<((), Thread, Option<Memo>)>::new(), vec![((), repository, branch.to_owned())]);
     assert!(found.failed.is_empty(), "{:?}", found.failed);

@@ -3,15 +3,12 @@ use std::str::FromStr;
 
 use crate::{ProjectId, Refused, State, Url, refused};
 
-/// A repository workit clones. Its id names it everywhere; its name is for
-/// people, who may change it at any time.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Project {
     pub name: ProjectName,
     pub url: Url,
 }
 
-/// Any one line of text, unique among projects.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct ProjectName(String);
 
@@ -45,6 +42,7 @@ impl FromStr for ProjectName {
 }
 
 serde_plain::derive_serialize_from_display!(ProjectName);
+serde_plain::derive_deserialize_from_fromstr!(ProjectName, "a project's name");
 
 pub fn add(state: &mut State, id: ProjectId, project: Project) -> Result<(), Refused> {
     if state.projects.contains_key(&id) {

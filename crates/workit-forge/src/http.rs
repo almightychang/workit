@@ -1,7 +1,3 @@
-//! What GitHub and GitLab share over HTTP: a token in a header, an ETag
-//! that answers 304 while nothing changed, rate limits, lists paged by
-//! `Link: <...>; rel="next"`, and queries sent as JSON.
-
 use std::time::Duration;
 
 use jiff::Timestamp;
@@ -16,8 +12,6 @@ use crate::{Error, Left};
 const TIMEOUT: Duration = Duration::from_secs(30);
 const PAGE: &str = "100";
 
-/// A token, in the header its forge reads it from, and the login of whom
-/// it is, once asked. It has no `Debug`, so no log prints it.
 #[derive(Clone)]
 pub struct Auth {
     pub header: &'static str,
@@ -25,11 +19,9 @@ pub struct Auth {
     pub owner: Option<String>,
 }
 
-/// What the server said a response was, to ask next time whether it changed.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Etag(String);
 
-/// A resource as last read, and its ETag.
 pub trait Read: Sized {
     fn etag(&self) -> Option<&Etag>;
 }
@@ -45,7 +37,6 @@ pub struct Http {
 }
 
 impl Http {
-    /// Talks TLS through the system's OpenSSL and its certificates.
     pub fn new() -> Http {
         let tls = TlsConfig::builder().provider(TlsProvider::NativeTls).root_certs(RootCerts::PlatformVerifier).build();
         let config = Agent::config_builder()
@@ -57,8 +48,6 @@ impl Http {
         Http { agent: config.into() }
     }
 
-    /// The resource and its ETag, or none while it is still what `last`
-    /// was read as.
     pub fn get<T: DeserializeOwned>(&self, url: &str, auth: Option<&Auth>, last: Option<&impl Read>) -> Result<Option<(T, Option<Etag>)>, Error> {
         let mut request = self.request(url, auth);
         if let Some(Etag(etag)) = last.and_then(Read::etag) {
@@ -72,13 +61,11 @@ impl Http {
         Ok(Some((response.body_mut().read_json()?, etag)))
     }
 
-    /// The resource, asked with no ETag.
     pub fn fetch<T: DeserializeOwned>(&self, url: &str, auth: Option<&Auth>) -> Result<T, Error> {
         let found = self.get(url, auth, None::<&Etag>)?;
         found.map(|(found, _)| found).ok_or_else(|| Error::Status { url: url.to_owned(), status: 304, message: "not modified, though no ETag was sent".into() })
     }
 
-    /// Every item of a list, page after page.
     pub fn list<T: DeserializeOwned>(&self, url: &str, query: &[(&str, &str)], auth: Option<&Auth>) -> Result<Vec<T>, Error> {
         let first = query.iter().fold(self.request(url, auth).query("per_page", PAGE), |request, (key, value)| {
             request.query(*key, *value)
@@ -92,8 +79,6 @@ impl Http {
         }
     }
 
-    /// The answer to a query sent as JSON, and how much of the limit it
-    /// left.
     pub fn post<T: DeserializeOwned>(&self, url: &str, query: &impl Serialize, auth: Option<&Auth>) -> Result<(T, Option<Left>), Error> {
         let request = authorized(self.agent.post(url).header("Accept", "application/json"), auth);
         let mut response = answered(url, request.send_json(query)?)?;
@@ -113,9 +98,6 @@ fn authorized<B>(request: RequestBuilder<B>, auth: Option<&Auth>) -> RequestBuil
     }
 }
 
-/// The response, if the forge answered the request rather than refused it.
-/// One that leaves none of the limit is a refusal too: GitHub answers a
-/// GraphQL query past its limit with 200.
 fn answered(url: &str, response: Response<Body>) -> Result<Response<Body>, Error> {
     let status = response.status();
     let headers = response.headers();
@@ -130,8 +112,6 @@ fn answered(url: &str, response: Response<Body>) -> Result<Response<Body>, Error
     Err(Error::Status { url: url.to_owned(), status: status.as_u16(), message })
 }
 
-/// How long the forge asks to wait: `Retry-After` seconds, or until the
-/// limit resets.
 fn retry_after(headers: &HeaderMap) -> Option<Duration> {
     if let Some(seconds) = header(headers, "retry-after").and_then(|seconds| seconds.parse().ok()) {
         return Some(Duration::from_secs(seconds));
@@ -150,7 +130,6 @@ fn header<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
     headers.get(name)?.to_str().ok()
 }
 
-/// The `rel="next"` address of a `Link` header.
 fn next_page(link: &str) -> Option<String> {
     link.split(',').find(|part| part.contains(r#"rel="next""#)).and_then(|part| {
         let (_, rest) = part.split_once('<')?;
@@ -168,5 +147,11 @@ mod tests {
         let link = r#"<https://api.github.com/x?page=1>; rel="prev", <https://api.github.com/x?page=3>; rel="next""#;
         assert_eq!(next_page(link).as_deref(), Some("https://api.github.com/x?page=3"));
         assert_eq!(next_page(r#"<https://api.github.com/x?page=1>; rel="first""#), None);
+    }
+
+    #[test]
+    fn a_graphql_query_past_githubs_limit_is_refused_though_answered_with_200() {
+        let response = Response::builder().status(StatusCode::OK).header("x-ratelimit-remaining", "0").body(Body::builder().data("{}")).unwrap();
+        assert!(matches!(answered("https://api.github.com/graphql", response), Err(Error::Limited { .. })));
     }
 }
