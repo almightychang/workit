@@ -4,12 +4,13 @@ mod accounts;
 mod claude;
 mod codex;
 mod connection;
+mod exchange;
 mod harness;
 mod store;
+mod transport;
 
 use std::io;
 use std::path::PathBuf;
-use std::process::Output;
 
 pub use access::Access;
 pub use account::Account;
@@ -18,7 +19,7 @@ pub use connection::{Cause, Connection, Connector, Event, Outcome, Progress};
 pub use harness::Harness;
 pub use store::AccountStore;
 use account::Home;
-use workit_core::{Refused, SessionId};
+use workit_core::{Limit, Refused, SessionId};
 
 pub trait Agent {
     fn interactive_command(&self, opening: &Opening) -> Result<Vec<String>, Refused>;
@@ -54,9 +55,9 @@ trait Adapter {
 
     fn login(&self) -> &'static [&'static str];
 
-    fn login_status(&self) -> &'static [&'static str];
+    fn identity(&self, account: &Account) -> io::Result<Option<String>>;
 
-    fn signed_in_as(&self, answer: Output) -> io::Result<Option<String>>;
+    fn limits(&self, account: &Account) -> io::Result<Option<Vec<Limit>>>;
 
     fn writes(&self, home: &Home) -> Vec<PathBuf> {
         vec![home.folder().to_owned()]

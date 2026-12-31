@@ -3,7 +3,7 @@ use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use workit_core::AccountName;
+use workit_core::{AccountName, Limit};
 
 use crate::Harness;
 
@@ -42,9 +42,15 @@ impl Account {
         self.command(self.harness.adapter().login())
     }
 
-    pub fn signed_in(&self) -> io::Result<Option<String>> {
-        let adapter = self.harness.adapter();
-        adapter.signed_in_as(self.command(adapter.login_status()).output()?)
+    pub fn identity(&self) -> io::Result<Option<String>> {
+        self.harness.adapter().identity(self)
+    }
+
+    pub fn limits(&self) -> io::Result<Option<Vec<Limit>>> {
+        match self.harness.adapter().limits(self) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+            answer => answer,
+        }
     }
 
     pub(crate) fn share_settings(&self) -> io::Result<()> {
@@ -65,7 +71,7 @@ impl Account {
         [(adapter.home_variable(), named)].into_iter().chain(variables).collect()
     }
 
-    fn command(&self, args: &[&str]) -> Command {
+    pub(crate) fn command(&self, args: &[&str]) -> Command {
         let mut command = Command::new(&self.program);
         command.args(args);
         for (variable, value) in self.environment() {

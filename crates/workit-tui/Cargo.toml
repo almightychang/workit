@@ -5,6 +5,7 @@ edition.workspace = true
 publish = false
 
 [dependencies]
+jiff.workspace = true
 workit-core.workspace = true
 workit-protocol.workspace = true
 ratatui.workspace = true

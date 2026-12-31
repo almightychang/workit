@@ -15,6 +15,10 @@ pub struct StreamJson {
     error: Option<String>,
 }
 
+pub fn user(text: &str) -> Value {
+    json!({"type": "user", "message": {"role": "user", "content": text}})
+}
+
 const OPENING: &str = "workit-1";
 
 impl StreamJson {
@@ -92,7 +96,7 @@ impl Protocol for StreamJson {
 
     fn send(&mut self, text: &str) -> Vec<Value> {
         (self.interrupted, self.error) = (false, None);
-        vec![json!({"type": "user", "message": {"role": "user", "content": text}})]
+        vec![user(text)]
     }
 
     fn answer(&mut self, question: &str, allow: bool) -> Vec<Value> {

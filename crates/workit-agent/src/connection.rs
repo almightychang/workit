@@ -1,14 +1,13 @@
-use std::io::{self, BufRead, BufReader, Write};
-use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
-use std::sync::mpsc::{self, Receiver, Sender};
+use std::io;
+use std::process::Command;
+use std::sync::mpsc::{Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::thread;
-use std::time::Duration;
 
 use serde_json::Value;
 use workit_core::SessionId;
 
-const EXIT_GRACE: Duration = Duration::from_secs(2);
+use crate::transport::Transport;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Event {
@@ -60,22 +59,13 @@ pub struct Connector {
 }
 
 impl Connector {
-    pub fn connect(self, mut command: Command, events: Sender<Event>) -> io::Result<Connection> {
-        let mut program = command.stdin(Stdio::piped()).stdout(Stdio::piped()).spawn()?;
-        let input = program.stdin.take().expect("its stdin is piped");
-        let mut output = Output { lines: BufReader::new(program.stdout.take().expect("its stdout is piped")).lines() };
-        let mut client = Client { protocol: self.protocol, input: Some(input), in_turn: false };
-        let mut connection = match client.open(&mut output) {
-            Ok((session, early)) => {
-                let client = Arc::new(Mutex::new(client));
-                let ended = forward(Arc::clone(&client), output, early, events);
-                Connection { session, client, ended, program }
-            }
-            Err(error) => {
-                end(&mut program);
-                return Err(error);
-            }
-        };
+    pub fn connect(self, command: Command, events: Sender<Event>) -> io::Result<Connection> {
+        let (transport, messages) = Transport::start(command)?;
+        let mut client = Client { protocol: self.protocol, transport: Some(transport), in_turn: false };
+        let (session, early) = client.open(&messages)?;
+        let client = Arc::new(Mutex::new(client));
+        forward(Arc::clone(&client), messages, early, events);
+        let mut connection = Connection { session, client };
         if let Some(first) = self.first {
             connection.send(&first)?;
         }
@@ -86,8 +76,6 @@ impl Connector {
 pub struct Connection {
     pub session: SessionId,
     client: Arc<Mutex<Client>>,
-    ended: Receiver<()>,
-    program: Child,
 }
 
 impl Connection {
@@ -117,29 +105,23 @@ impl Connection {
 
 impl Drop for Connection {
     fn drop(&mut self) {
-        self.client().input = None;
-        let _ = self.ended.recv_timeout(EXIT_GRACE);
-        end(&mut self.program);
+        let transport = self.client().transport.take();
+        drop(transport);
     }
-}
-
-fn end(program: &mut Child) {
-    let _ = program.kill();
-    let _ = program.wait();
 }
 
 struct Client {
     protocol: Box<dyn Protocol>,
-    input: Option<ChildStdin>,
+    transport: Option<Transport>,
     in_turn: bool,
 }
 
 impl Client {
-    fn open(&mut self, output: &mut Output) -> io::Result<(SessionId, Vec<Event>)> {
+    fn open(&mut self, received: &Receiver<Value>) -> io::Result<(SessionId, Vec<Event>)> {
         let messages = self.protocol.open();
         self.write(messages)?;
         let mut early = Vec::new();
-        for message in output {
+        for message in received {
             match self.receive(&message, |event| early.push(event))? {
                 Some(Ok(session)) => return Ok((session, early)),
                 Some(Err(why)) => return Err(io::Error::other(why)),
@@ -169,36 +151,15 @@ impl Client {
     }
 
     fn write(&mut self, messages: Vec<Value>) -> io::Result<()> {
-        if messages.is_empty() {
-            return Ok(());
-        }
-        let input = self.input.as_mut().ok_or(io::ErrorKind::BrokenPipe)?;
-        for message in messages {
-            writeln!(input, "{message}")?;
-        }
-        input.flush()
+        self.transport.as_mut().ok_or(io::ErrorKind::BrokenPipe)?.send(&messages)
     }
 }
 
-struct Output {
-    lines: io::Lines<BufReader<ChildStdout>>,
-}
-
-impl Iterator for Output {
-    type Item = Value;
-
-    fn next(&mut self) -> Option<Value> {
-        self.lines.by_ref().map_while(Result::ok).find_map(|line| serde_json::from_str(&line).ok())
-    }
-}
-
-fn forward(client: Arc<Mutex<Client>>, output: Output, early: Vec<Event>, events: Sender<Event>) -> Receiver<()> {
-    let (reading, ended) = mpsc::channel();
+fn forward(client: Arc<Mutex<Client>>, messages: Receiver<Value>, early: Vec<Event>, events: Sender<Event>) {
     thread::spawn(move || {
-        let _reading: Sender<()> = reading;
         let send = |event| events.send(event).unwrap_or(());
         early.into_iter().for_each(send);
-        for message in output {
+        for message in messages {
             if client.lock().expect("no one panics holding the client").receive(&message, send).is_err() {
                 break;
             }
@@ -207,12 +168,12 @@ fn forward(client: Arc<Mutex<Client>>, output: Output, early: Vec<Event>, events
             send(Event::TurnEnded(Outcome::Failed { cause: Cause::Other, message: "the agent program ended".into() }));
         }
     });
-    ended
 }
 
 #[cfg(test)]
 mod tests {
     use std::sync::mpsc;
+    use std::time::Duration;
 
     use serde_json::json;
 

@@ -37,7 +37,7 @@ use limits::Limits;
 use usage::Meter;
 use workit_core::{RelationKind, Work};
 use jiff::{Timestamp, ZonedDateTime};
-use workit_protocol::{Edit, Frame, Input, Limit, Line, Notice, Overview, Usage, View};
+use workit_protocol::{Edit, Frame, Input, Line, Notice, Overview, Usage, View};
 use sandbox::{Programs, Sandboxes};
 use store::{Document, Latest, Seen, Store, Text, Version, changed};
 use terminal::Terminal;
@@ -105,8 +105,7 @@ impl Workit {
         let workspaces = Workspaces::new(disk.home(), &state.open, inbox.clone())?;
         let sandboxes = Sandboxes::new(inbox.clone());
         let watcher = Watcher::new(inbox.clone());
-        let limits = Limits::new(programs.accounts.user_home.clone());
-        let mut workit = Workit { store, disk, workspaces, sandboxes, programs, meter: Meter::default(), limits, watcher, inbox, events };
+        let mut workit = Workit { store, disk, workspaces, sandboxes, programs, meter: Meter::default(), limits: Limits::default(), watcher, inbox, events };
         let accounts = workit.programs.accounts.read();
         let mut lost = BTreeSet::new();
         for (id, sandbox) in state.all_running() {
@@ -298,18 +297,12 @@ impl Workit {
             });
         }
         let desk = self.shown(&state, &desk::workspace())?;
-        Ok(Overview { desk, works: lines, limits: self.limits() })
+        let at = Timestamp::now();
+        Ok(Overview { at, desk, works: lines, limits: self.limits.read(&self.programs.accounts, at) })
     }
 
     pub fn search(&self, query: &str) -> Result<Vec<WorkId>, Error> {
         self.store.search(query)
-    }
-
-    fn limits(&mut self) -> Option<Vec<Limit>> {
-        let now = Timestamp::now();
-        let unreset = self.limits.read()?.into_iter().filter(|window| window.resets.is_none_or(|resets| resets > now));
-        let resets_in = |resets: Timestamp| resets.duration_since(now).as_secs().unsigned_abs();
-        Some(unreset.map(|window| Limit { name: window.name, used: window.used, resets_in: window.resets.map(resets_in) }).collect())
     }
 
     pub fn brief(&self, id: &WorkId) -> Result<workit_protocol::Brief, Error> {
