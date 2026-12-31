@@ -2,12 +2,14 @@
 //! socket, a clone per project, the Desk's folder, and the folder holding
 //! the Works' workspaces, which `workspace` keeps.
 
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::process::Command;
 
 use crate::Error;
-use workit_core::{ProjectId, State, Url};
+use workit_core::{ProjectId, State, Url, WorkId, Workspace};
 use crate::sandbox::Mounts;
+use crate::workspace::Worktree;
 
 pub struct Disk {
     home: String,
@@ -23,6 +25,10 @@ impl Disk {
         Ok(Disk { home: text(home)?, server: text(server)? })
     }
 
+    pub fn home(&self) -> String {
+        self.home.clone()
+    }
+
     pub fn database(&self) -> String {
         format!("{}/workit.db", self.home)
     }
@@ -31,31 +37,27 @@ impl Disk {
         format!("{}/projects/{project}", self.home)
     }
 
-    pub fn workspaces(&self) -> String {
-        format!("{}/workspaces", self.home)
-    }
-
     /// What a sandbox in a workspace of the project may write.
-    pub fn mounts(&self, project: &ProjectId, workspace: String) -> Result<Mounts, Error> {
+    pub fn mounts(&self, project: &ProjectId, workspace: String) -> Mounts {
         let git = Some(format!("{}/.git", self.clone_of(project)));
-        Ok(Mounts { workspace, git, server: self.server.clone() })
+        Mounts { workspace, git, server: self.server.clone() }
     }
 
-    /// The Desk's folder, made if missing.
-    pub fn desk(&self) -> Result<String, Error> {
-        let folder = format!("{}/desk", self.home);
-        std::fs::create_dir_all(&folder)?;
-        Ok(folder)
-    }
-
-    /// What the Desk's sandbox may write.
-    pub fn desk_mounts(&self) -> Result<Mounts, Error> {
-        Ok(Mounts { workspace: self.desk()?, git: None, server: self.server.clone() })
+    /// What the Desk's sandbox may write: its folder, made if missing.
+    pub fn desk_mounts(&self, workspace: String) -> Result<Mounts, Error> {
+        std::fs::create_dir_all(&workspace)?;
+        Ok(Mounts { workspace, git: None, server: self.server.clone() })
     }
 
     pub fn clone_project(&self, project: &ProjectId, url: &Url) -> Result<(), Error> {
         git(&self.home, &["clone", "--quiet", &url.to_string(), &self.clone_of(project)])?;
         Ok(())
+    }
+
+    /// The Active Works' workspaces, each a worktree of its project's clone.
+    pub fn worktrees(&self, state: &State) -> BTreeMap<Workspace, Worktree> {
+        let worktree = |work: &WorkId| Worktree { clone: self.clone_of(&state.works[work].project), branch: work.branch() };
+        state.active().map(|work| (work.workspace(), worktree(work))).collect()
     }
 
     /// Removes the clones of projects a request made but never committed,

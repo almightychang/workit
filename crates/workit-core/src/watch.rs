@@ -187,10 +187,10 @@ pub fn threads(state: &Workit) -> BTreeSet<Url> {
 }
 
 /// Where to look for pull requests made from an unfinished Work's branch:
-/// its project's address.
-pub fn branches(state: &Workit) -> BTreeMap<WorkId, Url> {
+/// its project's address, and the branch.
+pub fn branches(state: &Workit) -> BTreeMap<WorkId, (Url, String)> {
     let unfinished = state.works.iter().filter(|(_, work)| !work.status.is_finished());
-    unfinished.filter_map(|(id, work)| Some((id.clone(), state.projects.get(&work.project)?.url.clone()))).collect()
+    unfinished.filter_map(|(id, work)| Some((id.clone(), (state.projects.get(&work.project)?.url.clone(), id.branch())))).collect()
 }
 
 macro_rules! words {
@@ -258,7 +258,7 @@ impl FromStr for Change {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{Project, Status, Work, Workspace, workspace};
+    use crate::{Fresh, Project, Status, Work, lifecycle, work};
 
     const THREAD: &str = "https://github.com/owner/name/pull/1";
 
@@ -269,7 +269,7 @@ mod tests {
     fn with_work(id: &str, status: Status) -> Workit {
         let mut state = Workit::default();
         state.projects.insert("p".into(), Project { name: "p".parse().unwrap(), url: "git@github.com:owner/name.git".into() });
-        state.works.insert(id.into(), Work { status, ..Work::new("p".into()) });
+        work::create(&mut state, id.into(), Work { status, ..Work::new("p".into()) }).unwrap();
         state
     }
 
@@ -291,7 +291,7 @@ mod tests {
     #[test]
     fn a_thread_no_work_watches_is_forgotten_and_ignored() {
         let mut state = with_work("a", Status::Processing);
-        state.works.insert("b".into(), Work::new("p".into()));
+        work::create(&mut state, "b".into(), Work::new("p".into())).unwrap();
         link(&mut state, "a".into(), THREAD.into()).unwrap();
         link(&mut state, "b".into(), THREAD.into()).unwrap();
         observe(&mut state, THREAD.into(), snapshot(State::Open, 0, None));
@@ -309,12 +309,12 @@ mod tests {
     #[test]
     fn only_unfinished_works_are_looked_at() {
         let mut state = with_work("open", Status::Outbound);
-        state.works.insert("done".into(), Work { status: Status::Done, ..Work::new("p".into()) });
+        work::create(&mut state, "done".into(), Work { status: Status::Done, ..Work::new("p".into()) }).unwrap();
         link(&mut state, "open".into(), THREAD.into()).unwrap();
         link(&mut state, "done".into(), "https://github.com/owner/name/issues/2".into()).unwrap();
         assert_eq!(threads(&state), BTreeSet::from([Url::from(THREAD)]));
 
-        assert_eq!(branches(&state), BTreeMap::from([(WorkId::from("open"), Url::from("git@github.com:owner/name.git"))]));
+        assert_eq!(branches(&state), BTreeMap::from([(WorkId::from("open"), ("git@github.com:owner/name.git".into(), "workit/open".into()))]));
     }
 
     #[test]
@@ -410,8 +410,8 @@ mod tests {
     fn a_work_finishes_while_its_agent_runs() {
         let mut state = outbound();
         observe(&mut state, THREAD.into(), snapshot(State::Merged, 0, None));
-        workspace::begin(&mut state, "g".into(), Workspace::Work("a".into()), "claude".parse().unwrap(), "s".into()).unwrap();
-        workspace::run(&mut state, &"g".into(), "x".into()).unwrap();
+        let fresh = Fresh { sandbox: "x".into(), session: "s".into(), account: "claude".parse().unwrap() };
+        lifecycle::launch(&mut state, &"a".into(), None, fresh).unwrap();
         finish(&mut state, "a".into()).unwrap();
         assert_eq!(state.works[&WorkId::from("a")].status, Status::Done);
     }

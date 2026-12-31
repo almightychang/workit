@@ -11,9 +11,9 @@ use clap::{Parser, Subcommand};
 use jiff::Timestamp;
 use workit_agent::{Accounts, Harness};
 use workit_core::document::Reference;
-use workit_core::{Account, ProjectName, SandboxId, Status, WorkId, Workspace};
+use workit_core::{Account, ProjectName, SandboxId, Status, WorkId};
 use workit_protocol::{Ask, Edit, Link, Place, Project, Reply};
-use workit_server::sandbox::DESK_GUIDE;
+use workit_server::conversation::DESK_GUIDE;
 
 use crate::client::{self, piped, unexpected};
 use crate::query::Term;
@@ -248,7 +248,7 @@ fn execute(command: Command, accounts: &Accounts, ask: impl FnOnce(Ask) -> io::R
             };
             done(ask(Ask::Edit { work: id, edit: Box::new(edit) })?)?;
         }
-        Command::Launch { id, account } => match ask(Ask::Launch { workspace: Workspace::Work(id), account })? {
+        Command::Launch { id, account } => match ask(Ask::Launch { work: id, account })? {
             Reply::Opened { .. } => {}
             other => return Err(unexpected(other).into()),
         },
@@ -288,12 +288,12 @@ fn execute(command: Command, accounts: &Accounts, ask: impl FnOnce(Ask) -> io::R
             done(ask(Ask::DeleteDocument(document))?)?;
         }
         Command::Me => {
-            let Place { sandbox, workspace, account, session } = answer!(Reply::Place, ask(Ask::Me)?);
+            let Place { sandbox, work, account, session } = answer!(Reply::Place, ask(Ask::Me)?);
             let account = account.map_or("-".into(), |account| account.to_string());
             let session = session.map_or("-".into(), |session| session.to_string());
-            match workspace {
-                Workspace::Work(work) => write!(out, "work\t{work}\nsandbox\t{sandbox}\naccount\t{account}\nsession\t{session}\n")?,
-                Workspace::Desk => write!(out, "desk\nsandbox\t{sandbox}\naccount\t{account}\nsession\t{session}\n\n{DESK_GUIDE}")?,
+            match work {
+                Some(work) => write!(out, "work\t{work}\nsandbox\t{sandbox}\naccount\t{account}\nsession\t{session}\n")?,
+                None => write!(out, "desk\nsandbox\t{sandbox}\naccount\t{account}\nsession\t{session}\n\n{DESK_GUIDE}")?,
             }
         }
         Command::Peek { sandbox } => {

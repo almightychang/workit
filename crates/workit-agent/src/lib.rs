@@ -1,6 +1,7 @@
 //! The harnesses workit runs agents in, and all it knows of each: where
 //! an account of it keeps its files, how to sign in, and how to run
-//! it. Nothing outside this crate goes by which harness it is.
+//! it. Nothing outside this crate goes by which harness it is, but the usage
+//! limits, read for Claude alone.
 
 mod accounts;
 mod claude;

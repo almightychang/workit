@@ -5,17 +5,15 @@
 use tokio::sync::oneshot;
 use workit_protocol::{Ask, Reply};
 
-use workit_core::{SandboxId, WorkId};
+use workit_core::{SandboxId, Workspace};
 
-use crate::sandbox::Exit;
+use crate::sandbox::Run;
 use crate::watch::Looked;
 
 pub enum Event {
     /// A client's request: the process that sent it, and where the answer
     /// goes.
     Asked { peer: Option<u32>, ask: Ask, reply: oneshot::Sender<Reply> },
-    /// A sandbox's program ended a turn.
-    TurnEnded(SandboxId),
     /// A person was shown a sandbox's screen.
     Seen(SandboxId),
     Ended(Ended),
@@ -24,9 +22,11 @@ pub enum Event {
 /// Work that ran outside the event loop thread, come to an end.
 pub enum Ended {
     /// A sandbox's program.
-    Program(Exit),
-    /// Deleting the folder of a Work's old workspace.
-    Deleted(WorkId),
+    Program(Run),
+    /// A turn of a sandbox's program.
+    Turn(Run),
+    /// Deleting a workspace's old folder.
+    Deleted(Workspace),
     /// A look at the forge threads Works watch.
     Looked(Looked),
 }

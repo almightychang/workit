@@ -1,12 +1,13 @@
 //! The ids things go by: short random ones workit makes up for Works,
-//! projects, agents and sandboxes, the agent's own for sessions, and the address a
-//! project is cloned from.
+//! projects and sandboxes, the agent's own for sessions, the folder a
+//! workspace is, and the address a project is cloned from.
 
 use rand::RngExt;
 use serde::{Deserialize, Serialize};
 
 macro_rules! id {
-    ($id:ident) => {
+    ($(#[$about:meta])* $id:ident) => {
+        $(#[$about])*
         #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
         #[serde(transparent)]
         pub struct $id(String);
@@ -47,10 +48,14 @@ macro_rules! id {
 
 id!(WorkId);
 id!(ProjectId);
-id!(AgentId);
 id!(SandboxId);
 id!(SessionId);
 id!(Url);
+id!(
+    /// A folder to work in, by its path under workit's home. It knows nothing
+    /// of whose it is or of what runs in it.
+    Workspace
+);
 
 impl WorkId {
     pub const LEN: usize = 6;
@@ -65,13 +70,6 @@ impl ProjectId {
     #[allow(clippy::new_without_default)]
     pub fn new() -> ProjectId {
         ProjectId(random(6))
-    }
-}
-
-impl AgentId {
-    #[allow(clippy::new_without_default)]
-    pub fn new() -> AgentId {
-        AgentId(random(8))
     }
 }
 

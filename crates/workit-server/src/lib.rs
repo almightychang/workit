@@ -3,6 +3,7 @@
 //! follow it.
 
 mod action;
+pub mod conversation;
 
 /// Writes a line to the server's log, the time first.
 #[macro_export]
@@ -28,7 +29,7 @@ mod usage;
 pub mod watch;
 mod workspace;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::time::{Duration, Instant};
@@ -36,7 +37,7 @@ use std::time::{Duration, Instant};
 use disk::Disk;
 use workit_agent::{Accounts, Harness};
 use workit_core::document::{self, Reference};
-use workit_core::{Account, Actor, Agent, Program, Project, ProjectId, ProjectName, Refused, SandboxId, State, Url, WorkId, Workspace, refused};
+use workit_core::{Account, Actor, Fresh, Project, ProjectId, ProjectName, Refused, SandboxId, State, Url, WorkId, Workspace, desk, refused};
 use limits::Limits;
 use usage::Meter;
 use workit_core::{RelationKind, Work};
@@ -53,7 +54,7 @@ use workspace::Workspaces;
 /// done, and what was decided and verified on the way.
 const WORK: &str = include_str!("work.md");
 
-pub use action::{Action, Fresh};
+pub use action::Action;
 pub use event::{Ended, Event};
 pub use serve::{serve, stop};
 
@@ -99,9 +100,9 @@ pub struct Workit {
 }
 
 impl Workit {
-    /// Starts the server. Sandboxes end with the server that ran them, so
-    /// whatever the last one left open is recorded as gone, and the
-    /// sessions that were running resume.
+    /// Starts the server. Programs end with the server that ran them, so
+    /// the agents the last one left running run again, each in its own
+    /// sandbox, and the shells are recorded as gone.
     pub fn start(home: PathBuf, programs: Programs) -> Result<Workit, Error> {
         std::fs::create_dir_all(&home)?;
         let disk = Disk::new(home)?;
@@ -111,20 +112,19 @@ impl Workit {
             crate::log!("could not remove {folder}: {error}");
         }
         let (inbox, events) = mpsc::channel();
-        let workspaces = Workspaces::new(disk.workspaces(), &state.workspaces, inbox.clone())?;
+        let workspaces = Workspaces::new(disk.home(), &state.open, inbox.clone())?;
         let sandboxes = Sandboxes::new(inbox.clone());
         let watcher = Watcher::new(inbox.clone());
         let limits = Limits::new(programs.accounts.user_home.clone());
         let mut workit = Workit { store, disk, workspaces, sandboxes, programs, meter: Meter::default(), limits, watcher, inbox, events };
-        for (id, sandbox) in state.running() {
-            let agent = &state.agents[id];
-            if let Err(gone) = workit.programs.accounts.agent(&agent.account) {
-                log!("{}'s agent does not run again: {gone}", agent.workspace);
-                workit.request(Action::SandboxExited(sandbox.clone()))?;
+        let mut lost = BTreeSet::new();
+        for (id, agent) in state.all_running().filter_map(|(id, sandbox)| Some((id, sandbox.agent()?))) {
+            if let Err(gone) = workit.programs.accounts.terminal_agent(&agent.account) {
+                log!("the agent in sandbox {id} does not run again: {gone}");
+                lost.insert(id.clone());
             }
         }
-        let sandboxes = workit.load()?.running().map(|(agent, _)| (agent.clone(), SandboxId::new())).collect();
-        workit.request(Action::ServerRestarted { sandboxes })?;
+        workit.request(Action::ServerRestarted { lost })?;
         Ok(workit)
     }
 
@@ -158,7 +158,7 @@ impl Workit {
     /// Refuses while the Work's workspace holds uncommitted changes, which
     /// finishing or releasing it would drop.
     pub fn check_committed(&self, id: &WorkId) -> Result<(), Error> {
-        if self.load()?.workspaces.contains(id) && self.workspaces.is_dirty(id)? {
+        if self.load()?.is_active(id) && self.workspaces.is_dirty(&id.workspace())? {
             return Err(refused!("{id} has uncommitted changes in its workspace; commit them, or drop them with git, first").into());
         }
         Ok(())
@@ -225,10 +225,12 @@ impl Workit {
     }
 
 
-    /// Handles one request. The clones, workspaces and sandboxes it adds are
-    /// made before it commits, so a failure leaves the database as it was
-    /// and ends the programs it started; the sandboxes it closes end once it
-    /// has committed, and the workspaces it ends wait to be deleted.
+    /// Handles one request, and makes the disk and the programs follow what
+    /// it leaves. The clones and workspaces it adds are made and the programs
+    /// that are to run start before it commits, so a failure leaves the
+    /// database as it was and ends the programs it started; the programs that
+    /// are not to run end once it has committed, and the workspaces it ends
+    /// wait to be deleted.
     pub fn request(&mut self, action: Action) -> Result<(), Error> {
         self.request_opening(action, None)
     }
@@ -238,39 +240,34 @@ impl Workit {
     fn request_opening(&mut self, action: Action, first: Option<&str>) -> Result<(), Error> {
         let pending = self.store.request(action)?;
         let (before, after) = (&pending.before, &pending.after);
-        let (was_open, open) = (before.sandboxes(), after.sandboxes());
         let accounts = &self.programs.accounts;
         let mut opening = Vec::new();
-        for (sandbox, program) in changed(&was_open, &open) {
-            let agent = match program {
-                Program::Agent(id) => {
-                    let agent = after.agent(id)?;
-                    Some((id, agent, accounts.terminal_agent(&agent.account)?))
-                }
-                Program::Shell(_) => None,
-            };
-            opening.push((sandbox, after.workspace_of(program), agent));
+        for (id, sandbox) in after.all_running().filter(|(id, _)| !self.sandboxes.is_open(id)) {
+            let agent = sandbox.agent().map(|agent| Ok::<_, Refused>((agent, accounts.terminal_agent(&agent.account)?))).transpose()?;
+            opening.push((id, &sandbox.workspace, agent));
         }
         for (id, project) in after.projects.iter().filter(|(id, _)| !before.projects.contains_key(id)) {
             self.disk.clone_project(id, &project.url)?;
         }
-        for work in after.workspaces.difference(&before.workspaces) {
-            self.workspaces.make(&self.disk.clone_of(&after.work(work)?.project), work)?;
+        let (were, are) = (self.disk.worktrees(before), self.disk.worktrees(after));
+        for (workspace, worktree) in changed(&were, &are) {
+            self.workspaces.make(workspace, worktree)?;
         }
         let mut started = Vec::new();
-        for (sandbox, workspace, agent) in opening {
-            let (mounts, repository) = match workspace.work() {
+        for (id, workspace, agent) in opening {
+            let work = after.work_in(workspace);
+            let (mounts, repository) = match work {
                 Some(work) => {
                     let project = &after.work(work)?.project;
-                    (self.disk.mounts(project, self.workspaces.folder(work))?, self.disk.clone_of(project))
+                    (self.disk.mounts(project, self.workspaces.folder(workspace)), self.disk.clone_of(project))
                 }
                 None => {
-                    let mounts = self.disk.desk_mounts()?;
+                    let mounts = self.disk.desk_mounts(self.workspaces.folder(workspace))?;
                     let folder = mounts.workspace.clone();
                     (mounts, folder)
                 }
             };
-            let account = agent.as_ref().map(|(_, agent, _)| &agent.account);
+            let account = agent.as_ref().map(|(agent, _)| &agent.account);
             if let Err(error) = accounts.trust(account, &repository) {
                 crate::log!("having agents trust {repository}: {error}");
             }
@@ -278,24 +275,19 @@ impl Workit {
                 crate::log!("sharing settings: {error}");
             }
             let command = match &agent {
-                Some((id, agent, terminal_agent)) => {
-                    let begun = before.agents.contains_key(id);
-                    sandbox::conversation(terminal_agent.as_ref(), agent, begun, after.projects.is_empty(), &mounts.workspace, first)
+                Some((agent, terminal_agent)) => {
+                    conversation::command_line(terminal_agent.as_ref(), agent, work, after.projects.is_empty(), &mounts.workspace, first)
                 }
                 None => self.programs.shell.clone(),
             };
-            started.push(self.sandboxes.start(sandbox, &mounts, &accounts.access(account), &command)?);
+            started.push(self.sandboxes.start(id, &mounts, &accounts.access(account), &command)?);
         }
-        let closed: Vec<SandboxId> = changed(&open, &was_open).map(|(sandbox, _)| sandbox.clone()).collect();
-        let ended: Vec<(String, WorkId)> = before
-            .workspaces
-            .difference(&after.workspaces)
-            .map(|work| Ok((self.disk.clone_of(&before.work(work)?.project), work.clone())))
-            .collect::<Result<_, Error>>()?;
+        let closed: Vec<SandboxId> = self.sandboxes.open().filter(|id| after.running(id).is_err()).cloned().collect();
+        let ended: Vec<(Workspace, String)> = changed(&are, &were).map(|(workspace, worktree)| (workspace.clone(), worktree.clone.clone())).collect();
         pending.commit()?;
         started.into_iter().for_each(|started| self.sandboxes.keep(started));
         closed.iter().for_each(|sandbox| self.sandboxes.end(sandbox));
-        ended.into_iter().for_each(|(clone, work)| self.workspaces.discard(clone, work));
+        ended.into_iter().for_each(|(workspace, clone)| self.workspaces.discard(workspace, clone));
         Ok(())
     }
 
@@ -304,27 +296,28 @@ impl Workit {
     /// last measured.
     pub fn overview(&mut self) -> Result<Overview, Error> {
         let (state, latest) = (self.load()?, self.latest()?);
-        let open = state.sandboxes();
-        let pids: BTreeMap<&SandboxId, u32> = open
-            .keys()
-            .filter_map(|sandbox| Some((sandbox, self.terminal(sandbox)?.pid?)))
+        let pids: BTreeMap<&SandboxId, u32> = state
+            .all_running()
+            .filter_map(|(sandbox, _)| Some((sandbox, self.terminal(sandbox)?.pid?)))
             .collect();
         let uses = self.meter.processes(&pids.values().copied().collect::<Vec<_>>()).clone();
-        let disks = self.meter.disks(state.workspaces.iter().map(|id| self.workspaces.folder(id)).collect());
+        let disks = self.meter.disks(state.active().map(|work| self.workspaces.folder(&work.workspace())).collect());
 
         let mut works: Vec<_> = state.works.iter().collect();
         works.sort_by_key(|(id, _)| std::cmp::Reverse(latest.get(*id).map(|latest| latest.changed)));
         let mut lines = Vec::new();
         for (id, work) in works {
-            let sandboxes: Vec<&SandboxId> = open.iter().filter(|(_, program)| state.workspace_of(program).work() == Some(id)).map(|(sandbox, _)| sandbox).collect();
-            let used: Vec<_> = sandboxes.iter().filter_map(|sandbox| uses.get(pids.get(sandbox)?)).collect();
-            let workspace = state.workspaces.contains(id).then(|| Usage {
-                sandboxes: sandboxes.len() as u16,
-                cpu: (!used.is_empty()).then(|| used.iter().map(|used| used.cpu.unwrap_or(0)).sum()),
-                memory: (!used.is_empty()).then(|| used.iter().map(|used| used.memory).sum()),
-                disk: disks.get(&self.workspaces.folder(id)).copied(),
+            let workspace = id.workspace();
+            let usage = state.is_active(id).then(|| {
+                let sandboxes: Vec<&SandboxId> = state.running_in(&workspace).map(|(sandbox, _)| sandbox).collect();
+                let used: Vec<_> = sandboxes.iter().filter_map(|sandbox| uses.get(pids.get(sandbox)?)).collect();
+                Usage {
+                    sandboxes: sandboxes.len() as u16,
+                    cpu: (!used.is_empty()).then(|| used.iter().map(|used| used.cpu.unwrap_or(0)).sum()),
+                    memory: (!used.is_empty()).then(|| used.iter().map(|used| used.memory).sum()),
+                    disk: disks.get(&self.workspaces.folder(&workspace)).copied(),
+                }
             });
-            let agent = state.agent_in(&Workspace::Work(id.clone())).map(|(_, agent)| agent);
             lines.push(Line {
                 id: id.clone(),
                 project: state.projects[&work.project].name.to_string(),
@@ -333,10 +326,10 @@ impl Workit {
                 blocked: state.is_blocked(work),
                 blocked_by: targets(work, RelationKind::BlockedBy),
                 derives_from: targets(work, RelationKind::DerivesFrom),
-                workspace,
-                conversation: agent.is_some(),
-                agent: self.shown(agent)?,
-                shells: state.shells_of(id).cloned().collect(),
+                workspace: usage,
+                conversation: state.agent_in(&workspace).is_some(),
+                agent: self.shown(&state, &workspace)?,
+                shells: state.shells_in(&workspace).cloned().collect(),
                 inbox: state.inbox.get(id).map(|notice| Notice {
                     ago: Timestamp::now().duration_since(notice.updated).as_secs().max(0).unsigned_abs(),
                     finished: notice.finished,
@@ -345,7 +338,7 @@ impl Workit {
                 threads: threads(&state, id),
             });
         }
-        let desk = self.shown(state.agent_in(&Workspace::Desk).map(|(_, agent)| agent))?;
+        let desk = self.shown(&state, &desk::workspace())?;
         Ok(Overview { desk, works: lines, limits: self.limits() })
     }
 
@@ -370,13 +363,13 @@ impl Workit {
         Ok(workit_protocol::Brief { revision, created: text.created.to_string(), body: text.body, documents: documents.collect() })
     }
 
-    /// The agent as the screens show it, while it runs.
-    fn shown(&self, agent: Option<&Agent>) -> Result<Option<workit_protocol::Agent>, Error> {
-        let Some(Agent { account, sandbox: Some(sandbox), .. }) = agent else { return Ok(None) };
+    /// The workspace's agent as the screens show it, while it runs.
+    fn shown(&self, state: &State, workspace: &Workspace) -> Result<Option<workit_protocol::Agent>, Error> {
+        let Some((sandbox, agent)) = state.agent_in(workspace) else { return Ok(None) };
         let Some(terminal) = self.terminal(sandbox) else { return Ok(None) };
         Ok(Some(workit_protocol::Agent {
             sandbox: sandbox.clone(),
-            account: account.clone(),
+            account: agent.account.clone(),
             running: terminal.started.elapsed().as_secs(),
             status: terminal.handle.status()?.map(|report| workit_protocol::Report {
                 status: report.status,
@@ -386,33 +379,41 @@ impl Workit {
         }))
     }
 
-    /// Runs the workspace's agent, resuming its conversation or beginning
-    /// one on the account, and returns its sandbox.
-    pub fn launch(&mut self, workspace: Workspace, account: Option<Account>) -> Result<SandboxId, Error> {
-        let sandbox = SandboxId::new();
-        self.request(Self::launching(workspace, account, sandbox.clone()))?;
-        Ok(sandbox)
+    /// Runs the Work's agent, resuming its conversation or beginning one on
+    /// the account, and returns its sandbox.
+    pub fn launch(&mut self, work: WorkId, account: Option<Account>) -> Result<SandboxId, Error> {
+        let workspace = work.workspace();
+        self.request(Action::Launch { work, account, fresh: fresh() })?;
+        self.agent_in(&workspace)
     }
 
-    fn launching(workspace: Workspace, account: Option<Account>, sandbox: SandboxId) -> Action {
-        Action::Launch { workspace, account, fresh: Fresh::on(Harness::DEFAULT.own_account()), sandbox }
+    /// Runs the Desk's agent, resuming its conversation or beginning one,
+    /// and returns its sandbox.
+    pub fn launch_desk(&mut self) -> Result<SandboxId, Error> {
+        self.request(Action::LaunchDesk(fresh()))?;
+        self.agent_in(&desk::workspace())
+    }
+
+    /// The sandbox of the workspace's agent.
+    fn agent_in(&self, workspace: &Workspace) -> Result<SandboxId, Error> {
+        let state = self.load()?;
+        let (sandbox, _) = state.agent_in(workspace).ok_or(refused!("{workspace} has no agent"))?;
+        Ok(sandbox.clone())
     }
 
     /// Gives the Work's agent the text: typed in if it runs, its first
     /// message if not.
     fn tell(&mut self, work: WorkId, text: &str) -> Result<(), Error> {
-        let workspace = Workspace::Work(work);
-        match self.load()?.agent_in(&workspace) {
-            Some((_, Agent { sandbox: Some(sandbox), .. })) => self.poke(sandbox, text),
-            _ => self.request_opening(Self::launching(workspace, None, SandboxId::new()), Some(text)),
+        match self.load()?.agent_in(&work.workspace()) {
+            Some((sandbox, agent)) if agent.is_running => self.poke(sandbox, text),
+            _ => self.request_opening(Action::Launch { work, account: None, fresh: fresh() }, Some(text)),
         }
     }
 
-    /// Ends the workspace's agent; a Work's workspace and every conversation
-    /// stay, so the next launch resumes it.
-    pub fn stop(&mut self, workspace: Workspace) -> Result<(), Error> {
-        let agent = self.load()?.agent_in(&workspace).map(|(id, _)| id.clone()).ok_or(refused!("{workspace} has no agent"))?;
-        self.request(Action::Stop(agent))
+    /// Ends the Work's agent; its workspace and conversation stay, so the
+    /// next launch resumes it.
+    pub fn stop(&mut self, work: WorkId) -> Result<(), Error> {
+        self.request(Action::Stop(work))
     }
 
     /// Opens a person's shell in the Work's workspace and returns its sandbox.
@@ -519,14 +520,15 @@ impl Workit {
         }
     }
 
-    /// Takes in work that ended outside the event loop thread: a sandbox
-    /// whose program ended closes, unless the server already closed it.
+    /// Takes in work that ended outside the event loop thread. What a program
+    /// did is dropped once the server ended that run of it.
     pub fn handle(&mut self, ended: Ended) -> Result<(), Error> {
         match ended {
-            Ended::Program(exit) if self.sandboxes.is_current(&exit) => self.request(Action::SandboxExited(exit.sandbox)),
-            Ended::Program(_) => Ok(()),
-            Ended::Deleted(work) => {
-                self.workspaces.deleted(&work);
+            Ended::Program(run) | Ended::Turn(run) if !self.sandboxes.is_current(&run) => Ok(()),
+            Ended::Program(run) => self.request(Action::SandboxExited(run.sandbox)),
+            Ended::Turn(run) => self.turn_ended(run.sandbox),
+            Ended::Deleted(workspace) => {
+                self.workspaces.deleted(&workspace);
                 Ok(())
             }
             Ended::Looked(looked) => {
@@ -601,6 +603,11 @@ impl Workit {
     pub fn changes(&self, work: &WorkId) -> Result<Vec<Seen>, Error> {
         self.store.changes(work)
     }
+}
+
+/// What an agent begins with, on the account of the default harness.
+fn fresh() -> Fresh {
+    Fresh::on(Harness::DEFAULT.own_account())
 }
 
 /// The issues and pull requests the Work watches, as last seen; an address

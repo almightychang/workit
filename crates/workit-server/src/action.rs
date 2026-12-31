@@ -7,13 +7,13 @@
 //! changes on its threads and a finish bring news in; a person who attends
 //! to its agent or stops it checks it.
 
-use std::collections::BTreeMap;
+use std::collections::BTreeSet;
 
 use jiff::Timestamp;
 use workit_core::document::{self, Reference};
 use workit_core::inbox::{self, News};
 use workit_core::watch::{self, Change, Snapshot};
-use workit_core::{Account, Actor, AgentId, Program, Project, ProjectId, Refused, SandboxId, SessionId, State, Url, Work, WorkId, Workspace, project, refused, work, workspace};
+use workit_core::{Account, Actor, Fresh, Project, ProjectId, Refused, SandboxId, State, Url, Work, WorkId, lifecycle, project, refused, work};
 
 use crate::store::Text;
 
@@ -23,15 +23,17 @@ pub enum Action {
     Apply { actor: Actor, id: WorkId, work: Work, text: Text },
     Release(WorkId),
     OpenShell { sandbox: SandboxId, work: WorkId },
-    /// Runs the workspace's agent, begun as `fresh` if it has none, on the
+    /// Runs the Work's agent, begun as `fresh` if it has none, on the
     /// account asked for, if one is.
-    Launch { workspace: Workspace, account: Option<Account>, fresh: Fresh, sandbox: SandboxId },
-    Stop(AgentId),
+    Launch { work: WorkId, account: Option<Account>, fresh: Fresh },
+    LaunchDesk(Fresh),
+    /// A person stops the Work's agent.
+    Stop(WorkId),
     /// The sandbox's program ended.
     SandboxExited(SandboxId),
-    /// The server came back: every agent that was running runs again, each
-    /// in the new sandbox given for it.
-    ServerRestarted { sandboxes: BTreeMap<AgentId, SandboxId> },
+    /// The server came back: every agent that was running runs again, but
+    /// the `lost` ones, whose account is no longer there.
+    ServerRestarted { lost: BTreeSet<SandboxId> },
     Link { work: WorkId, thread: Url },
     Unlink { work: WorkId, thread: Url },
     /// What a watched thread was found to be.
@@ -48,20 +50,6 @@ pub enum Action {
     Attend(SandboxId),
     /// The document holds this text from now on, or is removed with none.
     Document { actor: Actor, document: Reference, text: Option<String> },
-}
-
-/// What an agent begins with where there is none.
-pub struct Fresh {
-    pub id: AgentId,
-    pub session: SessionId,
-    /// The account it begins on when no other is asked for.
-    pub account: Account,
-}
-
-impl Fresh {
-    pub fn on(account: Account) -> Fresh {
-        Fresh { id: AgentId::new(), session: SessionId::new(), account }
-    }
 }
 
 /// What a request keeps besides the state, for good.
@@ -99,26 +87,16 @@ impl Action {
                 return Ok(Record::Changes(thread, changes));
             }
             Action::AddProject { id, project } => project::add(state, id, project)?,
-            Action::Release(id) => workspace::release(state, id)?,
-            Action::OpenShell { sandbox, work } => workspace::open(state, sandbox, work)?,
-            Action::Launch { workspace, account, fresh, sandbox } => {
-                let agent = match workspace::agent_on(state, &workspace, account.as_ref())? {
-                    Some(agent) => agent,
-                    None => {
-                        workspace::begin(state, fresh.id.clone(), workspace, account.unwrap_or(fresh.account), fresh.session)?;
-                        fresh.id
-                    }
-                };
-                workspace::run(state, &agent, sandbox)?;
+            Action::Release(id) => lifecycle::release(state, &id)?,
+            Action::OpenShell { sandbox, work } => lifecycle::open_shell(state, sandbox, &work)?,
+            Action::Launch { work, account, fresh } => lifecycle::launch(state, &work, account, fresh)?,
+            Action::LaunchDesk(fresh) => lifecycle::launch_desk(state, fresh)?,
+            Action::Stop(work) => {
+                lifecycle::stop(state, &work)?;
+                inbox::dismiss(&mut state.inbox, &work);
             }
-            Action::Stop(agent) => {
-                workspace::stop(state, &agent)?;
-                if let Some(work) = state.agents[&agent].workspace.work() {
-                    inbox::dismiss(&mut state.inbox, work);
-                }
-            }
-            Action::SandboxExited(sandbox) => workspace::close(state, sandbox)?,
-            Action::ServerRestarted { sandboxes } => workspace::restart(state, sandboxes)?,
+            Action::SandboxExited(sandbox) => lifecycle::exited(state, &sandbox)?,
+            Action::ServerRestarted { lost } => lifecycle::restart(state, &lost),
             Action::Link { work, thread } => watch::link(state, work, thread)?,
             Action::Unlink { work, thread } => watch::unlink(state, work, thread)?,
             Action::Dismiss(id) => {
@@ -147,8 +125,7 @@ impl Action {
 
 /// The Work whose agent runs in the sandbox; none for the Desk or a shell.
 fn work_of(state: &State, sandbox: &SandboxId) -> Option<WorkId> {
-    match state.program_in(sandbox)? {
-        Program::Agent(agent) => state.agents[&agent].workspace.work().cloned(),
-        Program::Shell(_) => None,
-    }
+    let sandbox = state.running(sandbox).ok()?;
+    sandbox.agent()?;
+    state.work_in(&sandbox.workspace).cloned()
 }

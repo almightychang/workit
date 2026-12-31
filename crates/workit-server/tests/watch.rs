@@ -8,11 +8,11 @@ mod fixture;
 
 use std::time::{Duration, Instant};
 
-use fixture::{agent_in, active_work, project, start, text};
+use fixture::{active_work, project, agent_in, start, text};
 use jiff::Timestamp;
 use workit_core::watch::{Change, Checks, Snapshot, State};
 use tempfile::TempDir;
-use workit_core::{Actor, Status, Url, Work, WorkId, Workspace};
+use workit_core::{Actor, Status, Url, Work, WorkId};
 use workit_server::watch::Seen;
 use workit_server::{Action, Workit};
 
@@ -89,7 +89,7 @@ fn sent_out(workit: &mut Workit, work: &WorkId) {
 
 /// What the Work's agent was told, once its screen shows it.
 fn told(workit: &Workit, work: &WorkId) -> String {
-    let sandbox = agent_in(workit, &Workspace::Work(work.clone())).and_then(|agent| agent.sandbox).unwrap();
+    let sandbox = agent_in(workit, &work.workspace()).unwrap().0;
     let deadline = Instant::now() + Duration::from_secs(10);
     loop {
         let screen = workit.peek(&sandbox).unwrap().lines().join("\n");
@@ -127,7 +127,7 @@ fn failed_ci_puts_the_work_back_in_processing_and_starts_its_agent_on_the_news()
     sent_out(&mut workit, &id);
     looked(&mut workit, State::Open, Some(Checks::Pending));
     looked(&mut workit, State::Open, Some(Checks::Passed));
-    assert!(workit.load().unwrap().running().next().is_none(), "passing CI asks nothing");
+    assert!(workit.load().unwrap().all_running().next().is_none(), "passing CI asks nothing");
 
     looked(&mut workit, State::Open, Some(Checks::Failed));
     assert_eq!(workit.load().unwrap().works[&id].status, Status::Processing, "the answer is the agent's to work on");

@@ -151,7 +151,7 @@ impl Watcher {
         let threads = watch::threads(state);
         self.memos.retain(|thread, _| threads.contains(thread));
         let threads = threads.into_iter().filter_map(|thread| Some((thread.to_string().parse().ok()?, self.memos.get(&thread).cloned(), thread)));
-        let branches = watch::branches(state).into_iter().filter_map(|(work, url)| Some((work, url.to_string().parse().ok()?)));
+        let branches = watch::branches(state).into_iter().filter_map(|(work, (url, branch))| Some((work, url.to_string().parse().ok()?, branch)));
         Round { threads: threads.collect(), branches: branches.collect() }
     }
 }
@@ -159,7 +159,7 @@ impl Watcher {
 #[derive(Default)]
 struct Round {
     threads: Vec<(Thread, Option<Memo>, Url)>,
-    branches: Vec<(WorkId, Repository)>,
+    branches: Vec<(WorkId, Repository, String)>,
 }
 
 impl Round {
@@ -171,8 +171,7 @@ impl Round {
     /// as long as a forge asks.
     fn run(self, forge: &Forge) -> Looked {
         let threads = self.threads.into_iter().map(|(on_forge, last, thread)| ((thread, last.as_ref().map(Memo::snapshot).cloned()), on_forge, last));
-        let branches = self.branches.into_iter().map(|(work, repository)| (work.clone(), repository, format!("workit/{work}")));
-        let found = forge.look(threads.collect(), branches.collect());
+        let found = forge.look(threads.collect(), self.branches);
         let mut seen = Seen { failed: found.failed.iter().map(ToString::to_string).collect(), ..Seen::default() };
         for (work, pulls) in found.branches {
             seen.found.extend(pulls.iter().map(|pull| (work.clone(), pull.to_string().as_str().into())));

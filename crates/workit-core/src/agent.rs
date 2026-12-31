@@ -1,61 +1,27 @@
-//! An agent, and what runs in a sandbox: an agent, or a person's shell in a
-//! Work's workspace.
+//! An agent: one conversation, on one account. It is there whether it runs
+//! or not, and knows nothing of where it runs or what for.
 
-use std::fmt;
+use crate::{Account, Refused, SessionId, refused};
 
-use serde::{Deserialize, Serialize};
-
-use crate::{Account, AgentId, SandboxId, SessionId, WorkId};
-
-/// Works on one account in one workspace for good.
+/// Its account is its for good: a harness keeps the conversation with it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Agent {
-    pub workspace: Workspace,
     pub account: Account,
     /// The conversation it goes on with.
     pub session: SessionId,
-    /// The sandbox it runs in; none while it does not run.
-    pub sandbox: Option<SandboxId>,
+    pub is_running: bool,
 }
 
-/// Where an agent works: a Work's worktree, or the Desk, a folder that
-/// belongs to no Work, where a person's agent creates, moves and delegates
-/// Works. It goes by its Work's id, or `desk`.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
-pub enum Workspace {
-    Work(WorkId),
-    Desk,
-}
-
-const DESK: &str = "desk";
-
-impl Workspace {
-    /// The Work it is of; none for the Desk.
-    pub fn work(&self) -> Option<&WorkId> {
-        match self {
-            Workspace::Work(id) => Some(id),
-            Workspace::Desk => None,
+impl Agent {
+    /// Runs it again, on the account asked for if it is the one it is on.
+    pub(crate) fn resume(&mut self, account: Option<Account>) -> Result<(), Refused> {
+        if self.is_running {
+            return Err(refused!("the agent is already running"));
         }
-    }
-}
-
-impl From<Option<WorkId>> for Workspace {
-    fn from(work: Option<WorkId>) -> Workspace {
-        work.map_or(Workspace::Desk, Workspace::Work)
-    }
-}
-
-impl fmt::Display for Workspace {
-    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
-        match self {
-            Workspace::Work(id) => write!(f, "{id}"),
-            Workspace::Desk => f.write_str(DESK),
+        if account.is_some_and(|account| account != self.account) {
+            return Err(refused!("the agent is on {}, where its conversation is kept", self.account));
         }
+        self.is_running = true;
+        Ok(())
     }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Program {
-    Agent(AgentId),
-    Shell(WorkId),
 }

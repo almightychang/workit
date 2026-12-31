@@ -25,7 +25,7 @@ use serde_rusqlite::{from_rows, to_params_named};
 use workit_core::document::{Name, Reference};
 use workit_core::inbox::{Inbox, Notice};
 use workit_core::watch::{self, Change, Checks, Snapshot};
-use workit_core::{Account, Agent, AgentId, Project, ProjectId, ProjectName, Refused, RelationKind, SandboxId, SessionId, State, Status, Url, Work, WorkId};
+use workit_core::{Account, Agent, Program, Project, ProjectId, ProjectName, Refused, RelationKind, Sandbox, SandboxId, SessionId, State, Status, Url, Work, WorkId, Workspace};
 
 /// What people write in a Work.
 #[derive(Debug, Clone, PartialEq)]
@@ -173,12 +173,10 @@ impl Store {
 
     /// Whether the Work whose agent runs in the sandbox has news for a person.
     pub fn has_news(&self, sandbox: &SandboxId) -> Result<bool, Error> {
-        let news = self.connection.query_row(
-            "SELECT EXISTS (SELECT 1 FROM inbox JOIN agents ON agents.work = inbox.work WHERE agents.sandbox = ?1)",
-            [sandbox.to_string()],
-            |row| row.get(0),
-        )?;
-        Ok(news)
+        let around: Vec<Workspace> =
+            rows(&self.connection, "SELECT workspace FROM sandboxes WHERE id = ?1 AND session IS NOT NULL", [sandbox.to_string()])?;
+        let works: Vec<WorkId> = rows(&self.connection, "SELECT work FROM inbox", [])?;
+        Ok(works.iter().any(|work| around.contains(&work.workspace())))
     }
 
     /// What changed on the threads the Work watches, oldest first.
@@ -280,20 +278,17 @@ rows_of_the_state! {
             work.relations.iter().map(|relation| RelationRow { work: id.clone(), kind: relation.kind(), target: relation.target().clone() })
         });
 
-    "agents" AgentRow { id: AgentId, work: Option<WorkId>, account: Account, session: SessionId, sandbox: Option<SandboxId> } =
-        |state| state.agents.iter().map(|(id, agent)| AgentRow {
+    "open_workspaces" OpenRow { workspace: Workspace } =
+        |state| state.open.iter().map(|workspace| OpenRow { workspace: workspace.clone() });
+
+    "sandboxes" SandboxRow { id: SandboxId, workspace: Workspace, account: Option<Account>, session: Option<SessionId>, running: bool } =
+        |state| state.sandboxes.iter().map(|(id, sandbox)| SandboxRow {
             id: id.clone(),
-            work: agent.workspace.work().cloned(),
-            account: agent.account.clone(),
-            session: agent.session.clone(),
-            sandbox: agent.sandbox.clone(),
+            workspace: sandbox.workspace.clone(),
+            account: sandbox.agent().map(|agent| agent.account.clone()),
+            session: sandbox.agent().map(|agent| agent.session.clone()),
+            running: sandbox.is_running(),
         });
-
-    "workspaces" WorkspaceRow { work: WorkId } =
-        |state| state.workspaces.iter().map(|work| WorkspaceRow { work: work.clone() });
-
-    "shells" ShellRow { sandbox: SandboxId, work: WorkId } =
-        |state| state.shells.iter().map(|(sandbox, work)| ShellRow { sandbox: sandbox.clone(), work: work.clone() });
 
     "links" LinkRow { work: WorkId, thread: Url } =
         |state| state.links.iter().map(|(work, thread)| LinkRow { work: work.clone(), thread: thread.clone() });
@@ -357,14 +352,16 @@ fn read(connection: &Connection) -> Result<State, Error> {
     for RelationRow { work, kind, target } in all(connection)? {
         works.get_mut(&work).ok_or_else(|| Error::Diverged(format!("{work} is related to {target} but is no Work")))?.relations.insert(kind.to(target));
     }
-    let agent = |AgentRow { id, work, account, session, sandbox }| (id, Agent { workspace: work.into(), account, session, sandbox });
+    let sandbox = |SandboxRow { id, workspace, account, session, running }| {
+        let agent = account.zip(session).map(|(account, session)| Agent { account, session, is_running: running });
+        (id, Sandbox { workspace, program: agent.map_or(Program::Shell, Program::Agent) })
+    };
     let snapshot = |SnapshotRow { thread, title, state, updated, comments, checks }| (thread, Snapshot { title, state, updated, comments, checks });
     Ok(State {
         projects: all(connection)?.into_iter().map(|ProjectRow { id, name, url }| (id, Project { name, url })).collect(),
         works,
-        agents: all(connection)?.into_iter().map(agent).collect(),
-        workspaces: all(connection)?.into_iter().map(|WorkspaceRow { work }| work).collect(),
-        shells: all(connection)?.into_iter().map(|ShellRow { sandbox, work }| (sandbox, work)).collect(),
+        open: all(connection)?.into_iter().map(|OpenRow { workspace }| workspace).collect(),
+        sandboxes: all(connection)?.into_iter().map(sandbox).collect(),
         links: all(connection)?.into_iter().map(|LinkRow { work, thread }| (work, thread)).collect(),
         snapshots: all(connection)?.into_iter().map(snapshot).collect(),
         inbox: inbox(connection)?,
@@ -400,9 +397,8 @@ fn write(transaction: &Transaction, before: &State, after: &State) -> Result<(),
     write_rows::<ProjectRow>(transaction, before, after)?;
     write_rows::<WorkRow>(transaction, before, after)?;
     write_rows::<RelationRow>(transaction, before, after)?;
-    write_rows::<AgentRow>(transaction, before, after)?;
-    write_rows::<WorkspaceRow>(transaction, before, after)?;
-    write_rows::<ShellRow>(transaction, before, after)?;
+    write_rows::<OpenRow>(transaction, before, after)?;
+    write_rows::<SandboxRow>(transaction, before, after)?;
     write_rows::<LinkRow>(transaction, before, after)?;
     write_rows::<SnapshotRow>(transaction, before, after)?;
     write_rows::<NoticeRow>(transaction, before, after)?;
@@ -484,7 +480,7 @@ fn add_version(transaction: &Transaction, id: &WorkId, work: &Work, text: &Text)
 #[cfg(test)]
 mod tests {
     use super::*;
-    use workit_core::Workspace;
+    use workit_core::desk;
 
     #[test]
     fn every_migration_runs_on_an_empty_database() {
@@ -513,7 +509,7 @@ mod tests {
     }
 
     #[test]
-    fn conversations_from_before_agents_had_ids_go_on_where_they_were_on_claude() {
+    fn conversations_from_before_accounts_go_on_where_they_were_on_claude() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("workit.db");
         let mut connection = Connection::open(&path).unwrap();
@@ -521,26 +517,43 @@ mod tests {
         connection
             .execute_batch(
                 "INSERT INTO projects VALUES ('p', 'repo', 'url');
-                 INSERT INTO works VALUES ('a', 'p', 'processing');
-                 INSERT INTO sessions VALUES ('a', 's1');
-                 INSERT INTO workspaces VALUES ('a');
+                 INSERT INTO works VALUES ('a', 'p', 'processing'), ('b', 'p', 'processing'), ('c', 'p', 'processing'), ('d', 'p', 'queued');
+                 INSERT INTO sessions VALUES ('a', 's1'), ('b', 's2');
+                 INSERT INTO workspaces VALUES ('a'), ('c');
                  INSERT INTO running VALUES ('a', 'x1');
-                 INSERT INTO desk VALUES (1, 's2', 'x2');",
+                 INSERT INTO shells VALUES ('x2', 'c');
+                 INSERT INTO desk VALUES (1, 's3', 'x3');",
             )
             .unwrap();
         drop(connection);
 
         let state = Store::open(&path).unwrap().load().unwrap();
 
-        let mut agents: Vec<Agent> = state.agents.into_values().collect();
-        agents.sort_by(|a, b| a.session.cmp(&b.session));
-        let held = |workspace, session: &str, sandbox: &str| Agent {
-            workspace,
-            account: "claude".parse().unwrap(),
-            session: session.into(),
-            sandbox: Some(sandbox.into()),
+        let [a, b, c] = ["a", "b", "c"].map(|id| WorkId::from(id).workspace());
+        let held = |workspace: &Workspace, session: &str, is_running: bool| {
+            let (id, agent) = state.agent_in(workspace).unwrap();
+            assert_eq!(*agent, Agent { account: "claude".parse().unwrap(), session: session.into(), is_running });
+            id.clone()
         };
-        assert_eq!(agents, [held(Workspace::Work("a".into()), "s1", "x1"), held(Workspace::Desk, "s2", "x2")]);
+        assert_eq!(held(&a, "s1", true), "x1");
+        assert_eq!(held(&desk::workspace(), "s3", true), "x3");
+        held(&b, "s2", false);
+        assert_eq!(state.shells_in(&c).collect::<Vec<_>>(), [&SandboxId::from("x2")]);
+        assert_eq!(state.sandboxes.len(), 4);
+        assert_eq!(state.active().map(WorkId::as_str).collect::<Vec<_>>(), ["a", "c"]);
+    }
+
+    #[test]
+    fn nothing_runs_in_a_workspace_that_is_not_open_nor_two_agents_share_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(&dir.path().join("workit.db")).unwrap();
+        let add = |row: &str| store.connection.execute(&format!("INSERT INTO sandboxes (id, workspace, account, session, running) VALUES {row}"), []);
+        add("('x1', 'desk', 'claude', 's1', 1)").unwrap();
+        add("('x2', 'closed', 'claude', 's2', 0)").unwrap();
+        for refused in ["('x', 'closed', NULL, NULL, 1)", "('x', 'desk', 'claude', 's', 0)", "('x', 'desk', NULL, NULL, 0)"] {
+            assert!(add(refused).is_err(), "{refused}");
+        }
+        assert!(store.connection.execute("UPDATE sandboxes SET running = 1 WHERE id = 'x2'", []).is_err());
     }
 
     #[test]

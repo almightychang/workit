@@ -11,42 +11,15 @@ use portable_pty::CommandBuilder;
 
 use crate::Error;
 use crate::event::{Ended, Event};
-use workit_agent::{Access, Accounts, Opening, TerminalAgent};
-use workit_core::{Agent, SandboxId, Workspace};
+use workit_agent::{Access, Accounts};
+use workit_core::SandboxId;
 use crate::terminal::{Handle, Terminal};
 use crate::usage;
-
-/// What a Work's agent is told about workit on every launch, for its Work `{work}`.
-const GUIDE: &str = include_str!("agent.md");
-/// What a Work's agent reads first when its Work is delegated: prepare to
-/// discuss and design it.
-const START: &str = include_str!("start.md");
-/// What the Desk reads first on a new conversation while there is no
-/// project: greet a person new to workit and ask what to work on.
-const WELCOME: &str = include_str!("welcome.md");
-/// What the Desk is told on every launch, and by `workit me`.
-pub const DESK_GUIDE: &str = include_str!("desk.md");
 
 /// What sandboxes run: a person's shell, or an agent on an account.
 pub struct Programs {
     pub shell: Vec<String>,
     pub accounts: Accounts,
-}
-
-/// The command line that has the agent go on with its conversation in
-/// `folder`, resumed if it was `begun` before and its transcript was saved.
-/// Given `first`, it reads that before anything else; on a new conversation,
-/// given nothing, a Work's agent prepares to discuss its Work, and the Desk's
-/// with no project yet greets the person.
-pub fn conversation(terminal_agent: &dyn TerminalAgent, agent: &Agent, begun: bool, no_project: bool, folder: &str, first: Option<&str>) -> Vec<String> {
-    let session = &agent.session;
-    let resumed = begun && terminal_agent.has_conversation(folder, session);
-    let (guide, start) = match &agent.workspace {
-        Workspace::Work(id) => (GUIDE.replace("{work}", &id.to_string()), Some(START.replace("{work}", &id.to_string()))),
-        Workspace::Desk => (DESK_GUIDE.into(), no_project.then(|| WELCOME.into())),
-    };
-    let start = start.filter(|_| !resumed);
-    terminal_agent.command_line(&Opening { session, resumed, guide: &guide, first: first.or(start.as_deref()) })
 }
 
 /// What a sandbox may write: its folder, a Work's workspace or the Desk's;
@@ -58,10 +31,12 @@ pub struct Mounts {
     pub server: String,
 }
 
-/// A program that ended, told apart from a later sandbox of the same id.
-pub struct Exit {
+/// One run of a sandbox's program, told apart from the runs before and
+/// after it.
+#[derive(Clone)]
+pub struct Run {
     pub sandbox: SandboxId,
-    run: u64,
+    number: u64,
 }
 
 /// Each open sandbox's terminal, for the connections to reach without
@@ -85,14 +60,14 @@ impl Sandboxes {
     /// only once `keep` takes it, so dropping it instead ends the program.
     pub fn start(&mut self, sandbox: &SandboxId, mounts: &Mounts, access: &Access, program: &[String]) -> Result<Started, Error> {
         self.runs += 1;
-        let exit = Exit { sandbox: sandbox.clone(), run: self.runs };
+        let run = Run { sandbox: sandbox.clone(), number: self.runs };
         let (inbox, turns) = (self.inbox.clone(), self.inbox.clone());
-        let turning = sandbox.clone();
+        let turning = run.clone();
         let turned = move || {
-            let _ = turns.send(Event::TurnEnded(turning.clone()));
+            let _ = turns.send(Event::Ended(Ended::Turn(turning.clone())));
         };
         let terminal = Terminal::spawn(bwrap(sandbox, mounts, access, program), turned, move || {
-            let _ = inbox.send(Event::Ended(Ended::Program(exit)));
+            let _ = inbox.send(Event::Ended(Ended::Program(run)));
         })?;
         Ok(Started { sandbox: sandbox.clone(), run: self.runs, terminal })
     }
@@ -118,14 +93,22 @@ impl Sandboxes {
         self.reachable.clone()
     }
 
+    pub fn is_open(&self, sandbox: &SandboxId) -> bool {
+        self.open.contains_key(sandbox)
+    }
+
+    pub fn open(&self) -> impl Iterator<Item = &SandboxId> {
+        self.open.keys()
+    }
+
     pub fn terminal(&self, sandbox: &SandboxId) -> Option<&Terminal> {
         self.open.get(sandbox).map(|(_, terminal)| terminal)
     }
 
-    /// Whether the program that ended still runs an open sandbox, rather
-    /// than one the server already ended.
-    pub fn is_current(&self, exit: &Exit) -> bool {
-        self.open.get(&exit.sandbox).is_some_and(|(run, _)| *run == exit.run)
+    /// Whether it is the run the sandbox is on, rather than one the server
+    /// already ended.
+    pub fn is_current(&self, run: &Run) -> bool {
+        self.open.get(&run.sandbox).is_some_and(|(number, _)| *number == run.number)
     }
 }
 

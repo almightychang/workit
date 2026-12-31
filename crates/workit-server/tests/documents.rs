@@ -68,7 +68,7 @@ fn documents_outlive_the_workspace_and_a_finished_work_takes_none() {
     let done = Work { status: Status::Done, ..workit.load().unwrap().work(&id).unwrap().clone() };
     workit.request(Action::Apply { actor: Actor::Outside, id: id.clone(), work: done, text }).unwrap();
 
-    assert!(!workit.load().unwrap().workspaces.contains(&id));
+    assert!(!workit.load().unwrap().is_active(&id));
     assert_eq!(workit.documents(&id).unwrap()[0].text, "found");
     assert!(put(&mut workit, &format!("{id}/late.md"), Some("text")).is_err(), "reopen it first");
 }

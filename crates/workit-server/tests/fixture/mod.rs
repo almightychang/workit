@@ -90,7 +90,7 @@ pub fn active_work(dir: &TempDir) -> (Workit, WorkId) {
 /// closes it, and names it. No client asks in a test.
 pub fn close_exited(workit: &mut Workit, patience: Duration) -> Option<SandboxId> {
     until_ended(workit, patience, |ended| match ended {
-        Ended::Program(exit) => Some(exit.sandbox.clone()),
+        Ended::Program(run) => Some(run.sandbox.clone()),
         _ => None,
     })
 }
@@ -102,10 +102,6 @@ pub fn until_ended<T>(workit: &mut Workit, patience: Duration, wanted: impl Fn(&
     loop {
         let ended = match workit.next(Some(deadline.saturating_duration_since(Instant::now())))? {
             Event::Ended(ended) => ended,
-            Event::TurnEnded(sandbox) => {
-                workit.turn_ended(sandbox).unwrap();
-                continue;
-            }
             Event::Seen(sandbox) => {
                 workit.attend(&sandbox).unwrap();
                 continue;
@@ -120,7 +116,7 @@ pub fn until_ended<T>(workit: &mut Workit, patience: Duration, wanted: impl Fn(&
     }
 }
 
-/// The workspace's agent, once begun.
-pub fn agent_in(workit: &Workit, workspace: &Workspace) -> Option<Agent> {
-    workit.load().unwrap().agent_in(workspace).map(|(_, agent)| agent.clone())
+/// The workspace's agent, once begun, and its sandbox.
+pub fn agent_in(workit: &Workit, workspace: &Workspace) -> Option<(SandboxId, Agent)> {
+    workit.load().unwrap().agent_in(workspace).map(|(sandbox, agent)| (sandbox.clone(), agent.clone()))
 }

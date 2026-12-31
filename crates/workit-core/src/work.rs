@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 
-use crate::{ProjectId, Refused, SandboxId, State, WorkId, project, refused, workspace};
+use crate::{ProjectId, Refused, SandboxId, State, WorkId, Workspace, lifecycle, project, refused};
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Work {
@@ -100,6 +100,22 @@ pub enum Actor {
     System,
 }
 
+/// The folder that holds the Works' workspaces, under workit's home.
+pub const WORKSPACES: &str = "workspaces";
+
+impl WorkId {
+    /// The one its agent and a person's shells work in.
+    pub fn workspace(&self) -> Workspace {
+        format!("{WORKSPACES}/{self}").as_str().into()
+    }
+
+    /// The git branch its commits go to.
+    pub fn branch(&self) -> String {
+        format!("workit/{self}")
+    }
+}
+
+/// Adds the Work.
 pub fn create(state: &mut State, id: WorkId, work: Work) -> Result<(), Refused> {
     if state.works.contains_key(&id) {
         return Err(refused!("Work {id} already exists"));
@@ -120,11 +136,11 @@ pub fn apply(state: &mut State, actor: &Actor, id: WorkId, work: Work) -> Result
     }
     check_changer(state, actor, &id)?;
     project::check_known(state, &work.project)?;
-    if moves && state.workspaces.contains(&id) {
+    if moves && state.is_active(&id) {
         return Err(refused!("{id} has a workspace; it stays in its project until released"));
     }
     put(state, id.clone(), work)?;
-    workspace::settle(state, &id);
+    lifecycle::settle(state, &id);
     Ok(())
 }
 
@@ -150,7 +166,7 @@ pub(crate) fn check_changer(state: &State, actor: &Actor, id: &WorkId) -> Result
 }
 
 fn is_inside(state: &State, actor: &Actor, id: &WorkId) -> bool {
-    matches!(actor, Actor::Inside(sandbox) if state.program_in(sandbox).is_some_and(|program| state.workspace_of(&program).work() == Some(id)))
+    matches!(actor, Actor::Inside(sandbox) if state.running(sandbox).is_ok_and(|sandbox| sandbox.workspace == id.workspace()))
 }
 
 /// Takes the Work as long as every relation leads to a Work and none leads

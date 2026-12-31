@@ -100,7 +100,7 @@ fn check_writer(state: &State, actor: &Actor, id: &WorkId) -> Result<(), Refused
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{Project, ProjectId, Status, Work, Workspace, workspace};
+    use crate::{Fresh, Project, ProjectId, Status, Work, lifecycle, work};
 
     #[test]
     fn a_reference_is_a_work_and_a_plain_file_name() {
@@ -122,7 +122,7 @@ mod tests {
         let (project, id) = (ProjectId::new(), WorkId::new());
         let mut state = State::default();
         state.projects.insert(project.clone(), Project { name: "repo".parse().unwrap(), url: "url".into() });
-        state.works.insert(id.clone(), Work::new(project));
+        work::create(&mut state, id.clone(), Work::new(project)).unwrap();
         (state, id)
     }
 
@@ -148,12 +148,12 @@ mod tests {
         let (mut state, id) = with_a_work();
         assert!(check_writer(&state, &Actor::Outside, &id).is_ok());
 
-        workspace::begin(&mut state, "g".into(), Workspace::Work(id.clone()), "claude".parse().unwrap(), "s".into()).unwrap();
-        workspace::run(&mut state, &"g".into(), "s1".into()).unwrap();
+        let fresh = Fresh { sandbox: "s1".into(), session: "s".into(), account: "claude".parse().unwrap() };
+        lifecycle::launch(&mut state, &id, None, fresh).unwrap();
         assert!(check_writer(&state, &Actor::Outside, &id).is_err(), "its agent runs");
         assert!(check_writer(&state, &Actor::Inside("s1".into()), &id).is_ok());
 
-        workspace::stop(&mut state, &"g".into()).unwrap();
+        lifecycle::stop(&mut state, &id).unwrap();
         state.works.get_mut(&id).unwrap().status = Status::Done;
         assert!(check_writer(&state, &Actor::Outside, &id).is_err(), "finished");
         assert!(check_writer(&state, &Actor::Outside, &WorkId::new()).is_err(), "no such Work");

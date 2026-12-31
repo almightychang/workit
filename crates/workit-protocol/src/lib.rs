@@ -6,7 +6,7 @@
 pub use workit_core::watch::{Change, Checks, State as ThreadState};
 use workit_core::document::Reference;
 use workit_core::work::Status;
-use workit_core::{Account, SandboxId, SessionId, WorkId, Workspace};
+use workit_core::{Account, SandboxId, SessionId, WorkId};
 use std::fs::File;
 use std::hash::{DefaultHasher, Hasher};
 use std::io::{self, Read, Write};
@@ -95,12 +95,15 @@ pub enum Ask {
     /// Pastes a message into a sandbox and presses Enter, naming whoever
     /// asks above it.
     Poke { sandbox: SandboxId, message: String },
-    /// Runs the workspace's agent, resuming its conversation, or beginning
-    /// one on the account: `Reply::Opened`.
-    Launch { workspace: Workspace, account: Option<Account> },
-    /// Ends the workspace's agent, keeping its conversation and a Work's
-    /// workspace: `Reply::Done`.
-    Stop { workspace: Workspace },
+    /// Runs the Work's agent, resuming its conversation, or beginning one on
+    /// the account: `Reply::Opened`.
+    Launch { work: WorkId, account: Option<Account> },
+    /// Runs the Desk's agent, resuming its conversation, or beginning one:
+    /// `Reply::Opened`.
+    LaunchDesk,
+    /// Ends the Work's agent, keeping its conversation and workspace:
+    /// `Reply::Done`.
+    Stop { work: WorkId },
     /// Ends a Work's workspace, keeping its branch; refused while the
     /// workspace holds uncommitted changes: `Reply::Done`.
     Release { work: WorkId },
@@ -388,7 +391,8 @@ pub struct Changed {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Place {
     pub sandbox: SandboxId,
-    pub workspace: Workspace,
+    /// The Work whose workspace it is open in; none for the Desk's.
+    pub work: Option<WorkId>,
     /// The account of the agent in it; none in a person's shell.
     pub account: Option<Account>,
     /// The conversation of the agent in it; none in a person's shell.

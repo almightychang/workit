@@ -108,11 +108,6 @@ fn event_loop(home: PathBuf, programs: Programs, started: Sender<Result<(Sender<
                 let caller = peer.and_then(|pid| workit.sandbox_of(pid));
                 reply.send(answer_ask(&mut workit, caller, ask)).unwrap_or(())
             }
-            Event::TurnEnded(sandbox) => {
-                if let Err(error) = workit.turn_ended(sandbox) {
-                    crate::log!("{error}");
-                }
-            }
             Event::Seen(sandbox) => {
                 if let Err(error) = workit.attend(&sandbox) {
                     crate::log!("{error}");
@@ -135,7 +130,7 @@ fn event_loop(home: PathBuf, programs: Programs, started: Sender<Result<(Sender<
 fn what(event: &Event) -> String {
     match event {
         Event::Asked { ask, .. } => <&str>::from(ask).into(),
-        Event::TurnEnded(_) => "turn ended".into(),
+        Event::Ended(Ended::Turn(_)) => "turn ended".into(),
         Event::Seen(_) => "seen".into(),
         Event::Ended(Ended::Program(_)) => "program ended".into(),
         Event::Ended(Ended::Deleted(_)) => "deleted".into(),
@@ -170,8 +165,9 @@ fn try_answer(workit: &mut Workit, caller: Option<SandboxId>, ask: Ask) -> Resul
         Ask::Me => workit.place(caller).map(Reply::Place),
         Ask::Doctor => Ok(Reply::Needs(doctor::examine(workit.accounts()))),
         Ask::Poke { sandbox, message } => workit.pass_on(caller, &sandbox, &message).map(done),
-        Ask::Launch { workspace, account } => workit.launch(workspace, account).map(opened),
-        Ask::Stop { workspace } => workit.stop(workspace).map(done),
+        Ask::Launch { work, account } => workit.launch(work, account).map(opened),
+        Ask::LaunchDesk => workit.launch_desk().map(opened),
+        Ask::Stop { work } => workit.stop(work).map(done),
         Ask::Release { work } => workit.release(work).map(done),
         Ask::Dismiss { work } => workit.dismiss(work).map(done),
         Ask::OpenShell { work } => workit.open_shell(work).map(opened),

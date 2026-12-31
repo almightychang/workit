@@ -13,7 +13,7 @@ use ratatui::widgets::{
     Block, BorderType, Cell, Clear, Padding, Paragraph, Row, Scrollbar, ScrollbarOrientation, ScrollbarState, Table, TableState, Tabs, Wrap,
 };
 use workit_core::work::Status;
-use workit_core::{SandboxId, WorkId, Workspace};
+use workit_core::{SandboxId, WorkId};
 use workit_protocol::{Checks, Frame, Limit, Line, Thread, ThreadState, Usage, ordered};
 
 use crate::app::{App, Attention, COLUMNS, Details, Front, Interaction, OPEN, Page, Tab, attention};
@@ -98,7 +98,7 @@ pub fn draw(screen: &mut Screen, app: &App, tick: usize) {
                 ask_to_pause(screen, line);
             }
         }
-        Front::Sandbox(inside) if inside.workspace == Workspace::Desk => draw_desk(screen, app, inside, tick),
+        Front::Sandbox(inside) if inside.work.is_none() => draw_desk(screen, app, inside, tick),
         Front::Sandbox(inside) => draw_interacting(screen, app, inside, tick),
     }
 }
@@ -332,7 +332,7 @@ pub fn sandbox_area(app: &App, screen: Rect) -> Rect {
 
 /// The box around a Work's sandbox: right of the sidebar, above the bottom line.
 fn sandbox_box(app: &App, screen: Rect) -> Rect {
-    let side = if app.interaction().is_some_and(|inside| inside.workspace != Workspace::Desk) { SIDEBAR.min(screen.width) } else { 0 };
+    let side = if app.interaction().is_some_and(|inside| inside.work.is_some()) { SIDEBAR.min(screen.width) } else { 0 };
     Rect { x: screen.x + side, width: screen.width - side, height: screen.height.saturating_sub(1), ..screen }
 }
 
@@ -349,7 +349,7 @@ fn sidebar(app: &App, screen: Rect) -> (Rect, Vec<(Rect, Spot)>) {
 
 /// The sidebar's spot at a cell, if the cell is on one.
 pub fn spot_at(app: &App, screen: Rect, column: u16, row: u16) -> Option<Spot> {
-    app.interaction()?.workspace.work()?;
+    app.interaction()?.work.as_ref()?;
     let (_, rows) = sidebar(app, screen);
     rows.into_iter().find(|(row_area, _)| row_area.contains(Position { x: column, y: row })).map(|(_, spot)| spot)
 }
@@ -801,7 +801,7 @@ mod tests {
     fn a_works_sandboxes_sit_left_of_the_one_a_person_interacts_with_and_are_clicked_to() {
         let mut app = app();
         app.lines.iter_mut().find(|line| line.id == "long").unwrap().shells = vec!["s1".into()];
-        app.enter("s1".into(), Workspace::Work("long".into()));
+        app.enter("s1".into(), Some("long".into()));
         let buffer = drawn(&app);
         let (_, agent) = find(&buffer, " agent  x-long").unwrap();
         let (x, shell) = find(&buffer, "$ shell  s1").unwrap();

@@ -167,7 +167,6 @@ fn leaves(key: Key) -> bool {
 #[cfg(test)]
 mod tests {
     use ratatui::crossterm::event::{KeyEvent, KeyModifiers, MouseEvent};
-    use workit_core::Workspace;
     use workit_protocol::{Agent, Ask, Reply};
 
     use super::*;
@@ -177,7 +176,7 @@ mod tests {
     fn the_mouse_over_the_desk_reaches_it_at_its_own_cell_and_not_elsewhere() {
         let mut app = app();
         app.desk = Some(Agent { sandbox: "desk".into(), account: "claude".parse().unwrap(), running: 0, status: None });
-        app.enter("desk".into(), Workspace::Desk);
+        app.enter("desk".into(), None);
         let area = Rect::new(0, 0, 100, 40);
         let inside = view::sandbox_area(&app, area);
         let click = |column, row| Event::Mouse(MouseEvent { kind: MouseEventKind::Down(MouseButton::Left), column, row, modifiers: KeyModifiers::NONE });
@@ -193,7 +192,7 @@ mod tests {
     #[test]
     fn ctrl_space_and_ctrl_bracket_leave_the_sandbox_and_other_keys_reach_it() {
         let mut app = app();
-        app.enter("desk".into(), Workspace::Desk);
+        app.enter("desk".into(), None);
         let area = Rect::new(0, 0, 100, 40);
         let ctrl = |c| Event::Key(KeyEvent::new(KeyCode::Char(c), KeyModifiers::CONTROL));
 

@@ -28,7 +28,7 @@ fn a_work_opened_again_soon_takes_back_its_folder() {
     git(&workspace, &["commit", "--quiet", "--allow-empty", "-m", "work"]);
     std::fs::write(workspace.join("uncommitted"), "").unwrap();
     finish(&mut workit, &id, Status::Done);
-    assert!(workit.load().unwrap().workspaces.is_empty());
+    assert!(workit.load().unwrap().active().next().is_none());
 
     finish(&mut workit, &id, Status::Processing);
     workit.request(Action::OpenShell { sandbox: "x1".into(), work: id.clone() }).unwrap();
@@ -47,7 +47,7 @@ fn a_workspace_left_from_before_a_restart_is_made_anew() {
     drop(workit);
 
     let mut workit = start(&dir);
-    let deleted = until_ended(&mut workit, Duration::from_secs(10), |ended| matches!(ended, Ended::Deleted(work) if *work == id).then_some(()));
+    let deleted = until_ended(&mut workit, Duration::from_secs(10), |ended| matches!(ended, Ended::Deleted(workspace) if *workspace == id.workspace()).then_some(()));
     assert!(deleted.is_some(), "a folder left from before is deleted");
     assert!(!workspace.exists());
     finish(&mut workit, &id, Status::Processing);
@@ -93,5 +93,5 @@ fn uncommitted_changes_refuse_the_release_until_committed() {
     git(&workspace, &["add", "notes"]);
     git(&workspace, &["commit", "--quiet", "-m", "notes"]);
     workit.release(id.clone()).unwrap();
-    assert!(!workit.load().unwrap().workspaces.contains(&id));
+    assert!(!workit.load().unwrap().is_active(&id));
 }

@@ -1,7 +1,7 @@
 //! What a client may read of Works, as the protocol has it.
 
 use workit_core::document::Reference;
-use workit_core::{Program, Relation, RelationKind, SandboxId, State, WorkId, Workspace, refused};
+use workit_core::{Relation, RelationKind, SandboxId, State, WorkId, refused};
 use workit_protocol::{Changed, Kept, Link, Listed, Neighbor, Now, Place, Project, Revision, Work};
 
 use crate::store::Version;
@@ -66,11 +66,12 @@ impl Workit {
             bytes: document.text.len() as u64,
             at: document.at,
         });
-        let agent = state.agent_in(&Workspace::Work(id.clone())).map(|(_, agent)| agent);
+        let workspace = id.workspace();
+        let agent = state.agent_in(&workspace);
         Ok(Now {
-            agent: agent.and_then(|agent| agent.sandbox.clone()),
-            account: agent.map(|agent| agent.account.clone()),
-            shells: state.shells_of(id).cloned().collect(),
+            agent: agent.filter(|(_, agent)| agent.is_running).map(|(sandbox, _)| sandbox.clone()),
+            account: agent.map(|(_, agent)| agent.account.clone()),
+            shells: state.shells_in(&workspace).cloned().collect(),
             threads: threads(state, id),
             documents: kept.collect(),
         })
@@ -123,14 +124,10 @@ impl Workit {
 
     /// What runs in the sandbox a client asks from.
     pub fn place(&self, caller: Option<SandboxId>) -> Result<Place, Error> {
-        let sandbox = caller.ok_or(refused!("not in a sandbox"))?;
+        let id = caller.ok_or(refused!("not in a sandbox"))?;
         let state = self.load()?;
-        let program = state.program_in(&sandbox).ok_or(refused!("sandbox {sandbox} is not open"))?;
-        let workspace = state.workspace_of(&program);
-        let agent = match &program {
-            Program::Agent(id) => Some(state.agent(id)?),
-            Program::Shell(_) => None,
-        };
-        Ok(Place { sandbox, workspace, account: agent.map(|agent| agent.account.clone()), session: agent.map(|agent| agent.session.clone()) })
+        let sandbox = state.running(&id)?;
+        let (work, agent) = (state.work_in(&sandbox.workspace).cloned(), sandbox.agent());
+        Ok(Place { sandbox: id, work, account: agent.map(|agent| agent.account.clone()), session: agent.map(|agent| agent.session.clone()) })
     }
 }
