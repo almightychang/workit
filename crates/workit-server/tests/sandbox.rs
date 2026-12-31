@@ -581,3 +581,28 @@ fn a_sandbox_names_its_terminal_so_programs_turn_on_what_it_does() {
     let terminal = dir.path().join("home/desk/terminal");
     assert!(eventually(|| std::fs::read_to_string(&terminal).is_ok_and(|text| text == "ghostty\n")));
 }
+
+fn shown(workit: &mut Workit, sandbox: &SandboxId, wanted: &str) -> bool {
+    text(&view(workit, sandbox, None)).contains(wanted) && workit.peek(sandbox).unwrap().lines().join("\n").contains(wanted)
+}
+
+#[test]
+fn a_screen_still_being_drawn_is_shown_only_once_whole_or_overdue() {
+    let dir = workdir();
+    let (mut workit, sandbox) = shell(&dir);
+    let draws = "clear; echo whole; sleep 0.5; printf '\\033[?2026h\\033[Hhalf-'; touch drawing; read _; printf 'drawn\\033[?2026l'; read _";
+    let drawing = dir.path().join("home/desk/drawing");
+
+    run(&workit, &sandbox, draws);
+    assert!(eventually(|| drawing.exists()));
+    std::thread::sleep(Duration::from_millis(100));
+    assert!(shown(&mut workit, &sandbox, "whole"), "the screen from before stays: {}", screen_text(&workit, &sandbox));
+    run(&workit, &sandbox, "");
+    assert!(eventually(|| shown(&mut workit, &sandbox, "drawn")), "{}", screen_text(&workit, &sandbox));
+
+    std::fs::remove_file(&drawing).unwrap();
+    run(&workit, &sandbox, "");
+    run(&workit, &sandbox, draws);
+    assert!(eventually(|| drawing.exists()));
+    assert!(eventually(|| shown(&mut workit, &sandbox, "half-")), "a program that never finishes is shown as it is");
+}
