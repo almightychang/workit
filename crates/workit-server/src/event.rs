@@ -23,9 +23,7 @@ pub enum Event {
 pub enum Ended {
     /// A sandbox's program.
     Program(Run),
-    /// A turn of a sandbox's program.
     Turn(Run),
-    /// Deleting a workspace's old folder.
     Deleted(Workspace),
     /// A look at the forge threads Works watch.
     Looked(Looked),

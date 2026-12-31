@@ -23,16 +23,11 @@ pub enum Action {
     Apply { actor: Actor, id: WorkId, work: Work, text: Text },
     Release(WorkId),
     OpenShell { sandbox: SandboxId, work: WorkId },
-    /// Runs the Work's agent, begun as `fresh` if it has none, on the
-    /// account asked for, if one is.
     Launch { work: WorkId, account: Option<AccountName>, fresh: Fresh },
     LaunchDesk(Fresh),
-    /// A person stops the Work's agent.
     Stop(WorkId),
     /// The sandbox's program ended.
     SandboxExited(SandboxId),
-    /// The server came back: every agent that was running runs again, but
-    /// the `lost` ones, whose account is no longer there.
     ServerRestarted { lost: BTreeSet<SandboxId> },
     Link { work: WorkId, thread: Url },
     Unlink { work: WorkId, thread: Url },

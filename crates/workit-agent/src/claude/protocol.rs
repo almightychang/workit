@@ -1,5 +1,3 @@
-//! Claude Code's stream-json, as `claude -p` reads and writes it.
-
 use std::collections::BTreeMap;
 
 use serde_json::{Value, json};
@@ -9,16 +7,11 @@ use crate::connection::{Cause, Effect, Event, Outcome, Progress, Protocol};
 
 pub struct StreamJson {
     session: SessionId,
-    /// How many requests it was sent, which number them.
     requests: usize,
-    /// The message being written.
     message: String,
-    /// What each tool in use is called on screen.
     titles: BTreeMap<String, String>,
-    /// What each open question is about, which its answer repeats.
     asked: BTreeMap<String, Value>,
     interrupted: bool,
-    /// Why the model could not be reached last, in this turn.
     error: Option<String>,
 }
 
@@ -116,8 +109,6 @@ impl Protocol for StreamJson {
         self.request("interrupt")
     }
 
-    /// A subagent's text and tools are left out; its questions are the
-    /// person's to answer.
     fn receive(&mut self, message: &Value) -> Vec<Effect> {
         let is_own = message["parent_tool_use_id"].is_null();
         match message["type"].as_str() {
@@ -147,7 +138,6 @@ impl Protocol for StreamJson {
     }
 }
 
-/// A tool and what it is used on, on one line.
 fn title(name: &Value, input: &Value) -> String {
     let on = ["command", "file_path", "path", "pattern", "url", "query", "description"].into_iter().find_map(|field| input[field].as_str());
     match on {

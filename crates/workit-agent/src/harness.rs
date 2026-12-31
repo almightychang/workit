@@ -7,7 +7,6 @@ use crate::Adapter;
 use crate::claude::Claude;
 use crate::codex::Codex;
 
-/// A program that runs an agent on a model: Claude Code or Codex.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Harness {
     Claude,
@@ -17,11 +16,8 @@ pub enum Harness {
 impl Harness {
     pub const ALL: [Harness; 2] = [Harness::Claude, Harness::Codex];
 
-    /// The one agents run in when no one says which.
     pub const DEFAULT: Harness = Harness::Claude;
 
-    /// What the account its program is signed in to outside workit is called:
-    /// as the harness is.
     pub fn own_account(self) -> AccountName {
         self.to_string().parse().expect("a harness's name is an account's")
     }

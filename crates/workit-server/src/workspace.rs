@@ -1,8 +1,3 @@
-//! The folders of Works' workspaces under the home: each a worktree of a
-//! clone, on a branch of its own. A folder the state stops naming waits a while to be deleted, so one opened again soon
-//! takes it back as it was. It is deleted on a thread of its own, one folder
-//! at a time, so the event loop thread never waits on a large folder.
-
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::sync::mpsc::Sender;
@@ -19,7 +14,6 @@ use crate::event::{Ended, Event};
 /// How long a dropped folder waits before it is deleted.
 const KEPT: Duration = Duration::from_secs(10 * 60);
 
-/// What a workspace's folder is made of.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Worktree {
     pub clone: String,
@@ -64,8 +58,6 @@ enum Next {
 }
 
 impl Queue {
-    /// What the workspace's folder is to it now, opened from `clone`: its own to
-    /// take back, being deleted, or to be made.
     fn claim(&mut self, id: &Workspace, clone: &str) -> Claim {
         if self.deleting.as_ref() == Some(id) {
             return Claim::Busy;
@@ -94,9 +86,6 @@ impl Queue {
 }
 
 impl Workspaces {
-    /// The folders of workspaces that are not `open` are left from before, and
-    /// are due to be deleted at once. Each deletion says in the inbox when it
-    /// ends.
     pub fn new(home: String, open: &BTreeSet<Workspace>, inbox: Sender<Event>) -> Result<Workspaces, Error> {
         Workspaces::keeping(home, open, inbox, KEPT)
     }
@@ -115,15 +104,10 @@ impl Workspaces {
         format!("{}/{id}", self.home)
     }
 
-    /// Whether the folder holds changes git has not committed.
     pub fn is_dirty(&self, id: &Workspace) -> Result<bool, Error> {
         Ok(!git(&self.folder(id), &["status", "--porcelain"])?.is_empty())
     }
 
-    /// Makes the workspace's folder: the one it dropped from the same clone,
-    /// if that still waits, as it was; otherwise a new worktree, from where
-    /// its branch left off, or from the remote's default branch for a new
-    /// one.
     pub fn make(&mut self, id: &Workspace, worktree: &Worktree) -> Result<(), Error> {
         match self.queue.claim(id, &worktree.clone) {
             Claim::TakeBack => Ok(()),
@@ -132,8 +116,6 @@ impl Workspaces {
         }
     }
 
-    /// The state no longer names the folder, a worktree of `clone`:
-    /// it waits to be deleted.
     pub fn discard(&mut self, id: Workspace, clone: String) {
         self.queue.waiting.insert(id, Waiting { due: Instant::now() + self.kept, clone: Some(clone) });
     }
@@ -223,7 +205,6 @@ mod tests {
         assert_eq!(queue.next(now), Next::Wait(Some(Duration::from_secs(60))));
     }
 
-    /// The Works' workspaces under `home`, and the inbox their deletions report to.
     fn workspaces(home: &Path, active: &[&str], kept: Duration) -> (Workspaces, mpsc::Receiver<Event>) {
         let (inbox, events) = mpsc::channel();
         let active = active.iter().map(|name| id(name)).collect();

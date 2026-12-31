@@ -16,23 +16,17 @@ use workit_core::SandboxId;
 use crate::terminal::{Handle, Terminal};
 use crate::usage;
 
-/// What sandboxes run: a person's shell, or an agent on an account.
 pub struct Programs {
     pub shell: Vec<String>,
     pub accounts: AccountStore,
 }
 
-/// What a sandbox may write: its folder, a Work's workspace or the Desk's;
-/// and the project's git history, which a Work's commits go to. It also
-/// reaches the server's socket folder, wherever the home is.
 pub struct Mounts {
     pub workspace: String,
     pub git: Option<String>,
     pub server: String,
 }
 
-/// One run of a sandbox's program, told apart from the runs before and
-/// after it.
 #[derive(Clone)]
 pub struct Run {
     pub sandbox: SandboxId,
@@ -105,8 +99,6 @@ impl Sandboxes {
         self.open.get(sandbox).map(|(_, terminal)| terminal)
     }
 
-    /// Whether it is the run the sandbox is on, rather than one the server
-    /// already ended.
     pub fn is_current(&self, run: &Run) -> bool {
         self.open.get(&run.sandbox).is_some_and(|(number, _)| *number == run.number)
     }

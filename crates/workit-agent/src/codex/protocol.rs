@@ -1,5 +1,3 @@
-//! Codex's app server: JSON-RPC, where either side makes requests.
-
 use std::collections::BTreeMap;
 
 use serde_json::{Value, json};
@@ -8,12 +6,9 @@ use workit_core::SessionId;
 use crate::connection::{Cause, Effect, Event, Outcome, Progress, Protocol};
 
 pub struct AppServer {
-    /// What starts or resumes the conversation.
     opening: Request,
     session: Option<SessionId>,
-    /// How many requests it was sent, which number them.
     requests: u64,
-    /// The requests it has not answered.
     waiting: BTreeMap<u64, Purpose>,
     turn: Turn,
     asked: BTreeMap<String, Question>,
@@ -25,7 +20,6 @@ pub struct Request {
 }
 
 enum Purpose {
-    /// Names the client, before the conversation opens.
     Initialize,
     Open,
     Turn,
@@ -34,15 +28,12 @@ enum Purpose {
 
 enum Turn {
     None,
-    /// Asked for, and to be interrupted once it has an id.
     Asked { interrupt: bool },
     Running(String),
 }
 
-/// A question of the app server's, by its request's id.
 struct Question {
     request: Value,
-    /// The permissions it asks for; none if it asks for a decision.
     permissions: Option<Value>,
 }
 
@@ -57,7 +48,6 @@ impl AppServer {
         json!({"id": self.requests, "method": method, "params": params})
     }
 
-    /// The program answered a request.
     fn response(&mut self, message: &Value) -> Vec<Effect> {
         let failed = message.get("error").map(|error| text(&error["message"]));
         let purpose = message["id"].as_u64().and_then(|id| self.waiting.remove(&id));
@@ -78,7 +68,6 @@ impl AppServer {
         }
     }
 
-    /// The turn has its id, by which it is interrupted.
     fn turn_started(&mut self, turn: String) -> Vec<Effect> {
         let interrupt = matches!(self.turn, Turn::Asked { interrupt: true });
         self.turn = Turn::Running(turn);
@@ -141,8 +130,6 @@ impl Protocol for AppServer {
         }
     }
 
-    /// A subagent's text and tools are left out; its questions are the
-    /// person's to answer.
     fn receive(&mut self, message: &Value) -> Vec<Effect> {
         let Some(method) = message["method"].as_str() else { return self.response(message) };
         if message.get("id").is_some() {
@@ -169,7 +156,6 @@ impl Protocol for AppServer {
     }
 }
 
-/// What the item is on screen; none if it is no use of a tool.
 fn title(item: &Value) -> Option<String> {
     match item["type"].as_str()? {
         "commandExecution" => Some(text(&item["command"])),
@@ -196,8 +182,6 @@ fn outcome(turn: &Value) -> Outcome {
     }
 }
 
-/// An error is named by a word, or by an object of that name with the
-/// status the model's server answered.
 fn cause(error: &Value) -> Cause {
     const UNAUTHORIZED: u64 = 401;
     let answered = |status| error.as_object().is_some_and(|named| named.values().any(|error| error["httpStatusCode"] == status));

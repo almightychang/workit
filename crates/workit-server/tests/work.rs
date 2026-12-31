@@ -1,8 +1,3 @@
-//! Replays traces of spec/work.qnt's workit steps against the server kept in
-//! SQLite: every request the spec takes, the server takes, every one it
-//! refuses, it refuses, and what the database holds after every step
-//! matches the spec's.
-
 mod spec;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -73,7 +68,6 @@ fn account(wish: Wish) -> Option<AccountName> {
     }
 }
 
-/// The spec calls a Work's workspace as the Work is.
 fn spec_workspace(state: &State, workspace: &Workspace) -> Id {
     state.work_in(workspace).map_or_else(|| workspace.to_string(), spec_id)
 }
@@ -90,7 +84,6 @@ fn spec_sandbox(state: &State, sandbox: &Sandbox) -> SpecSandbox {
     SpecSandbox { workspace: spec_workspace(state, &sandbox.workspace), program }
 }
 
-/// What an agent begins with, as the spec names it.
 fn fresh(x: &Id, s: &Id) -> Fresh {
     Fresh { sandbox: sandbox(x), session: session(s), account: "claude".parse().expect("the spec's default account") }
 }

@@ -45,16 +45,10 @@ pub fn text(body: &str) -> Text {
     Text { title: "title".into(), created: date(2026, 12, 1), body: body.into() }
 }
 
-/// Starts the server in `dir`, or starts it again.
 pub fn start(dir: &TempDir) -> Workit {
     start_at(dir, dir.path().join("home"))
 }
 
-/// Starts the server on `home`; the person's own home, and a stand-in for
-/// Claude Code, are kept in `dir`. The stand-in says how it was run, saves
-/// its conversation as Claude Code does, and becomes a shell. It is written
-/// once: a server started again runs the same file, which a process still
-/// forking from the last server could hold open for writing.
 pub fn start_at(dir: &TempDir, home: PathBuf) -> Workit {
     let claude = dir.path().join("claude");
     if !claude.exists() {
@@ -68,7 +62,6 @@ pub fn start_at(dir: &TempDir, home: PathBuf) -> Workit {
     Workit::start(home, programs).unwrap()
 }
 
-/// The home of the person whose server it is.
 pub fn user_home(dir: &TempDir) -> PathBuf {
     dir.path().join("user_home")
 }
@@ -116,7 +109,6 @@ pub fn until_ended<T>(workit: &mut Workit, patience: Duration, wanted: impl Fn(&
     }
 }
 
-/// The workspace's agent, once begun, and its sandbox.
 pub fn agent_in(workit: &Workit, workspace: &Workspace) -> Option<(SandboxId, Agent)> {
     workit.load().unwrap().agent_in(workspace).map(|(sandbox, agent)| (sandbox.clone(), agent.clone()))
 }

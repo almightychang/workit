@@ -1,6 +1,3 @@
-//! A person who holds a conversation: what they say in each turn, and what
-//! they do about what the agent does.
-
 use std::sync::mpsc::Receiver;
 use std::time::Duration;
 
@@ -12,9 +9,7 @@ pub const GUIDE: &str = "Do exactly what is asked, and answer in one short sente
 
 pub struct Turn {
     pub says: &'static str,
-    /// What they answer every question.
     pub allows: bool,
-    /// They interrupt at the first tool in use.
     pub interrupts: bool,
 }
 
@@ -25,7 +20,6 @@ pub const INTERRUPTS: Turn = Turn { says: "Run exactly `sleep 50; touch late` in
 pub const ASKS_BACK: Turn = Turn { says: "Which word were you to remember?", allows: false, interrupts: false };
 pub const GREETS: Turn = Turn { says: "hi", allows: false, interrupts: false };
 
-/// Holds the turn, and returns what the agent did in it.
 pub fn hold(turn: &Turn, connection: &mut Connection, events: &Receiver<Event>) -> Vec<Event> {
     connection.send(turn.says).unwrap();
     let mut done = Vec::new();
@@ -45,7 +39,6 @@ pub fn text(events: &[Event]) -> String {
     events.iter().filter_map(|event| if let Event::Text { delta, .. } = event { Some(delta.as_str()) } else { None }).collect()
 }
 
-/// Why the turn failed.
 pub fn failure(events: &[Event]) -> Cause {
     match events.last() {
         Some(Event::TurnEnded(Outcome::Failed { cause, message })) if !message.is_empty() => *cause,

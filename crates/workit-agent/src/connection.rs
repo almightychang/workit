@@ -1,8 +1,3 @@
-//! A conversation held without a terminal: what is asked of an agent
-//! program, and what it does, the same whichever harness it is. Each
-//! program has JSON messages of its own; a `Protocol` converts them to and
-//! from these types and does no IO, so what passed once can be played again.
-
 use std::io::{self, BufRead, BufReader, Write};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 use std::sync::mpsc::{self, Receiver, Sender};
@@ -13,18 +8,12 @@ use std::time::Duration;
 use serde_json::Value;
 use workit_core::SessionId;
 
-/// How long a program may take to end by itself once its input is closed:
-/// until it has, its conversation cannot be resumed.
-const GRACE: Duration = Duration::from_secs(2);
+const EXIT_GRACE: Duration = Duration::from_secs(2);
 
-/// Something the agent did.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Event {
-    /// It wrote more of the message `id`.
     Text { id: String, delta: String },
-    /// It uses a tool, or is through with it.
     Tool { id: String, title: String, state: Progress },
-    /// It waits for a person to allow this, or not.
     Ask { id: String, question: String },
     TurnEnded(Outcome),
 }
@@ -43,20 +32,14 @@ pub enum Outcome {
     Failed { cause: Cause, message: String },
 }
 
-/// What a person can do about a turn that failed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Cause {
-    /// Sign in to the account again.
     SignedOut,
-    /// Wait for the account's limit to reset.
     LimitReached,
     Other,
 }
 
-/// One program's messages: those that make each request, and what each one
-/// it sends calls for.
 pub(crate) trait Protocol: Send {
-    /// What opens the conversation, before the first `send`.
     fn open(&mut self) -> Vec<Value>;
     fn send(&mut self, text: &str) -> Vec<Value>;
     fn answer(&mut self, question: &str, allow: bool) -> Vec<Value>;
@@ -64,17 +47,12 @@ pub(crate) trait Protocol: Send {
     fn receive(&mut self, message: &Value) -> Vec<Effect>;
 }
 
-/// What is to be done about a message.
 pub(crate) enum Effect {
-    /// The conversation is open, or cannot be, and why.
     Opened(Result<SessionId, String>),
     Emit(Event),
-    /// Sent back to the program at once.
     Send(Value),
 }
 
-/// Opens a connection: the words that run the agent's program, and its
-/// protocol.
 pub struct Connector {
     pub command_line: Vec<String>,
     pub(crate) protocol: Box<dyn Protocol>,
@@ -82,10 +60,6 @@ pub struct Connector {
 }
 
 impl Connector {
-    /// Runs `command`, the command line as its caller confines it, waits
-    /// until the conversation is open, and sends what is to be read first.
-    /// What the agent does from then on goes to `events`, which closes when
-    /// the program ends.
     pub fn connect(self, mut command: Command, events: Sender<Event>) -> io::Result<Connection> {
         let mut program = command.stdin(Stdio::piped()).stdout(Stdio::piped()).spawn()?;
         let input = program.stdin.take().expect("its stdin is piped");
@@ -109,12 +83,9 @@ impl Connector {
     }
 }
 
-/// A program holding a conversation; it ends with this.
 pub struct Connection {
-    /// The conversation's id, by which it is resumed.
     pub session: SessionId,
     client: Arc<Mutex<Client>>,
-    /// Closes once the program wrote its last.
     ended: Receiver<()>,
     program: Child,
 }
@@ -127,14 +98,12 @@ impl Connection {
         client.write(messages)
     }
 
-    /// Allows what an `Ask` asks, or not.
     pub fn answer(&mut self, question: &str, allow: bool) -> io::Result<()> {
         let mut client = self.client();
         let messages = client.protocol.answer(question, allow);
         client.write(messages)
     }
 
-    /// Has the agent leave off what it does; its turn ends soon after.
     pub fn interrupt(&mut self) -> io::Result<()> {
         let mut client = self.client();
         let messages = client.protocol.interrupt();
@@ -149,7 +118,7 @@ impl Connection {
 impl Drop for Connection {
     fn drop(&mut self) {
         self.client().input = None;
-        let _ = self.ended.recv_timeout(GRACE);
+        let _ = self.ended.recv_timeout(EXIT_GRACE);
         end(&mut self.program);
     }
 }
@@ -159,17 +128,13 @@ fn end(program: &mut Child) {
     let _ = program.wait();
 }
 
-/// workit's side of the protocol: its state, and the program's input.
 struct Client {
     protocol: Box<dyn Protocol>,
-    /// None once closed.
     input: Option<ChildStdin>,
     in_turn: bool,
 }
 
 impl Client {
-    /// Opens the conversation, and returns its id and what the agent did
-    /// meanwhile.
     fn open(&mut self, output: &mut Output) -> io::Result<(SessionId, Vec<Event>)> {
         let messages = self.protocol.open();
         self.write(messages)?;
@@ -188,8 +153,6 @@ impl Client {
         Err(io::Error::other(error.unwrap_or_else(|| "the agent program ended before the conversation opened".into())))
     }
 
-    /// Does what the message calls for, and returns whether the conversation
-    /// opened, if it says.
     fn receive(&mut self, message: &Value, mut emit: impl FnMut(Event)) -> io::Result<Option<Result<SessionId, String>>> {
         let mut opened = None;
         for effect in self.protocol.receive(message) {
@@ -217,7 +180,6 @@ impl Client {
     }
 }
 
-/// The messages the program writes; what is not one is passed over.
 struct Output {
     lines: io::Lines<BufReader<ChildStdout>>,
 }
@@ -230,8 +192,6 @@ impl Iterator for Output {
     }
 }
 
-/// Forwards what the agent does until its program ends, which ends the turn
-/// it was in. What it returns closes then.
 fn forward(client: Arc<Mutex<Client>>, output: Output, early: Vec<Event>, events: Sender<Event>) -> Receiver<()> {
     let (reading, ended) = mpsc::channel();
     thread::spawn(move || {
@@ -258,7 +218,6 @@ mod tests {
 
     use super::*;
 
-    /// Opens at the first message, and adds nothing of its own.
     struct Bare;
 
     impl Protocol for Bare {

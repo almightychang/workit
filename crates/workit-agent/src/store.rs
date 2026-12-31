@@ -1,5 +1,3 @@
-//! Where the accounts on this machine are kept.
-
 use std::error::Error;
 use std::fs;
 use std::path::PathBuf;
@@ -10,16 +8,12 @@ use crate::account::Home;
 use crate::{Account, Accounts, Harness};
 
 pub struct AccountStore {
-    /// The home directory, holding each harness's own.
     pub user_home: PathBuf,
-    /// Holds a folder for every other account, as `<harness>/<name>`.
     pub folder: PathBuf,
-    /// Holds the programs; empty, they are found on the PATH.
     pub programs: PathBuf,
 }
 
 impl AccountStore {
-    /// The accounts there are now: a person may add another at any time.
     pub fn read(&self) -> Accounts {
         let added = Harness::ALL.into_iter().flat_map(|harness| {
             let entries = fs::read_dir(self.folder.join(harness.to_string())).into_iter().flatten().flatten();
@@ -30,8 +24,6 @@ impl AccountStore {
         Accounts::new(own, added.collect())
     }
 
-    /// Makes the account's folder unless it has one, ready for a person to
-    /// sign in to.
     pub fn add(&self, harness: Harness, name: &AccountName) -> Result<(), Box<dyn Error>> {
         self.read().check_free(harness, name)?;
         if *name == harness.own_account() {
@@ -39,15 +31,14 @@ impl AccountStore {
         }
         let account = self.added(harness, name.clone());
         fs::create_dir_all(account.home.folder())?;
-        harness.adapter().prepare(&account.home)?;
+        harness.adapter().skip_onboarding(&account.home)?;
         account.share_settings()?;
         Ok(())
     }
 
-    /// The account of that name a person added to the harness, or is to.
     fn added(&self, harness: Harness, name: AccountName) -> Account {
         let folder = self.folder.join(harness.to_string()).join(name.to_string());
-        self.account(harness, name, Home::Added { folder, own: self.own_folder(harness) })
+        self.account(harness, name, Home::Added { folder, settings_from: self.own_folder(harness) })
     }
 
     fn own_folder(&self, harness: Harness) -> PathBuf {

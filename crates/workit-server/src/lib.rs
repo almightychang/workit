@@ -100,9 +100,6 @@ pub struct Workit {
 }
 
 impl Workit {
-    /// Starts the server. Programs end with the server that ran them, so
-    /// the agents the last one left running run again, each in its own
-    /// sandbox, and the shells are recorded as gone.
     pub fn start(home: PathBuf, programs: Programs) -> Result<Workit, Error> {
         std::fs::create_dir_all(&home)?;
         let disk = Disk::new(home)?;
@@ -226,12 +223,6 @@ impl Workit {
     }
 
 
-    /// Handles one request, and makes the disk and the programs follow what
-    /// it leaves. The clones and workspaces it adds are made and the programs
-    /// that are to run start before it commits, so a failure leaves the
-    /// database as it was and ends the programs it started; the programs that
-    /// are not to run end once it has committed, and the workspaces it ends
-    /// wait to be deleted.
     pub fn request(&mut self, action: Action) -> Result<(), Error> {
         self.request_opening(action, None)
     }
@@ -354,7 +345,6 @@ impl Workit {
         Ok(workit_protocol::Brief { revision, created: text.created.to_string(), body: text.body, documents: documents.collect() })
     }
 
-    /// The workspace's agent as the screens show it, while it runs.
     fn shown(&self, state: &State, workspace: &Workspace) -> Result<Option<workit_protocol::Agent>, Error> {
         let Some((sandbox, agent)) = state.agent_in(workspace) else { return Ok(None) };
         let Some(terminal) = self.terminal(sandbox) else { return Ok(None) };
@@ -370,22 +360,17 @@ impl Workit {
         }))
     }
 
-    /// Runs the Work's agent, resuming its conversation or beginning one on
-    /// the account, and returns its sandbox.
     pub fn launch(&mut self, work: WorkId, account: Option<AccountName>) -> Result<SandboxId, Error> {
         let workspace = work.workspace();
         self.request(Action::Launch { work, account, fresh: fresh() })?;
         self.agent_in(&workspace)
     }
 
-    /// Runs the Desk's agent, resuming its conversation or beginning one,
-    /// and returns its sandbox.
     pub fn launch_desk(&mut self) -> Result<SandboxId, Error> {
         self.request(Action::LaunchDesk(fresh()))?;
         self.agent_in(&desk::workspace())
     }
 
-    /// The sandbox of the workspace's agent.
     fn agent_in(&self, workspace: &Workspace) -> Result<SandboxId, Error> {
         let state = self.load()?;
         let (sandbox, _) = state.agent_in(workspace).ok_or(refused!("{workspace} has no agent"))?;
@@ -401,8 +386,6 @@ impl Workit {
         }
     }
 
-    /// Ends the Work's agent; its workspace and conversation stay, so the
-    /// next launch resumes it.
     pub fn stop(&mut self, work: WorkId) -> Result<(), Error> {
         self.request(Action::Stop(work))
     }
@@ -511,8 +494,6 @@ impl Workit {
         }
     }
 
-    /// Takes in work that ended outside the event loop thread. What a program
-    /// did is dropped once the server ended that run of it.
     pub fn handle(&mut self, ended: Ended) -> Result<(), Error> {
         match ended {
             Ended::Program(run) | Ended::Turn(run) if !self.sandboxes.is_current(&run) => Ok(()),
@@ -596,8 +577,6 @@ impl Workit {
     }
 }
 
-/// The words that run what the sandbox is for, its agent or a person's
-/// shell, in `folder`.
 fn command(shell: &[String], accounts: &Accounts, state: &State, sandbox: &Sandbox, folder: &str, first: Option<&str>) -> Result<Vec<String>, Refused> {
     match sandbox.agent() {
         Some(record) => {
@@ -608,7 +587,6 @@ fn command(shell: &[String], accounts: &Accounts, state: &State, sandbox: &Sandb
     }
 }
 
-/// What an agent begins with, on the account of the default harness.
 fn fresh() -> Fresh {
     Fresh::on(Harness::DEFAULT.own_account())
 }

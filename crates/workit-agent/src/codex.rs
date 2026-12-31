@@ -1,5 +1,3 @@
-//! Codex: how it runs, and its own files.
-
 use std::fs;
 use std::io;
 use std::path::Path;
@@ -39,7 +37,7 @@ impl Adapter for Codex {
         &["login", "status"]
     }
 
-    fn who(&self, answer: Output) -> io::Result<Option<String>> {
+    fn signed_in_as(&self, answer: Output) -> io::Result<Option<String>> {
         let output = [answer.stdout, answer.stderr].concat();
         Ok(answer.status.success().then(|| String::from_utf8_lossy(&output).trim().to_owned()))
     }
@@ -54,8 +52,6 @@ struct CodexAgent {
     session: SessionId,
 }
 
-/// Whether Codex saved the conversation: a file in `sessions`, in a folder of
-/// its year, month and day, whose name ends in the id.
 fn is_saved(sessions: &Path, session: &SessionId) -> bool {
     let ending = format!("-{session}.jsonl");
     let within = |folder: &Path| fs::read_dir(folder).into_iter().flatten().flatten().map(|entry| entry.path());
@@ -64,24 +60,18 @@ fn is_saved(sessions: &Path, session: &SessionId) -> bool {
 }
 
 impl Agent for CodexAgent {
-    /// Refused until workit draws a conversation itself: it runs Codex by
-    /// its app server, which draws nothing.
     fn interactive_command(&self, _: &Opening) -> Result<Vec<String>, Refused> {
         Err(refused!("workit cannot show an agent on {} yet", self.account.name))
     }
 
-    /// Codex confines what it runs to its folder, so the commits it makes
-    /// need `git` opened, each folder by name: it closes a worktree's own
-    /// even where the repository's is open. What goes past that its own
-    /// reviewer allows or not.
-    fn connector(&self, opening: &Opening, git: &[&str]) -> Connector {
+    fn connector(&self, opening: &Opening, git_folders: &[&str]) -> Connector {
         let resumed = is_saved(&self.account.home.folder().join("sessions"), &self.session);
         let mut params = json!({
             "cwd": opening.folder,
             "approvalPolicy": "on-request",
             "approvalsReviewer": "auto_review",
             "sandbox": "workspace-write",
-            "config": {"sandbox_workspace_write": {"writable_roots": git}},
+            "config": {"sandbox_workspace_write": {"writable_roots": git_folders}},
             "developerInstructions": opening.guide,
         });
         if resumed {
@@ -91,7 +81,7 @@ impl Agent for CodexAgent {
         Connector {
             command_line: vec![self.account.program.clone(), "app-server".into()],
             protocol: Box::new(protocol::AppServer::new(protocol::Request { method, params })),
-            first: opening.first(resumed).map(str::to_owned),
+            first: opening.first_message(resumed).map(str::to_owned),
         }
     }
 }

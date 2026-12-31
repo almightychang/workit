@@ -1,8 +1,3 @@
-//! The status a program reports about itself through OSC 7501, the Program
-//! Status Protocol: `ESC ] 7501 ; state=working:app=claude-code ST`. A
-//! program asks first whether the terminal supports it with `ESC ] 7501 ; ? ST`;
-//! Claude Code reports only once answered, Codex reports regardless.
-
 use std::time::Instant;
 
 const START: &[u8] = b"\x1b]7501;";
@@ -23,7 +18,6 @@ pub struct Report {
 }
 
 impl Report {
-    /// The report after the program reports `status`: a change starts unseen.
     pub fn updated(last: Option<Report>, status: Option<Status>, now: Instant) -> Option<Report> {
         match (last, status) {
             (Some(last), Some(status)) if last.status == status => Some(last),

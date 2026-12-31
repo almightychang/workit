@@ -67,7 +67,6 @@ serde_plain::derive_display_from_serialize!(RelationKind);
 impl RelationKind {
     pub const ALL: [RelationKind; 2] = [RelationKind::BlockedBy, RelationKind::DerivesFrom];
 
-    /// The relation of this kind to the target.
     pub fn to(self, target: WorkId) -> Relation {
         match self {
             RelationKind::BlockedBy => Relation::BlockedBy(target),
@@ -100,22 +99,18 @@ pub enum Actor {
     System,
 }
 
-/// The folder that holds the Works' workspaces, under workit's home.
 pub const WORKSPACES: &str = "workspaces";
 
 impl WorkId {
-    /// The one its agent and a person's shells work in.
     pub fn workspace(&self) -> Workspace {
         format!("{WORKSPACES}/{self}").as_str().into()
     }
 
-    /// The git branch its commits go to.
     pub fn branch(&self) -> String {
         format!("workit/{self}")
     }
 }
 
-/// Adds the Work.
 pub fn create(state: &mut State, id: WorkId, work: Work) -> Result<(), Refused> {
     if state.works.contains_key(&id) {
         return Err(refused!("Work {id} already exists"));

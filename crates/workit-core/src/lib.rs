@@ -24,20 +24,11 @@ pub use project::{InvalidProjectName, Project, ProjectName};
 pub use sandbox::{Fresh, Program, Sandbox, Sandboxes};
 pub use work::{Actor, Relation, RelationKind, Status, Work};
 
-/// What the server knows. An action changes it, or refuses and is thrown
-/// away.
-///
-/// A workspace is a folder, and a sandbox confines one program to it, an
-/// agent or a shell: none of them knows of Works. A Work knows its own
-/// workspace, and is Active while that is open. A finished Work is released
-/// once nothing runs in it, and its folder is left for the disk to collect.
 #[derive(Debug, Clone, PartialEq)]
 pub struct State {
     pub projects: BTreeMap<ProjectId, Project>,
     pub works: BTreeMap<WorkId, Work>,
-    /// The workspaces whose folder is there.
     pub open: BTreeSet<Workspace>,
-    /// The agents once begun, one for a workspace, and the shells that run.
     pub sandboxes: Sandboxes,
     /// The forge threads each Work watches.
     pub links: BTreeSet<(WorkId, Url)>,
@@ -49,7 +40,6 @@ pub struct State {
     pub documents: BTreeSet<document::Reference>,
 }
 
-/// The Desk's workspace is open from the start.
 impl Default for State {
     fn default() -> State {
         State {
@@ -92,38 +82,31 @@ impl State {
         self.projects.iter().find(|(_, project)| &project.name == name).map(|(id, _)| id.clone())
     }
 
-    /// The sandbox while its program runs.
     pub fn running(&self, id: &SandboxId) -> Result<&Sandbox, Refused> {
         self.sandboxes.get(id).filter(|sandbox| sandbox.is_running()).ok_or(refused!("sandbox {id} is not open"))
     }
 
-    /// The sandboxes whose program runs.
     pub fn all_running(&self) -> impl Iterator<Item = (&SandboxId, &Sandbox)> {
         self.sandboxes.iter().filter(|(_, sandbox)| sandbox.is_running())
     }
 
-    /// The sandboxes whose program runs in the workspace.
     pub fn running_in<'a>(&'a self, workspace: &'a Workspace) -> impl Iterator<Item = (&'a SandboxId, &'a Sandbox)> {
         self.all_running().filter(move |(_, sandbox)| sandbox.workspace == *workspace)
     }
 
-    /// The workspace's agent, once begun, and the sandbox that is its.
     pub fn agent_in(&self, workspace: &Workspace) -> Option<(&SandboxId, &Agent)> {
         let there = self.sandboxes.iter().filter(|(_, sandbox)| sandbox.workspace == *workspace);
         there.filter_map(|(id, sandbox)| Some((id, sandbox.agent()?))).next()
     }
 
-    /// The shells open in the workspace.
     pub fn shells_in<'a>(&'a self, workspace: &'a Workspace) -> impl Iterator<Item = &'a SandboxId> {
         self.running_in(workspace).filter(|(_, sandbox)| sandbox.agent().is_none()).map(|(id, _)| id)
     }
 
-    /// Whether the Work's agent runs.
     pub fn is_running(&self, id: &WorkId) -> bool {
         self.agent_in(&id.workspace()).is_some_and(|(_, agent)| agent.is_running)
     }
 
-    /// The Active Works.
     pub fn active(&self) -> impl Iterator<Item = &WorkId> {
         self.works.keys().filter(|id| self.is_active(id))
     }
@@ -132,7 +115,6 @@ impl State {
         self.open.contains(&id.workspace())
     }
 
-    /// The Work whose workspace it is; none for the Desk's.
     pub fn work_in(&self, workspace: &Workspace) -> Option<&WorkId> {
         self.works.keys().find(|id| id.workspace() == *workspace)
     }

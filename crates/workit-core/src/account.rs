@@ -1,14 +1,8 @@
-//! The accounts agents work on: a harness, the program that runs an
-//! agent, signed in to by a person, under a name of its own on this machine.
-//! A conversation is kept with the account it was held on, so an agent stays
-//! on the account it started with.
-
 use std::fmt;
 use std::str::FromStr;
 
 use crate::{Refused, refused};
 
-/// What an account is called: letters, digits, `-` and `_`.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct AccountName(String);
 

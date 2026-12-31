@@ -1,7 +1,3 @@
-//! A Work as `show` prints it: YAML frontmatter, a `# title` line, then
-//! its brief. The current revision also names its agent's account, the sandboxes open in
-//! the Work, the threads it watches and its documents.
-
 use serde::Serialize;
 use workit_core::{AccountName, Relation, RelationKind, SandboxId, Status, WorkId};
 use workit_protocol::{self as protocol, Checks, Now, ThreadState, Work};

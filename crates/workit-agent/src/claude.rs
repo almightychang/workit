@@ -1,7 +1,3 @@
-//! Claude Code: how it runs, and its own files. An agent in a sandbox cannot
-//! keep them all: Claude saves its config by writing a new file beside it and
-//! renaming it over, and the sandbox mounts that folder, the home, read-only.
-
 use std::fs;
 use std::io;
 use std::path::PathBuf;
@@ -17,7 +13,6 @@ use crate::{Account, Adapter, Agent, Connector, Opening};
 
 pub(crate) mod protocol;
 
-/// How long to wait for Claude to let go of its config before giving up.
 const LOCK_PATIENCE: Duration = Duration::from_secs(5);
 
 const CONFIG: &str = ".claude.json";
@@ -25,8 +20,6 @@ const CONFIG: &str = ".claude.json";
 pub(crate) struct Claude;
 
 impl Claude {
-    /// Claude Code's config: in its folder when it is given one, and
-    /// beside its own.
     fn config(home: &Home) -> PathBuf {
         match home {
             Home::Own(folder) => folder.with_file_name(CONFIG),
@@ -34,7 +27,6 @@ impl Claude {
         }
     }
 
-    /// Changes the config and keeps the rest of it, as Claude Code does it.
     fn configure(home: &Home, change: impl FnOnce(&mut Value)) -> io::Result<()> {
         let config = Self::config(home);
         let beside = |ending: String| config.with_file_name(format!("{CONFIG}{ending}"));
@@ -85,7 +77,7 @@ impl Adapter for Claude {
         &["auth", "status", "--json"]
     }
 
-    fn who(&self, answer: Output) -> io::Result<Option<String>> {
+    fn signed_in_as(&self, answer: Output) -> io::Result<Option<String>> {
         let answer: Value = serde_json::from_slice(&answer.stdout)?;
         let who = ["email", "orgName"].into_iter().filter_map(|field| answer[field].as_str()).collect::<Vec<_>>().join(", ");
         Ok((answer["loggedIn"] == true).then_some(who))
@@ -98,12 +90,10 @@ impl Adapter for Claude {
         }
     }
 
-    /// Without it, the first run stops to ask for a theme.
-    fn prepare(&self, home: &Home) -> io::Result<()> {
+    fn skip_onboarding(&self, home: &Home) -> io::Result<()> {
         Self::configure(home, |config| config["hasCompletedOnboarding"] = true.into())
     }
 
-    /// Claude Code trusts a whole repository at once, worktrees and all.
     fn trust(&self, home: &Home, repository: &str) -> io::Result<()> {
         Self::configure(home, |config| config["projects"][repository]["hasTrustDialogAccepted"] = true.into())
     }
@@ -119,20 +109,16 @@ struct ClaudeAgent {
 }
 
 impl ClaudeAgent {
-    /// Whether Claude saved the conversation it held in `folder`. It saves
-    /// none until a message is sent, and resuming one it never saved fails.
     fn is_saved(&self, folder: &str) -> bool {
         let folder: String = folder.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect();
         self.account.home.folder().join("projects").join(folder).join(format!("{}.jsonl", self.session)).exists()
     }
 
-    /// The words that run Claude Code on the conversation, with a screen or
-    /// not, and what it is to read first.
     fn words(&self, opening: &Opening) -> (Vec<String>, Option<String>) {
         let resumed = self.is_saved(opening.folder);
         let how = if resumed { "--resume" } else { "--session-id" };
         let words = [&self.account.program, "--permission-mode", "auto", how, self.session.as_str(), "--append-system-prompt", opening.guide];
-        (words.map(str::to_owned).into(), opening.first(resumed).map(str::to_owned))
+        (words.map(str::to_owned).into(), opening.first_message(resumed).map(str::to_owned))
     }
 }
 
@@ -153,8 +139,6 @@ impl Agent for ClaudeAgent {
     }
 }
 
-/// The lock Claude takes around its config: a folder only one process can
-/// make.
 struct Lock(PathBuf);
 
 impl Lock {
@@ -206,8 +190,8 @@ mod tests {
     #[test]
     fn an_account_apart_keeps_its_config_in_its_folder() {
         let folder = tempfile::tempdir().unwrap();
-        let apart = Home::Added { folder: folder.path().into(), own: "/own".into() };
-        Claude.prepare(&apart).unwrap();
+        let apart = Home::Added { folder: folder.path().into(), settings_from: "/own".into() };
+        Claude.skip_onboarding(&apart).unwrap();
         Claude.trust(&apart, "/r").unwrap();
         let json: Value = serde_json::from_str(&fs::read_to_string(folder.path().join(".claude.json")).unwrap()).unwrap();
         assert_eq!((&json["hasCompletedOnboarding"], &json["projects"]["/r"]["hasTrustDialogAccepted"]), (&Value::Bool(true), &Value::Bool(true)));
@@ -218,7 +202,7 @@ mod tests {
         let home = tempfile::tempdir().unwrap();
         let account = Account { name: "claude".parse().unwrap(), harness: crate::Harness::Claude, program: "claude".into(), home: own(home.path()) };
         let agent = Claude.agent(account, "s".into());
-        let opening = Opening { folder: "/a/.b/w1", guide: "guide", first: None, greeting: Some("hello") };
+        let opening = Opening { folder: "/a/.b/w1", guide: "guide", message: None, greeting: Some("hello") };
         let words = |how: &str| ["claude", "--permission-mode", "auto", how, "s", "--append-system-prompt", "guide"].map(str::to_owned).to_vec();
         assert_eq!(agent.interactive_command(&opening).unwrap(), [words("--session-id"), vec!["hello".into()]].concat());
 
@@ -226,7 +210,7 @@ mod tests {
         fs::create_dir_all(&folder).unwrap();
         fs::write(folder.join("s.jsonl"), "").unwrap();
         assert_eq!(agent.interactive_command(&opening).unwrap(), words("--resume"));
-        let given_first = Opening { first: Some("news"), ..opening };
-        assert_eq!(agent.interactive_command(&given_first).unwrap(), [words("--resume"), vec!["news".into()]].concat());
+        let with_message = Opening { message: Some("news"), ..opening };
+        assert_eq!(agent.interactive_command(&with_message).unwrap(), [words("--resume"), vec!["news".into()]].concat());
     }
 }

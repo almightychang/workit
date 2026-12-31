@@ -35,7 +35,6 @@ pub struct Limits {
 }
 
 impl Limits {
-    /// Limits of the account Claude Code is signed in to in this home.
     pub fn new(home: PathBuf) -> Limits {
         Limits { home, asked_at: None, known: Arc::default() }
     }
@@ -55,8 +54,6 @@ impl Limits {
     }
 }
 
-/// The token Claude Code signs in to claude.ai with, while it is good;
-/// refreshing it is Claude Code's own.
 fn token(home: &Path, now: Timestamp) -> Option<String> {
     let text = fs::read_to_string(home.join(".claude/.credentials.json")).ok()?;
     let json: Value = serde_json::from_str(&text).ok()?;

@@ -1,7 +1,3 @@
-//! Signing in to accounts, and who is signed in to each. A person signs in
-//! to the harness itself, here on their terminal; workit takes no
-//! part in it and sees no credential.
-
 use std::error::Error;
 use std::fmt::Write as _;
 use std::io::Write;
@@ -12,8 +8,6 @@ use workit_core::AccountName;
 
 use crate::BIN;
 
-/// Has the account's program sign a person in, the account added to the
-/// harness if one is given.
 pub fn login(store: &AccountStore, harness: Option<Harness>, name: &AccountName, out: &mut Vec<u8>) -> Result<(), Box<dyn Error>> {
     if env::var_os("WORKIT_SANDBOX").is_some() {
         return Err("sign in from outside the sandbox, which cannot add an account".into());
@@ -30,8 +24,6 @@ pub fn login(store: &AccountStore, harness: Option<Harness>, name: &AccountName,
     Ok(())
 }
 
-/// Who is signed in to each account of the programs installed here, a line
-/// each. Every program is asked at once, since each takes a while to start.
 pub fn report(store: &AccountStore) -> String {
     let accounts = store.read();
     let all = accounts.all();

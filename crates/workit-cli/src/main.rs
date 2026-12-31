@@ -55,8 +55,6 @@ fn home() -> Result<PathBuf, Box<dyn Error>> {
     Ok(data.join("workit"))
 }
 
-/// Where this machine's accounts are kept: workit's folder, and each
-/// program's own.
 fn account_store(home: &Path) -> Result<AccountStore, Box<dyn Error>> {
     let user_home = env::home_dir().ok_or("no home directory")?;
     Ok(AccountStore { user_home, folder: home.join("accounts"), programs: PathBuf::new() })

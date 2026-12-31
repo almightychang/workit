@@ -1,14 +1,3 @@
-//! Keeps the state in SQLite. Tables follow the core's state, each a `Row`
-//! whose fields are its columns; constraints hold what spec/work.qnt and
-//! spec/relations.qnt require of it, and a request writes only the rows its
-//! action changed. Every change to a Work is kept as a version, its facts and
-//! text whole, and never removed; the latest is its current text. The core
-//! never reads texts, so a request reads none and writes only the version it
-//! is given. What changed on a watched thread is kept like a version: added,
-//! never removed. A Work's documents are kept as they were last written: a
-//! request that writes one carries its text, and one the state drops is
-//! deleted.
-
 use std::collections::{BTreeMap, HashSet};
 use std::hash::Hash;
 use std::path::Path;
@@ -241,11 +230,9 @@ pub fn changed<'a, K: Ord, V: PartialEq>(
 
 // ---- rows ----
 
-/// A table that keeps a part of the state, each field its column.
 trait Row: Serialize + DeserializeOwned + Eq + Hash {
     const TABLE: &'static str;
 
-    /// The rows that keep the state.
     fn of(state: &State) -> Vec<Self>;
 }
 
@@ -307,8 +294,6 @@ rows_of_the_state! {
         |state| state.inbox.iter().map(|(work, notice)| NoticeRow { work: work.clone(), updated: notice.updated, finished: notice.finished });
 }
 
-/// What changed on a thread since a person checked the Work; the same can
-/// change again, so rows repeat and keep the order they came in.
 #[derive(Serialize, Deserialize)]
 struct UpdateRow {
     work: WorkId,
@@ -390,8 +375,6 @@ fn rows<T: DeserializeOwned>(connection: &Connection, query: &str, values: impl 
 
 // ---- writing ----
 
-/// Writes the rows that changed. The foreign keys are to hold once it
-/// commits, not in between.
 fn write(transaction: &Transaction, before: &State, after: &State) -> Result<(), Error> {
     transaction.pragma_update(None, "defer_foreign_keys", true)?;
     write_rows::<ProjectRow>(transaction, before, after)?;
@@ -431,7 +414,6 @@ fn insert(transaction: &Transaction, table: &str, row: &impl Serialize) -> Resul
     Ok(())
 }
 
-/// Deletes the one row that holds these values.
 fn delete(transaction: &Transaction, table: &str, row: &impl Serialize) -> Result<(), Error> {
     let values = to_params_named(row)?;
     let named = values.to_slice();

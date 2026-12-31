@@ -43,7 +43,6 @@ impl Disk {
         Mounts { workspace, git, server: self.server.clone() }
     }
 
-    /// What the Desk's sandbox may write: its folder, made if missing.
     pub fn desk_mounts(&self, workspace: String) -> Result<Mounts, Error> {
         std::fs::create_dir_all(&workspace)?;
         Ok(Mounts { workspace, git: None, server: self.server.clone() })
@@ -54,7 +53,6 @@ impl Disk {
         Ok(())
     }
 
-    /// The Active Works' workspaces, each a worktree of its project's clone.
     pub fn worktrees(&self, state: &State) -> BTreeMap<Workspace, Worktree> {
         let worktree = |work: &WorkId| Worktree { clone: self.clone_of(&state.works[work].project), branch: work.branch() };
         state.active().map(|work| (work.workspace(), worktree(work))).collect()

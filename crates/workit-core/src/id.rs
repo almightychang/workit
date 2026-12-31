@@ -1,7 +1,3 @@
-//! The ids things go by: short random ones workit makes up for Works,
-//! projects and sandboxes, the agent's own for sessions, the folder a
-//! workspace is, and the address a project is cloned from.
-
 use rand::RngExt;
 use serde::{Deserialize, Serialize};
 
@@ -52,8 +48,6 @@ id!(SandboxId);
 id!(SessionId);
 id!(Url);
 id!(
-    /// A folder to work in, by its path under workit's home. It knows nothing
-    /// of whose it is or of what runs in it.
     Workspace
 );
 

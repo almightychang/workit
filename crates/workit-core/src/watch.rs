@@ -186,8 +186,6 @@ pub fn threads(state: &Workit) -> BTreeSet<Url> {
     state.links.iter().filter(|(work, _)| !state.is_finished(work)).map(|(_, thread)| thread.clone()).collect()
 }
 
-/// Where to look for pull requests made from an unfinished Work's branch:
-/// its project's address, and the branch.
 pub fn branches(state: &Workit) -> BTreeMap<WorkId, (Url, String)> {
     let unfinished = state.works.iter().filter(|(_, work)| !work.status.is_finished());
     unfinished.filter_map(|(id, work)| Some((id.clone(), (state.projects.get(&work.project)?.url.clone(), id.branch())))).collect()

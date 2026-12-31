@@ -1,7 +1,3 @@
-//! Holds conversations with a program that replays what the real ones wrote,
-//! recorded by `live`: `>` is what workit wrote, `<` what the program did.
-//! The turns are the same, so workit must write the same again.
-
 mod person;
 
 use std::path::{Path, PathBuf};
@@ -13,7 +9,6 @@ use serde_json::Value;
 use workit_agent::{AccountStore, Cause, Event, Harness, Opening};
 use workit_core::{Agent, SessionId};
 
-/// Plays the recording `$1`, and keeps what it is sent in `$2`.
 const PROGRAM: &str = r#"
 while IFS= read -r line <&3; do
     case $line in
@@ -22,10 +17,6 @@ while IFS= read -r line <&3; do
     esac
 done 3< "$1""#;
 
-/// Holds the recorded conversation, and returns what the agent did in each
-/// turn.
-/// `saved` is where the program saved the conversation it goes on with, and
-/// its id.
 fn replay(harness: Harness, name: &str, saved: Option<(&str, &str)>, turns: &[Turn]) -> Vec<Vec<Event>> {
     let recording = Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("tests/recordings/{name}.jsonl"));
     let folder = tempfile::tempdir().unwrap();
@@ -38,7 +29,7 @@ fn replay(harness: Harness, name: &str, saved: Option<(&str, &str)>, turns: &[Tu
     }
     let session = saved.map_or_else(SessionId::new, |(_, session)| session.into());
     let agent = store.read().agent(&Agent { account: harness.own_account(), session, is_running: true }).unwrap();
-    let connector = agent.connector(&Opening { folder: "/w", guide: GUIDE, first: None, greeting: None }, &[]);
+    let connector = agent.connector(&Opening { folder: "/w", guide: GUIDE, message: None, greeting: None }, &[]);
 
     let mut program = Command::new("sh");
     program.args(["-c", PROGRAM, "sh"]).args([&recording, &sent]);
@@ -56,7 +47,6 @@ fn messages<'a>(lines: impl Iterator<Item = &'a str>) -> Vec<Value> {
     lines.map(|line| serde_json::from_str(line).unwrap()).collect()
 }
 
-/// What was done with tools, asked, and how it ended, without the text.
 fn steps(events: &[Event]) -> Vec<String> {
     let step = |event: &Event| match event {
         Event::Text { .. } => None,

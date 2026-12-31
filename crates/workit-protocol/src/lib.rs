@@ -95,14 +95,8 @@ pub enum Ask {
     /// Pastes a message into a sandbox and presses Enter, naming whoever
     /// asks above it.
     Poke { sandbox: SandboxId, message: String },
-    /// Runs the Work's agent, resuming its conversation, or beginning one on
-    /// the account: `Reply::Opened`.
     Launch { work: WorkId, account: Option<AccountName> },
-    /// Runs the Desk's agent, resuming its conversation, or beginning one:
-    /// `Reply::Opened`.
     LaunchDesk,
-    /// Ends the Work's agent, keeping its conversation and workspace:
-    /// `Reply::Done`.
     Stop { work: WorkId },
     /// Ends a Work's workspace, keeping its branch; refused while the
     /// workspace holds uncommitted changes: `Reply::Done`.
@@ -333,7 +327,6 @@ pub struct Work {
 pub struct Now {
     /// The sandbox its agent runs in.
     pub agent: Option<SandboxId>,
-    /// The account its agent's conversation is held on, once started.
     pub account: Option<AccountName>,
     /// The sandboxes of a person's shells.
     pub shells: Vec<SandboxId>,
@@ -391,9 +384,7 @@ pub struct Changed {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Place {
     pub sandbox: SandboxId,
-    /// The Work whose workspace it is open in; none for the Desk's.
     pub work: Option<WorkId>,
-    /// The account of the agent in it; none in a person's shell.
     pub account: Option<AccountName>,
     /// The conversation of the agent in it; none in a person's shell.
     pub session: Option<SessionId>,
@@ -458,8 +449,6 @@ pub struct Notice {
     pub updates: Vec<(String, Change)>,
 }
 
-/// What a Work's workspace uses, as last measured; a measure is none until
-/// taken.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Usage {
     pub sandboxes: u16,
@@ -475,7 +464,6 @@ pub struct Usage {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Agent {
     pub sandbox: SandboxId,
-    /// The account it works on, such as `claude`.
     pub account: AccountName,
     /// Seconds since it started.
     pub running: u64,
