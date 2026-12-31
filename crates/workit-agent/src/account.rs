@@ -2,7 +2,8 @@
 //! conversations are kept in a folder of its own.
 
 use std::io;
-use std::path::PathBuf;
+use std::os::unix::fs::symlink;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use workit_core::AccountName;
@@ -18,42 +19,65 @@ pub struct Account {
     pub(crate) home: Home,
 }
 
-/// Where an account's sign-in and conversations are kept: a folder the
-/// program is given, or its own, which it finds by itself.
+/// Where an account's sign-in and conversations are kept.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct Home {
-    pub folder: PathBuf,
-    pub is_own: bool,
+pub(crate) enum Home {
+    /// The program's own folder, which it finds by itself.
+    Own(PathBuf),
+    /// A folder the program is given, and the program's own, whose settings
+    /// it shares.
+    Added { folder: PathBuf, own: PathBuf },
+}
+
+impl Home {
+    pub fn folder(&self) -> &Path {
+        match self {
+            Home::Own(folder) | Home::Added { folder, .. } => folder,
+        }
+    }
 }
 
 impl Account {
     /// How a person installs the program.
     pub fn install_hint(&self) -> &'static str {
-        self.harness.program().install_hint()
+        self.harness.adapter().install_hint()
     }
 
     /// Whether it is the one its harness uses outside workit.
     pub fn is_own(&self) -> bool {
-        self.home.is_own
+        matches!(self.home, Home::Own(_))
     }
 
     /// Signs a person in, as the harness has them do it.
     pub fn login(&self) -> Command {
-        self.command(self.harness.program().login())
+        self.command(self.harness.adapter().login())
     }
 
     /// Who is signed in, asked of the program; none if no one is.
     pub fn signed_in(&self) -> io::Result<Option<String>> {
-        let program = self.harness.program();
-        program.who(self.command(program.login_status()).output()?)
+        let adapter = self.harness.adapter();
+        adapter.who(self.command(adapter.login_status()).output()?)
+    }
+
+    /// Links it to the settings its harness's accounts share, those there
+    /// are.
+    pub(crate) fn share_settings(&self) -> io::Result<()> {
+        let Home::Added { folder, own } = &self.home else { return Ok(()) };
+        for shared in self.harness.adapter().shared_settings() {
+            let (original, link) = (own.join(shared), folder.join(shared));
+            if original.exists() && link.symlink_metadata().is_err() {
+                symlink(original, link)?;
+            }
+        }
+        Ok(())
     }
 
     /// The variables a run on this account needs, each set or taken away.
     pub(crate) fn environment(&self) -> Vec<(&'static str, Option<String>)> {
-        let program = self.harness.program();
-        let named = (!self.home.is_own).then(|| self.home.folder.display().to_string());
-        let variables = program.variables().iter().map(|&(variable, value)| (variable, Some(value.to_owned())));
-        [(program.home_variable(), named)].into_iter().chain(variables).collect()
+        let adapter = self.harness.adapter();
+        let named = (!self.is_own()).then(|| self.home.folder().display().to_string());
+        let variables = adapter.variables().iter().map(|&(variable, value)| (variable, Some(value.to_owned())));
+        [(adapter.home_variable(), named)].into_iter().chain(variables).collect()
     }
 
     fn command(&self, args: &[&str]) -> Command {

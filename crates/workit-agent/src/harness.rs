@@ -3,12 +3,12 @@ use std::str::FromStr;
 
 use workit_core::{AccountName, Refused, refused};
 
-use crate::Program;
+use crate::Adapter;
 use crate::claude::Claude;
 use crate::codex::Codex;
 
 /// A program that runs an agent on a model: Claude Code or Codex.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Harness {
     Claude,
     Codex,
@@ -26,7 +26,7 @@ impl Harness {
         self.to_string().parse().expect("a harness's name is an account's")
     }
 
-    pub(crate) fn program(self) -> &'static dyn Program {
+    pub(crate) fn adapter(self) -> &'static dyn Adapter {
         match self {
             Harness::Claude => &Claude,
             Harness::Codex => &Codex,

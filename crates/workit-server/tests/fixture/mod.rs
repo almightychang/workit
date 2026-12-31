@@ -10,7 +10,7 @@ use tempfile::TempDir;
 use jiff::civil::date;
 use workit_server::{Action, Ended, Event, Workit};
 use workit_core::{Agent, Project, ProjectId, SandboxId, Work, WorkId, Workspace};
-use workit_agent::Accounts;
+use workit_agent::AccountStore;
 use workit_server::store::Text;
 use workit_server::sandbox::Programs;
 
@@ -63,7 +63,7 @@ pub fn start_at(dir: &TempDir, home: PathBuf) -> Workit {
     }
     let user_home = user_home(dir);
     std::fs::create_dir_all(user_home.join(".claude")).unwrap();
-    let accounts = Accounts { user_home, folder: home.join("accounts"), programs: dir.path().into() };
+    let accounts = AccountStore { user_home, folder: home.join("accounts"), programs: dir.path().into() };
     let programs = Programs { shell: vec!["bash".into(), "--norc".into(), "--noprofile".into()], accounts };
     Workit::start(home, programs).unwrap()
 }

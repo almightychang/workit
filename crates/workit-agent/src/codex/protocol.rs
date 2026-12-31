@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use serde_json::{Value, json};
 use workit_core::SessionId;
 
-use crate::connection::{Cause, Event, Received, Outcome, Progress, Protocol};
+use crate::connection::{Cause, Effect, Event, Outcome, Progress, Protocol};
 
 pub struct AppServer {
     /// What starts or resumes the conversation.
@@ -58,34 +58,34 @@ impl AppServer {
     }
 
     /// The program answered a request.
-    fn response(&mut self, message: &Value) -> Received {
+    fn response(&mut self, message: &Value) -> Vec<Effect> {
         let failed = message.get("error").map(|error| text(&error["message"]));
         let purpose = message["id"].as_u64().and_then(|id| self.waiting.remove(&id));
         match (purpose, failed) {
-            (Some(Purpose::Initialize | Purpose::Open), Some(why)) => Received { opened: Some(Err(why)), ..Received::default() },
+            (Some(Purpose::Initialize | Purpose::Open), Some(why)) => vec![Effect::Opened(Err(why))],
             (Some(Purpose::Open), None) => match message["result"]["thread"]["id"].as_str() {
                 Some(thread) => {
                     self.session = Some(thread.into());
-                    Received { opened: Some(Ok(thread.into())), ..Received::default() }
+                    vec![Effect::Opened(Ok(thread.into()))]
                 }
-                None => Received { opened: Some(Err("Codex named no conversation".into())), ..Received::default() },
+                None => vec![Effect::Opened(Err("Codex named no conversation".into()))],
             },
             (Some(Purpose::Turn), Some(message)) => {
                 self.turn = Turn::None;
-                Event::TurnEnded(Outcome::Failed { cause: Cause::Other, message }).into()
+                vec![Effect::Emit(Event::TurnEnded(Outcome::Failed { cause: Cause::Other, message }))]
             }
-            _ => Received::default(),
+            _ => Vec::new(),
         }
     }
 
     /// The turn has its id, by which it is interrupted.
-    fn turn_started(&mut self, turn: String) -> Received {
+    fn turn_started(&mut self, turn: String) -> Vec<Effect> {
         let interrupt = matches!(self.turn, Turn::Asked { interrupt: true });
         self.turn = Turn::Running(turn);
-        Received { replies: if interrupt { self.interrupt() } else { Vec::new() }, ..Received::default() }
+        if interrupt { self.interrupt().into_iter().map(Effect::Send).collect() } else { Vec::new() }
     }
 
-    fn request_received(&mut self, method: &str, message: &Value) -> Received {
+    fn request_received(&mut self, method: &str, message: &Value) -> Vec<Effect> {
         let params = &message["params"];
         let (question, permissions) = match method {
             "item/commandExecution/requestApproval" => (text(&params["command"]), None),
@@ -93,12 +93,12 @@ impl AppServer {
             "item/permissions/requestApproval" => (params["reason"].as_str().unwrap_or("more permissions").to_owned(), Some(params["permissions"].clone())),
             _ => {
                 let refusal = json!({"id": message["id"], "error": {"code": -32601, "message": "workit does not do this"}});
-                return Received { replies: vec![refusal], ..Received::default() };
+                return vec![Effect::Send(refusal)];
             }
         };
         let id = message["id"].to_string();
         self.asked.insert(id.clone(), Question { request: message["id"].clone(), permissions });
-        Event::Ask { id, question }.into()
+        vec![Effect::Emit(Event::Ask { id, question })]
     }
 }
 
@@ -143,28 +143,28 @@ impl Protocol for AppServer {
 
     /// A subagent's text and tools are left out; its questions are the
     /// person's to answer.
-    fn receive(&mut self, message: &Value) -> Received {
+    fn receive(&mut self, message: &Value) -> Vec<Effect> {
         let Some(method) = message["method"].as_str() else { return self.response(message) };
         if message.get("id").is_some() {
             return self.request_received(method, message);
         }
         let params = &message["params"];
         if self.session.as_ref().is_none_or(|session| params["threadId"] != session.to_string()) {
-            return Received::default();
+            return Vec::new();
         }
         match method {
             "turn/started" => self.turn_started(text(&params["turn"]["id"])),
-            "item/agentMessage/delta" => Event::Text { id: text(&params["itemId"]), delta: text(&params["delta"]) }.into(),
+            "item/agentMessage/delta" => vec![Effect::Emit(Event::Text { id: text(&params["itemId"]), delta: text(&params["delta"]) })],
             "item/started" | "item/completed" => match title(&params["item"]) {
-                Some(title) => Event::Tool { id: text(&params["item"]["id"]), title, state: state(method, &params["item"]["status"]) }.into(),
-                None => Received::default(),
+                Some(title) => vec![Effect::Emit(Event::Tool { id: text(&params["item"]["id"]), title, state: state(method, &params["item"]["status"]) })],
+                None => Vec::new(),
             },
             "turn/completed" => {
                 self.turn = Turn::None;
                 self.asked.clear();
-                Event::TurnEnded(outcome(&params["turn"])).into()
+                vec![Effect::Emit(Event::TurnEnded(outcome(&params["turn"])))]
             }
-            _ => Received::default(),
+            _ => Vec::new(),
         }
     }
 }

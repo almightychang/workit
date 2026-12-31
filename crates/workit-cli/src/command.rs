@@ -9,7 +9,7 @@ use std::path::Path;
 
 use clap::{Parser, Subcommand};
 use jiff::Timestamp;
-use workit_agent::{Accounts, Harness};
+use workit_agent::{AccountStore, Harness};
 use workit_core::document::Reference;
 use workit_core::{AccountName, ProjectName, SandboxId, Status, WorkId};
 use workit_protocol::{Ask, Edit, Link, Place, Project, Reply};
@@ -187,7 +187,7 @@ macro_rules! answer {
 }
 
 /// Carries out the command line and returns its exit code.
-pub fn run(home: &Path, accounts: &Accounts, args: Vec<String>) -> Result<u8, Box<dyn Error>> {
+pub fn run(home: &Path, accounts: &AccountStore, args: Vec<String>) -> Result<u8, Box<dyn Error>> {
     match Command::try_parse_from(iter::once(BIN.to_owned()).chain(args)) {
         Ok(command) => {
             let mut out = Vec::new();
@@ -203,7 +203,7 @@ pub fn run(home: &Path, accounts: &Accounts, args: Vec<String>) -> Result<u8, Bo
     }
 }
 
-fn execute(command: Command, accounts: &Accounts, ask: impl FnOnce(Ask) -> io::Result<Reply>, out: &mut Vec<u8>) -> Result<(), Box<dyn Error>> {
+fn execute(command: Command, accounts: &AccountStore, ask: impl FnOnce(Ask) -> io::Result<Reply>, out: &mut Vec<u8>) -> Result<(), Box<dyn Error>> {
     match command {
         Command::Project(ProjectCommand::Add { name, url }) => {
             done(ask(Ask::AddProject(Project { name: name.to_string(), url: absolute(url)? }))?)?;

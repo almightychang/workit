@@ -3,7 +3,6 @@
 //! program has JSON messages of its own; a `Protocol` converts them to and
 //! from these types and does no IO, so what passed once can be played again.
 
-use std::collections::VecDeque;
 use std::io::{self, BufRead, BufReader, Write};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 use std::sync::mpsc::{self, Receiver, Sender};
@@ -55,30 +54,23 @@ pub enum Cause {
 }
 
 /// One program's messages: those that make each request, and what each one
-/// it sends means.
+/// it sends calls for.
 pub(crate) trait Protocol: Send {
     /// What opens the conversation, before the first `send`.
     fn open(&mut self) -> Vec<Value>;
     fn send(&mut self, text: &str) -> Vec<Value>;
     fn answer(&mut self, question: &str, allow: bool) -> Vec<Value>;
     fn interrupt(&mut self) -> Vec<Value>;
-    fn receive(&mut self, message: &Value) -> Received;
+    fn receive(&mut self, message: &Value) -> Vec<Effect>;
 }
 
-/// What a message meant.
-#[derive(Default)]
-pub(crate) struct Received {
-    /// The conversation is open, or why it cannot be.
-    pub opened: Option<Result<SessionId, String>>,
-    pub events: Vec<Event>,
-    /// What to send back at once.
-    pub replies: Vec<Value>,
-}
-
-impl From<Event> for Received {
-    fn from(event: Event) -> Received {
-        Received { events: vec![event], ..Received::default() }
-    }
+/// What is to be done about a message.
+pub(crate) enum Effect {
+    /// The conversation is open, or cannot be, and why.
+    Opened(Result<SessionId, String>),
+    Emit(Event),
+    /// Sent back to the program at once.
+    Send(Value),
 }
 
 /// Opens a connection: the words that run the agent's program, and its
@@ -98,12 +90,12 @@ impl Connector {
         let mut program = command.stdin(Stdio::piped()).stdout(Stdio::piped()).spawn()?;
         let input = program.stdin.take().expect("its stdin is piped");
         let mut output = Output { lines: BufReader::new(program.stdout.take().expect("its stdout is piped")).lines() };
-        let mut channel = Channel { protocol: self.protocol, input: Some(input), in_turn: false };
-        let mut connection = match channel.open(&mut output) {
+        let mut client = Client { protocol: self.protocol, input: Some(input), in_turn: false };
+        let mut connection = match client.open(&mut output) {
             Ok((session, early)) => {
-                let channel = Arc::new(Mutex::new(channel));
-                let ended = forward(Arc::clone(&channel), output, early, events);
-                Connection { session, channel, ended, program }
+                let client = Arc::new(Mutex::new(client));
+                let ended = forward(Arc::clone(&client), output, early, events);
+                Connection { session, client, ended, program }
             }
             Err(error) => {
                 end(&mut program);
@@ -121,7 +113,7 @@ impl Connector {
 pub struct Connection {
     /// The conversation's id, by which it is resumed.
     pub session: SessionId,
-    channel: Arc<Mutex<Channel>>,
+    client: Arc<Mutex<Client>>,
     /// Closes once the program wrote its last.
     ended: Receiver<()>,
     program: Child,
@@ -129,34 +121,34 @@ pub struct Connection {
 
 impl Connection {
     pub fn send(&mut self, text: &str) -> io::Result<()> {
-        let mut channel = self.channel();
-        channel.in_turn = true;
-        let messages = channel.protocol.send(text);
-        channel.write(messages)
+        let mut client = self.client();
+        client.in_turn = true;
+        let messages = client.protocol.send(text);
+        client.write(messages)
     }
 
     /// Allows what an `Ask` asks, or not.
     pub fn answer(&mut self, question: &str, allow: bool) -> io::Result<()> {
-        let mut channel = self.channel();
-        let messages = channel.protocol.answer(question, allow);
-        channel.write(messages)
+        let mut client = self.client();
+        let messages = client.protocol.answer(question, allow);
+        client.write(messages)
     }
 
     /// Has the agent leave off what it does; its turn ends soon after.
     pub fn interrupt(&mut self) -> io::Result<()> {
-        let mut channel = self.channel();
-        let messages = channel.protocol.interrupt();
-        channel.write(messages)
+        let mut client = self.client();
+        let messages = client.protocol.interrupt();
+        client.write(messages)
     }
 
-    fn channel(&self) -> std::sync::MutexGuard<'_, Channel> {
-        self.channel.lock().expect("no one panics holding the channel")
+    fn client(&self) -> std::sync::MutexGuard<'_, Client> {
+        self.client.lock().expect("no one panics holding the client")
     }
 }
 
 impl Drop for Connection {
     fn drop(&mut self) {
-        self.channel().input = None;
+        self.client().input = None;
         let _ = self.ended.recv_timeout(GRACE);
         end(&mut self.program);
     }
@@ -167,25 +159,23 @@ fn end(program: &mut Child) {
     let _ = program.wait();
 }
 
-/// The program's input, and the state of the messages exchanged so far.
-struct Channel {
+/// workit's side of the protocol: its state, and the program's input.
+struct Client {
     protocol: Box<dyn Protocol>,
     /// None once closed.
     input: Option<ChildStdin>,
     in_turn: bool,
 }
 
-impl Channel {
+impl Client {
     /// Opens the conversation, and returns its id and what the agent did
     /// meanwhile.
-    fn open(&mut self, output: &mut Output) -> io::Result<(SessionId, VecDeque<Event>)> {
+    fn open(&mut self, output: &mut Output) -> io::Result<(SessionId, Vec<Event>)> {
         let messages = self.protocol.open();
         self.write(messages)?;
-        let mut early = VecDeque::new();
+        let mut early = Vec::new();
         for message in output {
-            let received = self.receive(&message)?;
-            early.extend(received.events);
-            match received.opened {
+            match self.receive(&message, |event| early.push(event))? {
                 Some(Ok(session)) => return Ok((session, early)),
                 Some(Err(why)) => return Err(io::Error::other(why)),
                 None => {}
@@ -198,13 +188,21 @@ impl Channel {
         Err(io::Error::other(error.unwrap_or_else(|| "the agent program ended before the conversation opened".into())))
     }
 
-    fn receive(&mut self, message: &Value) -> io::Result<Received> {
-        let mut received = self.protocol.receive(message);
-        self.write(std::mem::take(&mut received.replies))?;
-        if received.events.iter().any(|event| matches!(event, Event::TurnEnded(_))) {
-            self.in_turn = false;
+    /// Does what the message calls for, and returns whether the conversation
+    /// opened, if it says.
+    fn receive(&mut self, message: &Value, mut emit: impl FnMut(Event)) -> io::Result<Option<Result<SessionId, String>>> {
+        let mut opened = None;
+        for effect in self.protocol.receive(message) {
+            match effect {
+                Effect::Opened(result) => opened = Some(result),
+                Effect::Send(reply) => self.write(vec![reply])?,
+                Effect::Emit(event) => {
+                    self.in_turn &= !matches!(event, Event::TurnEnded(_));
+                    emit(event);
+                }
+            }
         }
-        Ok(received)
+        Ok(opened)
     }
 
     fn write(&mut self, messages: Vec<Value>) -> io::Result<()> {
@@ -234,19 +232,18 @@ impl Iterator for Output {
 
 /// Forwards what the agent does until its program ends, which ends the turn
 /// it was in. What it returns closes then.
-fn forward(channel: Arc<Mutex<Channel>>, output: Output, early: VecDeque<Event>, events: Sender<Event>) -> Receiver<()> {
+fn forward(client: Arc<Mutex<Client>>, output: Output, early: Vec<Event>, events: Sender<Event>) -> Receiver<()> {
     let (reading, ended) = mpsc::channel();
     thread::spawn(move || {
         let _reading: Sender<()> = reading;
         let send = |event| events.send(event).unwrap_or(());
         early.into_iter().for_each(send);
         for message in output {
-            match channel.lock().expect("no one panics holding the channel").receive(&message) {
-                Ok(received) => received.events.into_iter().for_each(send),
-                Err(_) => break,
+            if client.lock().expect("no one panics holding the client").receive(&message, send).is_err() {
+                break;
             }
         }
-        if channel.lock().expect("no one panics holding the channel").in_turn {
+        if client.lock().expect("no one panics holding the client").in_turn {
             send(Event::TurnEnded(Outcome::Failed { cause: Cause::Other, message: "the agent program ended".into() }));
         }
     });
@@ -277,11 +274,11 @@ mod tests {
         fn interrupt(&mut self) -> Vec<Value> {
             Vec::new()
         }
-        fn receive(&mut self, message: &Value) -> Received {
+        fn receive(&mut self, message: &Value) -> Vec<Effect> {
             match message.as_str() {
-                Some("opened") => Received { opened: Some(Ok("the-session".into())), ..Received::default() },
-                Some(text) => Event::Text { id: "1".into(), delta: text.into() }.into(),
-                None => Received::default(),
+                Some("opened") => vec![Effect::Opened(Ok("the-session".into()))],
+                Some(text) => vec![Effect::Emit(Event::Text { id: "1".into(), delta: text.into() })],
+                None => Vec::new(),
             }
         }
     }

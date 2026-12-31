@@ -13,8 +13,7 @@ use serde_json::Value;
 use workit_core::{Refused, SessionId};
 
 use crate::account::Home;
-use crate::reach::Reach;
-use crate::{Access, Account, Agent, Connector, Opening, Program};
+use crate::{Account, Adapter, Agent, Connector, Opening};
 
 pub(crate) mod protocol;
 
@@ -29,8 +28,10 @@ impl Claude {
     /// Claude Code's config: in its folder when it is given one, and
     /// beside its own.
     fn config(home: &Home) -> PathBuf {
-        let folder = &home.folder;
-        if home.is_own { folder.with_file_name(CONFIG) } else { folder.join(CONFIG) }
+        match home {
+            Home::Own(folder) => folder.with_file_name(CONFIG),
+            Home::Added { folder, .. } => folder.join(CONFIG),
+        }
     }
 
     /// Changes the config and keeps the rest of it, as Claude Code does it.
@@ -55,7 +56,7 @@ impl Claude {
     }
 }
 
-impl Program for Claude {
+impl Adapter for Claude {
     fn install_hint(&self) -> &'static str {
         "install Claude Code: npm install -g @anthropic-ai/claude-code"
     }
@@ -91,8 +92,10 @@ impl Program for Claude {
     }
 
     fn writes(&self, home: &Home) -> Vec<PathBuf> {
-        let folder = home.folder.clone();
-        if home.is_own { vec![folder, Self::config(home)] } else { vec![folder] }
+        match home {
+            Home::Own(folder) => vec![folder.clone(), Self::config(home)],
+            Home::Added { folder, .. } => vec![folder.clone()],
+        }
     }
 
     /// Without it, the first run stops to ask for a theme.
@@ -105,15 +108,14 @@ impl Program for Claude {
         Self::configure(home, |config| config["projects"][repository]["hasTrustDialogAccepted"] = true.into())
     }
 
-    fn agent(&self, account: Account, session: SessionId, reach: Reach) -> Box<dyn Agent> {
-        Box::new(ClaudeAgent { account, session, reach })
+    fn agent(&self, account: Account, session: SessionId) -> Box<dyn Agent> {
+        Box::new(ClaudeAgent { account, session })
     }
 }
 
 struct ClaudeAgent {
     account: Account,
     session: SessionId,
-    reach: Reach,
 }
 
 impl ClaudeAgent {
@@ -121,7 +123,7 @@ impl ClaudeAgent {
     /// none until a message is sent, and resuming one it never saved fails.
     fn is_saved(&self, folder: &str) -> bool {
         let folder: String = folder.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect();
-        self.account.home.folder.join("projects").join(folder).join(format!("{}.jsonl", self.session)).exists()
+        self.account.home.folder().join("projects").join(folder).join(format!("{}.jsonl", self.session)).exists()
     }
 
     /// The words that run Claude Code on the conversation, with a screen or
@@ -135,14 +137,6 @@ impl ClaudeAgent {
 }
 
 impl Agent for ClaudeAgent {
-    fn prepare(&self, repository: &str) -> io::Result<()> {
-        self.reach.prepare(repository)
-    }
-
-    fn access(&self) -> Access {
-        self.reach.access()
-    }
-
     fn interactive_command(&self, opening: &Opening) -> Result<Vec<String>, Refused> {
         let (words, first) = self.words(opening);
         Ok(words.into_iter().chain(first).collect())
@@ -190,7 +184,7 @@ mod tests {
     use std::path::Path;
 
     fn own(home: &Path) -> Home {
-        Home { folder: home.join(".claude"), is_own: true }
+        Home::Own(home.join(".claude"))
     }
 
     #[test]
@@ -212,7 +206,7 @@ mod tests {
     #[test]
     fn an_account_apart_keeps_its_config_in_its_folder() {
         let folder = tempfile::tempdir().unwrap();
-        let apart = Home { folder: folder.path().into(), is_own: false };
+        let apart = Home::Added { folder: folder.path().into(), own: "/own".into() };
         Claude.prepare(&apart).unwrap();
         Claude.trust(&apart, "/r").unwrap();
         let json: Value = serde_json::from_str(&fs::read_to_string(folder.path().join(".claude.json")).unwrap()).unwrap();
@@ -223,7 +217,7 @@ mod tests {
     fn a_conversation_goes_on_once_claude_saved_it_and_begins_before() {
         let home = tempfile::tempdir().unwrap();
         let account = Account { name: "claude".parse().unwrap(), harness: crate::Harness::Claude, program: "claude".into(), home: own(home.path()) };
-        let agent = Claude.agent(account, "s".into(), Reach { accounts: Vec::new(), own: Vec::new() });
+        let agent = Claude.agent(account, "s".into());
         let opening = Opening { folder: "/a/.b/w1", guide: "guide", first: None, greeting: Some("hello") };
         let words = |how: &str| ["claude", "--permission-mode", "auto", how, "s", "--append-system-prompt", "guide"].map(str::to_owned).to_vec();
         assert_eq!(agent.interactive_command(&opening).unwrap(), [words("--session-id"), vec!["hello".into()]].concat());

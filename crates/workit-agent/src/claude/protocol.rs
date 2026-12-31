@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use serde_json::{Value, json};
 use workit_core::SessionId;
 
-use crate::connection::{Cause, Event, Received, Outcome, Progress, Protocol};
+use crate::connection::{Cause, Effect, Event, Outcome, Progress, Protocol};
 
 pub struct StreamJson {
     session: SessionId,
@@ -34,20 +34,20 @@ impl StreamJson {
         vec![json!({"type": "control_request", "request_id": format!("workit-{}", self.requests), "request": {"subtype": subtype}})]
     }
 
-    fn stream_event(&mut self, event: &Value) -> Received {
+    fn stream_event(&mut self, event: &Value) -> Vec<Effect> {
         match event["type"].as_str() {
             Some("message_start") => {
                 self.message = text(&event["message"]["id"]);
-                Received::default()
+                Vec::new()
             }
             Some("content_block_delta") if event["delta"]["type"] == "text_delta" => {
-                Event::Text { id: format!("{}/{}", self.message, event["index"]), delta: text(&event["delta"]["text"]) }.into()
+                vec![Effect::Emit(Event::Text { id: format!("{}/{}", self.message, event["index"]), delta: text(&event["delta"]["text"]) })]
             }
-            _ => Received::default(),
+            _ => Vec::new(),
         }
     }
 
-    fn tools(&mut self, content: &Value) -> Received {
+    fn tools(&mut self, content: &Value) -> Vec<Effect> {
         let blocks = content.as_array().into_iter().flatten();
         let events = blocks.filter_map(|block| match block["type"].as_str()? {
             "tool_use" => {
@@ -62,17 +62,17 @@ impl StreamJson {
             }
             _ => None,
         });
-        Received { events: events.collect(), ..Received::default() }
+        events.map(Effect::Emit).collect()
     }
 
-    fn control_request(&mut self, message: &Value) -> Received {
+    fn control_request(&mut self, message: &Value) -> Vec<Effect> {
         let (id, request) = (text(&message["request_id"]), &message["request"]);
         if request["subtype"] != "can_use_tool" {
             let refusal = json!({"subtype": "error", "request_id": id, "error": "workit does not do this"});
-            return Received { replies: vec![json!({"type": "control_response", "response": refusal})], ..Received::default() };
+            return vec![Effect::Send(json!({"type": "control_response", "response": refusal}))];
         }
         self.asked.insert(id.clone(), request["input"].clone());
-        Event::Ask { id, question: title(&request["tool_name"], &request["input"]) }.into()
+        vec![Effect::Emit(Event::Ask { id, question: title(&request["tool_name"], &request["input"]) })]
     }
 
     fn outcome(&self, result: &Value) -> Outcome {
@@ -118,13 +118,13 @@ impl Protocol for StreamJson {
 
     /// A subagent's text and tools are left out; its questions are the
     /// person's to answer.
-    fn receive(&mut self, message: &Value) -> Received {
+    fn receive(&mut self, message: &Value) -> Vec<Effect> {
         let is_own = message["parent_tool_use_id"].is_null();
         match message["type"].as_str() {
             Some("control_response") if message["response"]["request_id"] == OPENING => {
                 let response = &message["response"];
                 let opened = if response["subtype"] == "success" { Ok(self.session.clone()) } else { Err(text(&response["error"])) };
-                Received { opened: Some(opened), ..Received::default() }
+                vec![Effect::Opened(opened)]
             }
             Some("stream_event") if is_own => self.stream_event(&message["event"]),
             Some("assistant") if is_own => {
@@ -135,14 +135,14 @@ impl Protocol for StreamJson {
             Some("control_request") => self.control_request(message),
             Some("control_cancel_request") => {
                 self.asked.remove(&text(&message["request_id"]));
-                Received::default()
+                Vec::new()
             }
             Some("result") => {
                 let outcome = self.outcome(message);
                 self.asked.clear();
-                Event::TurnEnded(outcome).into()
+                vec![Effect::Emit(Event::TurnEnded(outcome))]
             }
-            _ => Received::default(),
+            _ => Vec::new(),
         }
     }
 }

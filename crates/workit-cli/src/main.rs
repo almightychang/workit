@@ -10,7 +10,7 @@ mod markdown;
 mod query;
 mod tui;
 
-use workit_agent::Accounts;
+use workit_agent::AccountStore;
 use workit_server::sandbox::Programs;
 
 const SERVER: &str = "server";
@@ -30,7 +30,7 @@ fn main() -> ExitCode {
         } else if args.is_empty() {
             Ok(tui::run(&home)?)
         } else {
-            Ok(command::run(&home, &accounts(&home)?, args)?)
+            Ok(command::run(&home, &account_store(&home)?, args)?)
         }
     });
     match outcome {
@@ -55,16 +55,16 @@ fn home() -> Result<PathBuf, Box<dyn Error>> {
     Ok(data.join("workit"))
 }
 
-/// The accounts on this machine, those workit keeps in its folder and each
+/// Where this machine's accounts are kept: workit's folder, and each
 /// program's own.
-fn accounts(home: &Path) -> Result<Accounts, Box<dyn Error>> {
+fn account_store(home: &Path) -> Result<AccountStore, Box<dyn Error>> {
     let user_home = env::home_dir().ok_or("no home directory")?;
-    Ok(Accounts { user_home, folder: home.join("accounts"), programs: PathBuf::new() })
+    Ok(AccountStore { user_home, folder: home.join("accounts"), programs: PathBuf::new() })
 }
 
 /// Runs the server, which answers every client.
 fn serve(home: PathBuf) -> Result<(), Box<dyn Error>> {
     let shell = env::var("SHELL").unwrap_or_else(|_| "/bin/sh".into());
-    let programs = Programs { shell: vec![shell], accounts: accounts(&home)? };
+    let programs = Programs { shell: vec![shell], accounts: account_store(&home)? };
     Ok(workit_server::serve(home, programs)?)
 }

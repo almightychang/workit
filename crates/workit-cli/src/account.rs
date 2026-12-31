@@ -7,21 +7,21 @@ use std::fmt::Write as _;
 use std::io::Write;
 use std::{env, thread};
 
-use workit_agent::{Account, Accounts, Harness};
+use workit_agent::{Account, AccountStore, Harness};
 use workit_core::AccountName;
 
 use crate::BIN;
 
 /// Has the account's program sign a person in, the account added to the
 /// harness if one is given.
-pub fn login(accounts: &Accounts, harness: Option<Harness>, name: &AccountName, out: &mut Vec<u8>) -> Result<(), Box<dyn Error>> {
+pub fn login(store: &AccountStore, harness: Option<Harness>, name: &AccountName, out: &mut Vec<u8>) -> Result<(), Box<dyn Error>> {
     if env::var_os("WORKIT_SANDBOX").is_some() {
         return Err("sign in from outside the sandbox, which cannot add an account".into());
     }
     if let Some(harness) = harness {
-        accounts.add(harness, name)?;
+        store.add(harness, name)?;
     }
-    let account = accounts.find(name)?;
+    let account = store.read().find(name)?.clone();
     let signed = account.login().status().map_err(|error| format!("{}: {error}; {}", account.program, account.install_hint()))?;
     if !signed.success() {
         return Err(format!("{} did not sign in to {name}", account.program).into());
@@ -32,7 +32,8 @@ pub fn login(accounts: &Accounts, harness: Option<Harness>, name: &AccountName, 
 
 /// Who is signed in to each account of the programs installed here, a line
 /// each. Every program is asked at once, since each takes a while to start.
-pub fn report(accounts: &Accounts) -> String {
+pub fn report(store: &AccountStore) -> String {
+    let accounts = store.read();
     let all = accounts.all();
     let lines = thread::scope(|scope| {
         let asked: Vec<_> = all.iter().map(|account| scope.spawn(move || line(account))).collect();

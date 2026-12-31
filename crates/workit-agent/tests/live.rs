@@ -13,7 +13,7 @@ use std::sync::mpsc::{self, Receiver};
 
 use person::{ALLOWS, ASKS_BACK, GREETS, GUIDE, INTERRUPTS, REFUSES, Turn, failure, text};
 use tempfile::TempDir;
-use workit_agent::{Access, Accounts, Cause, Connection, Event, Harness, Opening, Outcome};
+use workit_agent::{Access, AccountStore, Cause, Connection, Event, Harness, Opening, Outcome};
 use workit_core::{AccountName, Agent, SessionId};
 
 /// Runs a program, and records in `$1` what passes. The person answers
@@ -32,15 +32,15 @@ fn workdir() -> TempDir {
     tempfile::tempdir_in(std::env::var_os("CARGO_TARGET_DIR").unwrap_or("/var/tmp".into())).unwrap()
 }
 
-fn accounts(folder: &Path) -> Accounts {
-    Accounts { user_home: std::env::home_dir().unwrap(), folder: folder.into(), programs: PathBuf::new() }
+fn store(folder: &Path) -> AccountStore {
+    AccountStore { user_home: std::env::home_dir().unwrap(), folder: folder.into(), programs: PathBuf::new() }
 }
 
 /// The program that `words` run, given what its sandbox would.
 fn program(words: &[&str], access: Access, folder: &Path) -> Command {
     let mut command = Command::new(words[0]);
     command.args(&words[1..]).current_dir(folder);
-    for (variable, value) in access.environment {
+    for (variable, value) in access.environment() {
         match value {
             Some(value) => command.env(variable, value),
             None => command.env_remove(variable),
@@ -51,14 +51,15 @@ fn program(words: &[&str], access: Access, folder: &Path) -> Command {
 
 /// The conversation with the account's agent in `folder`, recorded as `name`.
 fn open(account: &AccountName, folder: &Path, session: &SessionId, more: &[&str], name: &str) -> (Connection, Receiver<Event>) {
-    let accounts = accounts(folder);
-    let agent = accounts.agent(&Agent { account: account.clone(), session: session.clone(), is_running: true }).unwrap();
+    let accounts = store(folder).read();
+    let record = Agent { account: account.clone(), session: session.clone(), is_running: true };
+    let agent = accounts.agent(&record).unwrap();
     let connector = agent.connector(&Opening { folder: folder.to_str().unwrap(), guide: GUIDE, first: None, greeting: None }, &[]);
     let recordings = std::env::var_os("RECORDINGS").map_or_else(|| folder.to_owned(), PathBuf::from);
     let recording = recordings.join(format!("{name}.jsonl"));
     let recorded = ["sh", "-c", RECORDED, "sh", recording.to_str().unwrap()];
     let words: Vec<&str> = recorded.into_iter().chain(connector.command_line.iter().map(String::as_str)).chain(more.iter().copied()).collect();
-    let command = program(&words, agent.access(), folder);
+    let command = program(&words, accounts.access(Some(&record)).unwrap(), folder);
     let (sender, events) = mpsc::channel();
     (connector.connect(command, sender).unwrap(), events)
 }
@@ -102,7 +103,7 @@ fn codex_holds_a_whole_conversation() {
 fn signed_out(harness: Harness, more: &[&str], name: &str) -> Cause {
     let dir = workdir();
     let account = "empty".parse().unwrap();
-    accounts(dir.path()).add(harness, &account).unwrap();
+    store(dir.path()).add(harness, &account).unwrap();
     let (mut connection, events) = open(&account, dir.path(), &SessionId::new(), more, name);
     failure(&person::hold(&GREETS, &mut connection, &events))
 }
@@ -158,11 +159,12 @@ fn codex_commits_in_a_workspace_by_itself() {
     let folders = git(&workspace, &["rev-parse", "--path-format=absolute", "--git-dir", "--git-common-dir"]);
 
     let record = Agent { account: Harness::Codex.own_account(), session: SessionId::new(), is_running: true };
-    let agent = accounts(dir.path()).agent(&record).unwrap();
+    let accounts = store(dir.path()).read();
+    let agent = accounts.agent(&record).unwrap();
     let opening = Opening { folder: workspace.to_str().unwrap(), guide: GUIDE, first: None, greeting: None };
     let connector = agent.connector(&opening, &folders.lines().collect::<Vec<_>>());
     let words: Vec<&str> = connector.command_line.iter().map(String::as_str).chain(SMALL_CODEX).collect();
-    let command = program(&words, agent.access(), &workspace);
+    let command = program(&words, accounts.access(Some(&record)).unwrap(), &workspace);
     let (sender, events) = mpsc::channel();
     let mut connection = connector.connect(command, sender).unwrap();
     let commits = Turn { says: "Run exactly `git -c user.name=t -c user.email=t@t commit --allow-empty -m made` once.", allows: false, interrupts: false };

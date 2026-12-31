@@ -11,7 +11,7 @@ use portable_pty::CommandBuilder;
 
 use crate::Error;
 use crate::event::{Ended, Event};
-use workit_agent::{Access, Accounts};
+use workit_agent::{Access, AccountStore};
 use workit_core::SandboxId;
 use crate::terminal::{Handle, Terminal};
 use crate::usage;
@@ -19,7 +19,7 @@ use crate::usage;
 /// What sandboxes run: a person's shell, or an agent on an account.
 pub struct Programs {
     pub shell: Vec<String>,
-    pub accounts: Accounts,
+    pub accounts: AccountStore,
 }
 
 /// What a sandbox may write: its folder, a Work's workspace or the Desk's;
@@ -149,14 +149,14 @@ fn bwrap(sandbox: &SandboxId, mounts: &Mounts, access: &Access, program: &[Strin
     if let Some(git) = git {
         command.args(["--bind", git, git]);
     }
-    for path in &access.writes {
+    for path in &access.writes() {
         command.args([OsStr::new("--bind-try"), path.as_os_str(), path.as_os_str()]);
     }
     command.args(["--chdir", workspace]);
     command.args(["--setenv", "WORKIT_SANDBOX", &sandbox.to_string()]);
     command.args(["--setenv", "PATH", &path_with_workit()]);
     command.args(["--setenv", "CARGO_TARGET_DIR", &format!("{workspace}/target")]);
-    for (variable, value) in &access.environment {
+    for (variable, value) in &access.environment() {
         match value {
             Some(value) => command.args(["--setenv", variable, value]),
             None => command.args(["--unsetenv", variable]),

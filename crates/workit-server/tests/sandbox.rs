@@ -13,7 +13,7 @@ use tempfile::TempDir;
 use workit_protocol::{Event, ImageKind, Input, Key, KeyCode, KeyModifiers, Line, Mouse, MouseAction, MouseButton, View};
 use workit_server::{Ended, Workit};
 use workit_server::status::Status;
-use workit_agent::{Accounts, Harness};
+use workit_agent::{AccountStore, Harness};
 use workit_core::{AccountName, Fresh, SandboxId, SessionId, WorkId, desk};
 use workit_server::Action;
 
@@ -276,7 +276,7 @@ fn a_restarted_server_resumes_the_agents_that_were_running_each_in_its_own_sandb
 
 /// An account a person added, as `workit login` leaves it before they sign in.
 fn added(dir: &TempDir, account: &str) -> AccountName {
-    let accounts = Accounts { user_home: user_home(dir), folder: dir.path().join("home/accounts"), programs: dir.path().into() };
+    let accounts = AccountStore { user_home: user_home(dir), folder: dir.path().join("home/accounts"), programs: dir.path().into() };
     let account = account.parse().unwrap();
     std::fs::create_dir_all(user_home(dir).join(".claude")).unwrap();
     std::fs::write(user_home(dir).join(".claude/settings.json"), "shared").unwrap();

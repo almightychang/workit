@@ -163,7 +163,7 @@ fn try_answer(workit: &mut Workit, caller: Option<SandboxId>, ask: Ask) -> Resul
         Ask::WriteDocument { document, text } => workit.write_document(actor(caller), document, text).map(done),
         Ask::DeleteDocument(document) => workit.delete_document(actor(caller), document).map(done),
         Ask::Me => workit.place(caller).map(Reply::Place),
-        Ask::Doctor => Ok(Reply::Needs(doctor::examine(workit.accounts()))),
+        Ask::Doctor => Ok(Reply::Needs(doctor::examine(&workit.accounts().read()))),
         Ask::Poke { sandbox, message } => workit.pass_on(caller, &sandbox, &message).map(done),
         Ask::Launch { work, account } => workit.launch(work, account).map(opened),
         Ask::LaunchDesk => workit.launch_desk().map(opened),

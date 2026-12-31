@@ -3,37 +3,30 @@
 //! outside this crate goes by which harness it is, but the usage limits,
 //! read for Claude alone.
 
+mod access;
 mod account;
 mod accounts;
 mod claude;
 mod codex;
 mod connection;
 mod harness;
-mod reach;
-mod roster;
+mod store;
 
 use std::io;
 use std::path::PathBuf;
 use std::process::Output;
 
+pub use access::Access;
 pub use account::Account;
 pub use accounts::Accounts;
 pub use connection::{Cause, Connection, Connector, Event, Outcome, Progress};
 pub use harness::Harness;
-pub use reach::Access;
+pub use store::AccountStore;
 use account::Home;
-use reach::Reach;
 use workit_core::{Refused, SessionId};
 
 /// An agent, to run on its account with its conversation.
 pub trait Agent {
-    /// Makes its account ready for work in the repository, which the person
-    /// trusts.
-    fn prepare(&self, repository: &str) -> io::Result<()>;
-
-    /// What its sandbox is to give it.
-    fn access(&self) -> Access;
-
     /// The words that run it for a person to watch and type to, refused
     /// where workit cannot show it.
     fn interactive_command(&self, opening: &Opening) -> Result<Vec<String>, Refused>;
@@ -65,7 +58,7 @@ impl<'a> Opening<'a> {
 
 /// What workit knows of a harness's program, and how it keeps an account's
 /// files.
-trait Program {
+trait Adapter {
     fn install_hint(&self) -> &'static str;
 
     /// Its own home, in the person's.
@@ -93,7 +86,7 @@ trait Program {
 
     /// What the program keeps, all of it to write.
     fn writes(&self, home: &Home) -> Vec<PathBuf> {
-        vec![home.folder.clone()]
+        vec![home.folder().to_owned()]
     }
 
     /// Makes a new account's files ready, so the program's first run on it
@@ -108,5 +101,5 @@ trait Program {
         Ok(())
     }
 
-    fn agent(&self, account: Account, session: SessionId, reach: Reach) -> Box<dyn Agent>;
+    fn agent(&self, account: Account, session: SessionId) -> Box<dyn Agent>;
 }

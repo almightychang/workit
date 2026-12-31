@@ -8,14 +8,13 @@ use std::process::Output;
 use serde_json::json;
 use workit_core::{Refused, SessionId, refused};
 
-use crate::reach::Reach;
-use crate::{Access, Account, Agent, Connector, Opening, Program};
+use crate::{Account, Adapter, Agent, Connector, Opening};
 
 pub(crate) mod protocol;
 
 pub(crate) struct Codex;
 
-impl Program for Codex {
+impl Adapter for Codex {
     fn install_hint(&self) -> &'static str {
         "install Codex: npm install -g @openai/codex"
     }
@@ -45,15 +44,14 @@ impl Program for Codex {
         Ok(answer.status.success().then(|| String::from_utf8_lossy(&output).trim().to_owned()))
     }
 
-    fn agent(&self, account: Account, session: SessionId, reach: Reach) -> Box<dyn Agent> {
-        Box::new(CodexAgent { account, session, reach })
+    fn agent(&self, account: Account, session: SessionId) -> Box<dyn Agent> {
+        Box::new(CodexAgent { account, session })
     }
 }
 
 struct CodexAgent {
     account: Account,
     session: SessionId,
-    reach: Reach,
 }
 
 /// Whether Codex saved the conversation: a file in `sessions`, in a folder of
@@ -66,14 +64,6 @@ fn is_saved(sessions: &Path, session: &SessionId) -> bool {
 }
 
 impl Agent for CodexAgent {
-    fn prepare(&self, repository: &str) -> io::Result<()> {
-        self.reach.prepare(repository)
-    }
-
-    fn access(&self) -> Access {
-        self.reach.access()
-    }
-
     /// Refused until workit draws a conversation itself: it runs Codex by
     /// its app server, which draws nothing.
     fn interactive_command(&self, _: &Opening) -> Result<Vec<String>, Refused> {
@@ -85,7 +75,7 @@ impl Agent for CodexAgent {
     /// even where the repository's is open. What goes past that its own
     /// reviewer allows or not.
     fn connector(&self, opening: &Opening, git: &[&str]) -> Connector {
-        let resumed = is_saved(&self.account.home.folder.join("sessions"), &self.session);
+        let resumed = is_saved(&self.account.home.folder().join("sessions"), &self.session);
         let mut params = json!({
             "cwd": opening.folder,
             "approvalPolicy": "on-request",
